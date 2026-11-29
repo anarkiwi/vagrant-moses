@@ -99,6 +99,10 @@ python-source = "src"
 python-packages = ["vagrant_moses"]
 features = ["pyo3/extension-module"]
 
+[tool.pysayme]
+roots = ["src"]
+behaviour = true
+
 [tool.pysayme.allow]
 "src/vagrant_moses/roms.py:default_rom_cache -> pysayme.sources:cache_dir" = "ROM cache location, unrelated to pysayme's cache"
 "src/vagrant_moses/machine.py:Machine.dma_read -> src/vagrant_moses/program.py:_peek" = "bus read versus driver-program memory peek"
