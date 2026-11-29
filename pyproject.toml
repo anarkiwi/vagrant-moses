@@ -104,3 +104,5 @@ features = ["pyo3/extension-module"]
 "src/vagrant_moses/machine.py:Machine.dma_read -> src/vagrant_moses/program.py:_peek" = "bus read versus driver-program memory peek"
 "src/vagrant_moses/program.py:Program._alu -> src/vagrant_moses/program.py:Program._br" = "instruction emitters of different opcode families"
 "src/vagrant_moses/media.py:_petscii_name -> elftools.common.utils:bytes2str" = "PETSCII decoding, not ASCII"
+"src/vagrant_moses/sidorder.py:TEST -> deity_informant.c64devices:TEST" = "sidorder does not depend on the optional cgen extra"
+"src/vagrant_moses/sidorder.py:SAW -> deity_informant.c64devices:SAW" = "sidorder does not depend on the optional cgen extra"
