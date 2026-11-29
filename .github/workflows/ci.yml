@@ -32,6 +32,8 @@ jobs:
         run: black --check src tests scripts tools
       - name: pylint
         run: pylint src tests scripts tools
+      - name: pysayme (behaviour mode)
+        run: pysayme check
       - name: Cache SingleStepTests 6502 cases
         uses: actions/cache@v6
         with:

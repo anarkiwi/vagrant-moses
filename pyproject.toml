@@ -41,6 +41,7 @@ dev = [
     "zstandard",
     "black>=24",
     "pylint>=3",
+    "pysayme>=0.4",
     "pytest>=7",
     "pytest-cov>=4",
     "pytest-xdist>=3",
@@ -97,3 +98,15 @@ module-name = "vagrant_moses._core"
 python-source = "src"
 python-packages = ["vagrant_moses"]
 features = ["pyo3/extension-module"]
+
+[tool.pysayme]
+roots = ["src"]
+behaviour = true
+
+[tool.pysayme.allow]
+"src/vagrant_moses/roms.py:default_rom_cache -> pysayme.sources:cache_dir" = "ROM cache location, unrelated to pysayme's cache"
+"src/vagrant_moses/machine.py:Machine.dma_read -> src/vagrant_moses/program.py:_peek" = "bus read versus driver-program memory peek"
+"src/vagrant_moses/program.py:Program._alu -> src/vagrant_moses/program.py:Program._br" = "instruction emitters of different opcode families"
+"src/vagrant_moses/media.py:_petscii_name -> elftools.common.utils:bytes2str" = "PETSCII decoding, not ASCII"
+"src/vagrant_moses/sidorder.py:TEST -> deity_informant.c64devices:TEST" = "sidorder does not depend on the optional cgen extra"
+"src/vagrant_moses/sidorder.py:SAW -> deity_informant.c64devices:SAW" = "sidorder does not depend on the optional cgen extra"
