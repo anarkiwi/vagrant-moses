@@ -1,8 +1,8 @@
 """vagrant_moses -- a standalone C64 machine model.
 
-The memory map, the $01-banked bus and ROMs, the VIC-II and CIAs over a two-phase
-scheduler, a cycle-exact machine, KERNAL traps, the IRQ dispatch helpers and native
-release-media extraction. The SID audio model and all SID-file knowledge are
+The memory map, the $01-banked bus and ROMs, the VIC-II, CIAs and libresidfp SIDs over a
+two-phase scheduler, a cycle-exact machine and its I/O chips as a jennings device, KERNAL
+traps, the IRQ dispatch helpers and native release-media extraction. SID-file knowledge is
 deliberately not here.
 """
 
@@ -15,6 +15,7 @@ from . import (
     c64,
     cia,
     cpu,
+    devices,
     eventsched,
     kernal,
     machine,

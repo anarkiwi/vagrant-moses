@@ -9,7 +9,7 @@ backend="native"|"python")` picks one, native when `_core` imports and the class
 
 | Path | Role |
 |---|---|
-| `crates/moses-core` | Pure Rust: scheduler, bus, CIA, VIC-II, REU, interrupt lines, the cycle loop, the `NativeSid` log and bus-value model (`sid.rs`). No PyO3. |
+| `crates/moses-core` | Pure Rust: scheduler, bus, CIA, VIC-II, REU, interrupt lines, the cycle loop, the `NativeSid` log and bus-value model (`sid.rs`), the libresidfp chip (`residfp.rs`, `csrc/chip.cpp`, built from the `pylibresidfp` submodule by `build.rs`) and the jennings device (`device.rs`). No PyO3. |
 | `crates/moses-py` | PyO3 extension `vagrant_moses._core`: `Machine`, `Memory`, `Registers`, `Chip`, `NativeSid`. |
 | `tools/build_native.sh` | Build the extension next to the package for in-tree runs. |
 | `tools/diff_machines.py` | Differential run of random programs on both backends. |
@@ -51,8 +51,9 @@ native VIC view, or the reverse, raises `ValueError` (the Python chips lack the 
 
 ## NativeSid
 
-`NativeSid(model, on_read, rows=True)` (`"6581"` or `"8580"`) in `Machine(sids={io_base: dev})` keeps a
-SID's traffic out of Python. The chip stays in Python, behind `on_read`.
+`NativeSid(model, on_read=None, rows=True)` (`"6581"` or `"8580"`) in `Machine(sids={io_base: dev})` keeps a
+SID's traffic out of Python. Without `on_read` its chip is native: libresidfp, clocked lazily
+([devices.md](devices.md#the-sid)); with one, the chip stays in Python, behind `on_read`.
 
 - `write(cycle, reg, value)` is logged natively. `drain_writes()` returns every write since
   the last drain as `(cycle, reg, value)`; `drain_rows()` returns those that changed
@@ -60,7 +61,9 @@ SID's traffic out of Python. The chip stays in Python, behind `on_read`.
   omitted; `last` starts as `bytes(32)`; with `rows=False` none are kept). Both clear;
   `drain_packed()` is `drain_writes()` as little-endian `i64` triples. Registers are the 5-bit offset, so the
   `$D400-$D7FF` mirrors land on the same log.
-- A read of `$19-$1C` calls `on_read(cycle, reg)` with the GIL re-acquired, after the events
+- With no `on_read`, a read of `$19-$1C` is the native chip's; `chip` says which, `pending`
+  counts the writes it has queued and `state_bytes(cycle)` is its canonical state.
+- With `on_read`, a read of `$19-$1C` calls `on_read(cycle, reg)` with the GIL re-acquired, after the events
   buffered so far. The callback drains the log into its chip, clocks it to `cycle` and
   returns the byte; the byte also drives the bus value.
 - Any other read (`$00-$18`, `$1D-$1F`) is the bus value, with no Python call. The rule is

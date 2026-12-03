@@ -1,7 +1,7 @@
-"""The host-side face of a SID: its write log and the data-bus value of unreadable registers.
+"""A SID as the bus sees it: its write log, the data-bus value of unreadable registers, a chip.
 
-Pure-Python twin of ``vagrant_moses._core.NativeSid``; the chip itself lives behind
-``on_read``. Bus value rule and constants: libresidfp ``SID.cpp`` (``BUS_TTL_6581``,
+Pure-Python twin of ``vagrant_moses._core.NativeSid``; ``$19-$1C`` are answered by ``on_read``
+or, without one, by a lazily clocked pylibresidfp chip (:class:`ResidChip`). Bus value rule and constants: libresidfp ``SID.cpp`` (``BUS_TTL_6581``,
 ``BUS_TTL_8580``, ``SID::read``, ``SID::write``) and ``SID.h`` (``ageBusValue``). A write,
 and a read of a readable register (``$19-$1C``), set the value and its time to live;
 reading any other register halves the time left; the value becomes 0 once it has run out.
@@ -12,7 +12,9 @@ from __future__ import annotations
 import copy
 import itertools
 import struct
-from typing import Callable, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
+
+from . import memmap as mm
 
 BUS_TTL = {"6581": 0x01D00, "8580": 0xA2000}
 READABLE = range(0x19, 0x1D)
@@ -20,14 +22,60 @@ READABLE = range(0x19, 0x1D)
 Write = Tuple[int, int, int]
 
 
+def sid_at(sids: Dict[int, object], addr: int):
+    """The device answering ``addr``, as sidplayfp maps SIDs; ``None`` if none does.
+
+    A device answers the 32 bytes at its base; the one at ``$D400`` also answers the rest of
+    ``$D400-$D7FF`` that no other device takes (libsidplayfp ``ExtraSidBank``)."""
+    dev = sids.get(addr & 0xFFE0)
+    if dev is None and mm.SID_BASE <= addr <= mm.SID_LAST:
+        dev = sids.get(mm.SID_BASE)
+    return dev
+
+
+def sid_addresses(sids: Dict[int, object]) -> List[int]:
+    """Every I/O address some device of ``sids`` answers (see :func:`sid_at`)."""
+    space = range(mm.SID_BASE, mm.IO2_BASE + 0x100)
+    return [a for a in space if not 0xD800 <= a < mm.IO1_BASE and sid_at(sids, a)]
+
+
+class ResidChip:
+    """A pylibresidfp chip powered on at cycle 0, its writes queued until a read needs it."""
+
+    def __init__(self, model: str):
+        from pylibresidfp import SID  # pylint: disable=import-outside-toplevel
+
+        self._sid = SID(model, clock_hz=985248.0, sampling_hz=8000.0)
+        self.queue: List[Write] = []
+
+    def write(self, cycle: int, reg: int, value: int) -> None:
+        """Queue a write of ``value`` to ``reg`` at ``cycle``."""
+        self.queue.append((cycle, reg & 0x1F, value))
+
+    def read(self, cycle: int, reg: int) -> int:
+        """The chip's read of ``reg`` at ``cycle``; late writes land on the chip's cycle."""
+        now, writes = self._sid.cycle, []
+        for at, r, v in self.queue:
+            now = max(now, at)
+            writes.append((now, r, v))
+        self.queue = []
+        return self._sid.serve(writes, max(now, cycle), reg & 0x1F)
+
+
 class PyNativeSid:
-    """Logs writes, models the bus value and asks ``on_read(cycle, reg)`` for ``$19-$1C``."""
+    """Logs writes, models the bus value and asks ``on_read(cycle, reg)`` (or a chip) for ``$19-$1C``."""
 
     def __init__(
-        self, model: str, on_read: Callable[[int, int], int], rows: bool = True
+        self,
+        model: str,
+        on_read: Optional[Callable[[int, int], int]] = None,
+        rows: bool = True,
     ):
         if model not in BUS_TTL:
             raise ValueError("model must be '6581' or '8580'")
+        self._chip = None if on_read is not None else ResidChip(model)
+        if on_read is None:
+            on_read = self._chip_read
         self.model, self.on_read, self._keep_rows = model, on_read, rows
         self._ttl_model = BUS_TTL[model]
         self._writes: List[Write] = []
@@ -53,6 +101,8 @@ class PyNativeSid:
         self._age(cycle)
         self._drive(value)
         self._writes.append((cycle, reg, value))
+        if self._chip is not None:
+            self._chip.write(cycle, reg, value)
         if self._last[reg] != value:
             self._last[reg] = value
             if self._keep_rows:
@@ -72,10 +122,45 @@ class PyNativeSid:
         self._drive(value)
         return value
 
+    def _chip_read(self, cycle: int, reg: int) -> int:
+        return self._chip.read(cycle, reg)
+
+    @property
+    def chip(self) -> bool:
+        """Whether a pylibresidfp chip answers ``$19-$1C`` (no ``on_read`` was given)."""
+        return self._chip is not None
+
+    @property
+    def pending(self) -> int:
+        """Writes the chip has queued and not yet clocked in (0 without a chip)."""
+        return len(self._chip.queue) if self._chip is not None else 0
+
+    def bus_at(self, cycle: int) -> Tuple[int, int]:
+        """The bus value and its time to live at ``cycle``: ``(0, 0)`` once decayed."""
+        ttl = self._ttl - (cycle - self._clock)
+        return (self._bus, ttl) if self._ttl and ttl > 0 else (0, 0)
+
+    def state_bytes(self, cycle: int) -> bytes:
+        """The model, bus value and time to live at ``cycle``, as ``NativeSid`` gives them.
+
+        Without a chip; a chip's state is the native core's (``NativeSid.state_bytes``).
+        """
+        if self._chip is not None:
+            raise NotImplementedError(
+                "a chip's canonical state needs the native NativeSid"
+            )
+        bus, ttl = self.bus_at(cycle)
+        return bytes((self.model == "8580", bus)) + struct.pack("<q", ttl)
+
     def fork(self) -> "PyNativeSid":
-        """A copy with empty write logs: the bus value and register values carry over."""
+        """A copy with empty write logs: the bus value, registers and chip carry over."""
         out = copy.copy(self)
         out._writes, out._rows, out._last = [], [], bytearray(self._last)
+        if self._chip is not None:
+            out._chip = ResidChip(self.model)
+            out._chip.queue = list(self._chip.queue)
+            out._chip._sid.restore_state(self._chip._sid.save_state())
+            out.on_read = out._chip_read
         return out
 
     def drain_writes(self) -> List[Write]:

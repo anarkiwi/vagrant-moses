@@ -3,6 +3,8 @@
 //! Time counts half-cycles: cycle `t` has a PHI1 slot `2t` (VIC-II, CIAs) and a
 //! PHI2 slot `2t + 1` (CPU). Events due at the same slot fire in scheduling order.
 
+use crate::wire::Wire;
+
 pub const PHI1: i64 = 0;
 pub const PHI2: i64 = 1;
 pub const NEVER: i64 = 1 << 62;
@@ -24,6 +26,21 @@ pub const C_UPDATE_IDR: u8 = 5;
 pub const C_SET_IRQ: u8 = 6;
 pub const C_CLEAR_IRQ: u8 = 7;
 pub const C_B_TICK: u8 = 8;
+
+/// `evs`' pending events in firing order as `(index, trigger - now)`, padded with
+/// `(0xFF, 0)` to one slot per event: [`relative_len`] bytes.
+pub fn put_relative(s: &Sched, evs: &[u8], out: &mut Vec<u8>) {
+    let rel = s.relative(evs);
+    for k in 0..evs.len() {
+        let (i, r) = rel.get(k).copied().unwrap_or((0xFF, 0));
+        i.put(out);
+        r.put(out);
+    }
+}
+
+pub const fn relative_len(n: usize) -> usize {
+    n * 9
+}
 
 /// Pending events in trigger order; `now` is the current half-cycle.
 #[derive(Clone)]
@@ -115,6 +132,38 @@ impl Sched {
     #[inline(always)]
     pub fn time(&self, phase: i64) -> i64 {
         (self.now + (phase ^ 1)) >> 1
+    }
+
+    /// The pending events of `evs`, in firing order, as `(index in evs, trigger - now)`.
+    pub fn relative(&self, evs: &[u8]) -> Vec<(u8, i64)> {
+        self.queue[..self.len]
+            .iter()
+            .filter_map(|&e| {
+                let i = evs.iter().position(|&x| x == e)?;
+                Some((i as u8, self.trigger[e as usize] - self.now))
+            })
+            .collect()
+    }
+
+    /// The scheduler's whole state as bytes ([`Sched::load`] puts it back).
+    pub fn save(&self, out: &mut Vec<u8>) {
+        self.now.put(out);
+        self.trigger.put(out);
+        self.pending.put(out);
+        self.queue.put(out);
+        (self.len as u32).put(out);
+    }
+
+    pub const SAVE_LEN: usize =
+        i64::LEN + <[i64; N_EVENTS]>::LEN + <[bool; N_EVENTS]>::LEN + N_EVENTS + u32::LEN;
+
+    pub fn load(&mut self, r: &mut &[u8]) {
+        self.now = i64::take(r);
+        self.trigger = Wire::take(r);
+        self.pending = Wire::take(r);
+        self.queue = Wire::take(r);
+        self.len = u32::take(r) as usize;
+        self.refresh();
     }
 
     /// Pop the earliest event due at or before `limit`, advancing `now` to it.

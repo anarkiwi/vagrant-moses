@@ -75,6 +75,20 @@ pub fn banking(bits: u8) -> (bool, bool, bool, bool) {
     )
 }
 
+/// Fire every event of the chips due at or before half-cycle `limit`, in order.
+pub fn run_chips(sched: &mut Sched, vic: &mut Vic, cia: &mut [Cia; 2], ln: &mut Lines, limit: i64) {
+    while let Some(ev) = sched.pop_due(limit) {
+        match ev {
+            E_VIC | E_BADLINE | E_EDGE => vic.fire(ev, sched, ln),
+            E_CLEAR_INT => ln.remove_irq(),
+            _ => {
+                let i = if cia[0].owns(ev) { 0 } else { 1 };
+                cia[i].fire(ev, sched, ln);
+            }
+        }
+    }
+}
+
 pub struct Sys {
     pub sched: Sched,
     pub vic: Vic,
@@ -242,16 +256,13 @@ impl Sys {
 
     /// Fire every event due at or before half-cycle `limit`, in order.
     pub fn run_sched(&mut self, limit: i64) {
-        while let Some(ev) = self.sched.pop_due(limit) {
-            match ev {
-                E_VIC | E_BADLINE | E_EDGE => self.vic.fire(ev, &mut self.sched, &mut self.ln),
-                E_CLEAR_INT => self.ln.remove_irq(),
-                _ => {
-                    let cia = if self.cia[0].owns(ev) { 0 } else { 1 };
-                    self.cia[cia].fire(ev, &mut self.sched, &mut self.ln);
-                }
-            }
-        }
+        run_chips(
+            &mut self.sched,
+            &mut self.vic,
+            &mut self.cia,
+            &mut self.ln,
+            limit,
+        );
     }
 
     /// Hand an I/O access the CPU or a DMA made to the recorder's trace and the host.
@@ -267,7 +278,7 @@ impl Sys {
         h.io(addr, value, write);
     }
 
-    fn sid(sids: &[(u32, SidDev)], addr: u16) -> Option<&SidDev> {
+    pub fn sid(sids: &[(u32, SidDev)], addr: u16) -> Option<&SidDev> {
         let find = |base: u32| sids.iter().find(|s| s.0 == base).map(|s| &s.1);
         find((addr & 0xFFE0) as u32).or_else(|| {
             if (SID_BASE..=SID_LAST).contains(&addr) {

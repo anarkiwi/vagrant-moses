@@ -3,10 +3,12 @@
 
 pub mod calls;
 pub mod cia;
+pub mod device;
 pub mod frames;
 pub mod lines;
 pub mod machine;
 pub mod prog;
+pub mod residfp;
 pub mod reu;
 pub mod sched;
 pub mod seg;
@@ -15,10 +17,12 @@ pub mod smc;
 pub mod sys;
 pub mod trace;
 pub mod vic;
+pub mod wire;
 
 pub use calls::Calls;
 pub use frames::Frames;
 pub use machine::{Config, Core, Layout, Watch};
+pub use residfp::Chip;
 pub use seg::Segs;
 pub use sid::{SidShared, SidState};
 pub use smc::Recorder;

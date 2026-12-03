@@ -2,16 +2,17 @@
 
 A standalone C64 machine model: the memory map, the `$01`-banked bus and ROMs
 (sidplayfp's ROM-less set, or the real ones fetched and SHA-256 verified into a cache),
-the VIC-II and two CIAs over a shared two-phase event scheduler, a cycle-exact 6510
+the VIC-II, two CIAs and any number of libresidfp SIDs over a shared two-phase event scheduler, a cycle-exact 6510
 machine matching libsidplayfp, an optional 17xx REU matching VICE, KERNAL file/keyboard traps, the power-on RAM, the
 installed-interrupt-vector discovery, the ROM-free IRQ dispatch path, and native
 extraction of files from release media (zip/gzip, d64/d71/d81, t64, p00).
 
 Pure Python with no runtime dependencies (wheels also carry a native Rust `Machine`); the CPU-driven parts (`Machine`, `flat_mpu`,
 `KernalHost`) run on jennings via the `cpu` extra; the media CLI's progress bar
-needs the `cli` extra. The SID's audio model is not implemented here: `sidorder` judges
-envelopes through the optional pylibresidfp (the `sidorder` extra). SID-file knowledge
-(PSID/RSID containers, subtune headers, drivers) is deliberately not here.
+needs the `cli` extra. The native SID is libresidfp, built in from the pinned pylibresidfp
+sources; the pure-Python twin uses pylibresidfp (the `sid` extra). The I/O chips are also a
+device for jennings' proofs. SID-file knowledge (PSID/RSID containers, subtune headers,
+drivers) is deliberately not here: callers pass SID bases and models.
 
 ## Install
 
@@ -22,7 +23,7 @@ pip install -e ".[cpu]"            # add ".[sidorder]" / ".[cgen]" for sidorder 
 ## Use
 
 ```python
-from vagrant_moses import Cia, Machine, Scheduler, Vic, c64
+from vagrant_moses import Cia, Machine, NativeSid, Scheduler, Vic, c64
 
 mem = bytearray(c64.poweron_ram())                       # 64 KiB power-on image
 vec, kernal = c64.installed_vector(mem, written, (lo, hi))
@@ -33,6 +34,9 @@ vic = Vic(sched, ntsc=False, irq=lambda on: ..., set_ba=lambda on: ...)
 cia = Cia(sched, interrupt=lambda on: ..., new=False)
 
 machine = Machine(sids={0xD400: sid_device})            # cycle-exact C64
+machine = Machine(sids={0xD400: NativeSid("6581"),       # libresidfp chips, read lazily
+                        0xD420: NativeSid("8580")})
+capsule = machine.device(entry=[(0, 0xDC0D, None)])      # jennings.device.v1 for proofs
 machine = Machine(reu=512)                               # with a 1750 REU at $DF00
 machine = Machine(roms={0xE000: kernal})                 # a real KERNAL, ROM-less elsewhere
 machine.ram[0x1000:0x1000 + len(code)] = code
@@ -63,6 +67,7 @@ vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $lo
 ## Docs
 
 - [The machine model: memory map, bus, ROMs, chips, machine, REU, KERNAL and IRQ dispatch](docs/c64.md)
+- [Devices: the libresidfp SID, canonical device state, external inputs and the jennings device](docs/devices.md)
 - [The native machine: Rust port, hooks, clone, driver programs and batched forks, the segment profiler, the SMC recorder, native call queue and interrupt frames with budgets, threading, verification](docs/native.md)
 - [SID write order and hard restart: event patterns, the order cover, the settled hard restart](docs/sidorder.md)
 - [C64 programs as C: the I/O model and host over deity-informant's 6502 → C translator](docs/cgen.md)
@@ -72,6 +77,7 @@ vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $lo
 ## Develop
 
 ```bash
-pip install -e ".[dev]"
+git submodule update --init --recursive                  # pylibresidfp's libresidfp sources
+pip install -e ".[dev]" && tools/build_native.sh
 black --check src tests scripts && pylint src tests scripts && pytest
 ```

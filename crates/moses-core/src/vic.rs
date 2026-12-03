@@ -5,7 +5,8 @@
 //! is not modelled.
 
 use crate::lines::{Lines, VIDEO};
-use crate::sched::{Sched, E_BADLINE, E_EDGE, E_VIC, PHI1};
+use crate::sched::{Sched, E_BADLINE, E_EDGE, E_VIC, PHI1, PHI2};
+use crate::wire::Wire;
 
 const FIRST_DMA_LINE: i32 = 0x30;
 const LAST_DMA_LINE: i32 = 0xF7;
@@ -193,6 +194,68 @@ impl Vic {
         true
     }
 
+    fn put_state(&self, out: &mut Vec<u8>) {
+        self.regs.put(out);
+        let sp = &self.sprites;
+        sp.exp_flop.put(out);
+        sp.dma.put(out);
+        sp.mc_base.put(out);
+        sp.mc.put(out);
+        self.irq_flags.put(out);
+        self.irq_mask.put(out);
+        (self.yscroll as u8).put(out);
+        (self.raster_y as u16).put(out);
+        (self.line_cycle as u8).put(out);
+        self.bad_lines_enabled.put(out);
+        self.bad_line.put(out);
+        self.raster_cond.put(out);
+        self.vblanking.put(out);
+    }
+
+    /// Everything later reads and BA can depend on, at the CPU's cycle (synced first by the
+    /// caller): registers, sprite DMA, IRQ state, the beam's line and cycle, the badline
+    /// latches, BA, and the VIC's pending events relative to now in firing order.
+    pub fn canon(&self, s: &Sched, ba: bool, out: &mut Vec<u8>) {
+        self.ntsc.put(out);
+        self.put_state(out);
+        ba.put(out);
+        (self.raster_clk - s.time(PHI2)).put(out);
+        crate::sched::put_relative(s, &[E_VIC, E_BADLINE, E_EDGE], out);
+    }
+
+    pub fn save(&self, out: &mut Vec<u8>) {
+        self.put_state(out);
+        self.raster_clk.put(out);
+    }
+
+    pub const SAVE_LEN: usize = 0x40 + 2 + 16 + 3 + 2 + 1 + 4 + 8;
+
+    pub fn load(&mut self, r: &mut &[u8]) {
+        self.regs = Wire::take(r);
+        self.sprites.exp_flop = u8::take(r);
+        self.sprites.dma = u8::take(r);
+        self.sprites.mc_base = Wire::take(r);
+        self.sprites.mc = Wire::take(r);
+        self.irq_flags = u8::take(r);
+        self.irq_mask = u8::take(r);
+        self.yscroll = u8::take(r) as i32;
+        self.raster_y = u16::take(r) as i32;
+        self.line_cycle = u8::take(r) as i32;
+        self.bad_lines_enabled = bool::take(r);
+        self.bad_line = bool::take(r);
+        self.raster_cond = bool::take(r);
+        self.vblanking = bool::take(r);
+        self.raster_clk = i64::take(r);
+    }
+
+    pub fn cycles_per_line(&self) -> i32 {
+        self.cycles_per_line
+    }
+
+    pub fn frame_cycles(&self) -> i64 {
+        self.cycles_per_line as i64 * self.max_rasters as i64
+    }
+
     fn compare(&self) -> i32 {
         self.regs[0x12] as i32 | (self.regs[0x11] as i32 & 0x80) << 1
     }
@@ -293,7 +356,7 @@ impl Vic {
     }
 
     /// Advance the beam to the current cycle (a CPU access).
-    fn sync(&mut self, s: &mut Sched, ln: &mut Lines) {
+    pub fn sync(&mut self, s: &mut Sched, ln: &mut Lines) {
         s.cancel(E_VIC);
         self.event(s, ln);
     }
