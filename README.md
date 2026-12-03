@@ -74,6 +74,12 @@ vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $lo
 - [Hardware register names: SID, VIC-II, CIA1 and CIA2 tables with mirrors and a lookup](docs/regnames.md)
 - [Release media: nested containers, disk geometries, tapes, and the CLI](docs/media.md)
 
+## Licence
+
+The sources are Apache-2.0. The native wheels include libresidfp and are distributed under
+GPL-2.0-or-later as a combined work, with libresidfp's licence text in the wheel; the sdist
+and pure-Python wheel stay Apache-2.0.
+
 ## Develop
 
 ```bash

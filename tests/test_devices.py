@@ -267,32 +267,55 @@ def test_host_sids_are_refused():
         m.device()
 
 
-def test_leave_ops_run_at_return():
+def _walk(inst, kinds, ops, t):
+    """The host code after a return, walked cycle by cycle in Python."""
+    fns = {"dec": lambda v: v - 1, "inc": lambda v: v + 1, "asl": lambda v: v << 1}
+    fns["lsr"] = lambda v: v >> 1
+    at, writes, log = t, [], []
+    for i, kind in enumerate(kinds):
+        if kind == "R":
+            at = inst.ready(at)
+        op = next((o for o in ops if o[0] == i), None)
+        if op:
+            v = inst.read(op[1], at)
+            log.append(at)
+            writes = [(op[1], fns[op[2]](v) & 0xFF), (op[1], v)]
+        elif kind == "W" and writes:
+            inst.write(*writes.pop(), at)
+        at += 1
+    return log
+
+
+@pytest.mark.parametrize("delay", [0, 1, 7, 13, 40])
+def test_leave_code_waits_for_rdy(delay):
     m, start = _machine("native", vm.NativeSid)
     m.run(start + 400)
-    leave = [
+    ops = [
         (1, 0xD019, "dec"),
-        (3, 0xD020, "inc"),
-        (4, 0xD021, "asl"),
-        (5, 0xD022, "lsr"),
+        (4, 0xD020, "inc"),
+        (8, 0xD021, "asl"),
+        (11, 0xD022, "lsr"),
     ]
-    dev = Device(m.device(leave=leave))
+    kinds = "R" + "RWW" + "RWW" + "R" + "RWW" + "RWW" + "RR"
+    dev = Device(m.device(leave=(kinds, ops)))
     a, b = dev.instance(), dev.instance()
+    probe = dev.instance()
     t = start + 30000
-    b.write(0xD021, 0x03, t - 10)
-    a.write(0xD021, 0x03, t - 10)
-    a.leave(t)
-    ops = (
-        (1, 0xD019, lambda v: v - 1),
-        (3, 0xD020, lambda v: v + 1),
-        (4, 0xD021, lambda v: v << 1),
-        (5, 0xD022, lambda v: v >> 1),
-    )
-    for dt, addr, f in ops:
-        v = b.read(addr, t + dt)
-        b.write(addr, v, t + dt + 1)
-        b.write(addr, f(v) & 0xFF, t + dt + 2)
-    assert a.canon(0, t + 9) == b.canon(0, t + 9)
-    assert a.read(0xD021, t + 9) == 0xF6 and a.read(0xD022, t + 9) == 0xF8
+    low = probe.busy(t) - delay
+    a.write(0xD021, 0x03, low - 10)
+    b.write(0xD021, 0x03, low - 10)
+    a.leave(low)
+    log = _walk(b, kinds, ops, low)
+    assert a.canon(0, low + 200) == b.canon(0, low + 200)
+    assert a.read(0xD021, low + 200) == 0xF6 and a.read(0xD022, low + 200) == 0xF8
+    assert (log[-1] > low + 11) == (delay <= 7)
+
+
+def test_leave_code_is_checked():
+    m, _ = _machine("native", vm.NativeSid)
     with pytest.raises(ValueError):
-        m.device(leave=[(0, 0xD019, "rol")])
+        m.device(leave=("RX", []))
+    with pytest.raises(ValueError):
+        m.device(leave=("RR", [(2, 0xD019, None)]))
+    with pytest.raises(ValueError):
+        m.device(entry=[(0, 0xD019, "rol")])

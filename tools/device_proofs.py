@@ -8,6 +8,9 @@ the method is in docs/devices.md (Proofs against the machine).
 from __future__ import annotations
 
 import argparse
+import collections
+import hashlib
+import os
 import json
 import random
 import sys
@@ -105,7 +108,7 @@ def reference(image, song: int, calls: int, budget: int):
                 run["regs"] = (mpu.a, mpu.x, mpu.y, mpu.sp, mpu.p)
             run["entries"].append(machine.t)
             run["inside"] = True
-        elif run["inside"]:
+        elif run["inside"] and pc in driver:
             run["inside"] = False
             run["returns"].append(machine.t)
             run["ret_pc"] = run["ret_pc"] or pc
@@ -145,11 +148,29 @@ def _act(log_rows):
     return tuple(out)
 
 
+_LENGTH = {"impl": 1, "abs": 3, "absx": 3, "absy": 3, "ind": 3}
+
+
+def host_kinds(ram: bytes, pc: int, cycles: int) -> str:
+    """The bus cycles (``R``/``W``) of the straight-line code at ``pc``, at least ``cycles``."""
+    # pylint: disable=import-outside-toplevel
+    from jennings.machine import timing
+    from jennings.opcodes import OPCODES
+
+    out = ""
+    while len(out) < cycles:
+        op = ram[pc]
+        tm = timing(op)
+        out += "".join("W" if tm.writes >> i & 1 else "R" for i in range(tm.n))
+        pc += _LENGTH.get(OPCODES[op][1], 2)
+    return out
+
+
 def host_ops(run, log, driver: range):
-    """``(entry, leave)``: the driver's I/O accesses before each entry and after each
-    return, as ``(dt, addr, act)``; one pattern for every call, else ``None``."""
+    """``(entry, leave)``: the driver's I/O accesses before each entry as ``(dt, addr, act)``,
+    and its code after each return as ``(kinds, ops)``; the pattern most calls share."""
     entries, returns, ret_pc = run["entries"], run["returns"], run["ret_pc"]
-    pats = set()
+    pats = collections.Counter()
     for k in range(1, min(len(entries), len(returns) + 1)):
         lo, hi, ret = returns[k - 1], entries[k], returns[k - 1]
         rows = [
@@ -157,13 +178,17 @@ def host_ops(run, log, driver: range):
         ]
         leave = _act([(c - ret, a, v, w) for c, a, v, w, pc in rows if pc >= ret_pc])
         entry = _act([(c - hi, a, v, w) for c, a, v, w, pc in rows if pc < ret_pc])
-        pats.add((entry, leave))
-    return pats.pop() if len(pats) == 1 else None
+        pats[(entry, leave)] += 1
+    (entry, leave), _ = pats.most_common(1)[0]
+    end = max(
+        (dt + (3 if isinstance(act, str) else 1) for dt, _, act in leave), default=0
+    )
+    return entry, (host_kinds(run["ram"], ret_pc, end)[:end], leave)
 
 
-def play_accesses(log, run, driver: range) -> List[Access]:
-    """The I/O accesses play makes in the calls, in order."""
-    spans = list(zip(run["entries"], run["returns"]))
+def play_accesses(log, run, driver: range, calls: int) -> List[Access]:
+    """The I/O accesses play makes in its first ``calls`` calls, in order."""
+    spans = list(zip(run["entries"], run["returns"]))[:calls]
     return [
         (c, a, v, w)
         for c, a, v, w, pc in log
@@ -210,6 +235,57 @@ def _proofs(dev, capsule, run, play, got):
     return out
 
 
+_RUNS: dict = {}
+
+
+def _psid_run(psid: bytes, calls: int):
+    """``(image, run, log, driver)`` of the PSID's first song, the last one kept."""
+    from pysidtracker.image import SidImage  # pylint: disable=import-outside-toplevel
+
+    key = (hashlib.sha256(psid).digest(), calls)
+    if key not in _RUNS:
+        image = SidImage.from_bytes(psid)
+        run, log, driver = reference(image, 0, calls, 25_000 * (calls + 30))
+        if len(run["entries"]) < 2:
+            raise ValueError("play was entered fewer than twice")
+        _RUNS.clear()
+        _RUNS[key] = (image, run, log, driver)
+    return _RUNS[key]
+
+
+def _calls() -> int:
+    return int(os.environ.get("DEVICE_PROOFS_CALLS", "64"))
+
+
+def psid_states(psid: bytes):
+    """``(play, [ram])``: the PSID's first song's RAM at play's first entry under sidplayfp's
+    driver, the state :func:`psid_machine`'s devices belong to."""
+    image, run, _, _ = _psid_run(psid, _calls())
+    return image.header.play_address, [run["ram"]]
+
+
+def psid_machine(psid: bytes, play: int):
+    """A ``jennings.machine.Machine`` of the PSID's first song after init, as sidplayfp's
+    driver runs it: the devices at play's first entry, the driver's accesses as ``entry`` and
+    ``leave``, and the periods between the first ``DEVICE_PROOFS_CALLS`` entries in turn.
+    """
+    # pylint: disable=import-outside-toplevel
+    from jennings.machine import Machine as JMachine
+    from vagrant_moses.machine import NativeSid
+
+    image, run, log, driver = _psid_run(psid, _calls())
+    if image.header.play_address != play:
+        raise ValueError("play is not the header's play address")
+    entry, leave = host_ops(run, log, driver)
+    host = _irqhost(NativeSid).InterruptHost(image, 0)
+    host.machine.run(run["entries"][0] + min((dt for dt, _, _ in entry), default=0))
+    capsule = host.machine.device(offset=0, entry=list(entry), leave=leave)
+    entries = run["entries"]
+    return JMachine(
+        [capsule], [b - a for a, b in zip(entries, entries[1:])], entries[0]
+    )
+
+
 def check(path: Path, calls: int, budget: int) -> dict:
     """One tune's comparison record."""
     # pylint: disable=import-outside-toplevel
@@ -224,20 +300,18 @@ def check(path: Path, calls: int, budget: int) -> dict:
     rec = {"path": str(path), "song": song, "play": play, "calls": len(run["returns"])}
     if len(run["returns"]) < 2:
         return {**rec, "verdict": "too few calls"}
-    ops = host_ops(run, log, driver)
-    if ops is None:
-        return {**rec, "verdict": "driver accesses differ between calls"}
-    entry, leave = ops
-    want = play_accesses(log, run, driver)
+    entry, leave = host_ops(run, log, driver)
+    want = play_accesses(log, run, driver, len(run["entries"]) - 1)
     native = _irqhost(NativeSid).InterruptHost(image, song)
     native.machine.run(run["entries"][0] + min((dt for dt, _, _ in entry), default=0))
-    capsule = native.machine.device(offset=0, entry=list(entry), leave=list(leave))
+    capsule = native.machine.device(offset=0, entry=list(entry), leave=leave)
     got: List[Access] = []
     results = _proofs(Device(capsule), capsule, run, play, got)
     n = min(len(got), len(want))
     diff = next((k for k in range(n) if got[k] != want[k]), None)
     rec.update(
         machine_io=len(want),
+        reads=sorted({f"{a:04X}" for _, a, _, w in want if not w}),
         proof_io=len(got),
         end=results[0][0],
         states=results[0][1],
@@ -245,7 +319,7 @@ def check(path: Path, calls: int, budget: int) -> dict:
     )
     if diff is not None:
         rec["first_diff"] = {"index": diff, "proof": got[diff], "machine": want[diff]}
-    complete = results[0][0] != "open" or n == len(want)
+    complete = len(got) == len(want) or results[0][0] in ("closed", "volatile")
     rec["verdict"] = (
         "equal" if diff is None and rec["same_proofs"] and complete else "DIFFER"
     )

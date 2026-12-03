@@ -880,15 +880,17 @@ impl Machine {
 
     /// The I/O chips as a `jennings.device.v1` capsule for jennings' proofs (docs/devices.md).
     ///
-    /// jennings' cycle `t` is machine cycle `t + offset`. `entry` and `leave` list the host's
-    /// accesses around each call's entry and return as `(dt, addr, act)`: `act` `None` reads,
-    /// a byte writes, `"inc"`/`"dec"`/`"asl"`/`"lsr"` read-modify-write.
+    /// jennings' cycle `t` is machine cycle `t + offset`. `entry` lists the host's accesses
+    /// before each call's entry as `(dt, addr, act)`: `act` `None` reads, a byte writes,
+    /// `"inc"`/`"dec"`/`"asl"`/`"lsr"` read-modify-write. `leave` is `(kinds, ops)`: the host's
+    /// cycles after each return (`"R"`/`"W"` each) and its accesses, `dt` a cycle's index.
     #[pyo3(signature = (offset=0, entry=None, leave=None))]
+    #[allow(clippy::type_complexity)]
     fn device<'py>(
         slf: &Bound<'py, Self>,
         offset: i64,
         entry: Option<Vec<(i64, u16, Bound<'py, PyAny>)>>,
-        leave: Option<Vec<(i64, u16, Bound<'py, PyAny>)>>,
+        leave: Option<(String, Vec<(i64, u16, Bound<'py, PyAny>)>)>,
     ) -> PyResult<Bound<'py, PyCapsule>> {
         let me = slf.get();
         let _claim = me.owner.claim()?;
@@ -898,7 +900,24 @@ impl Machine {
             .map(|sid| sid.get().owner.claim())
             .collect::<PyResult<Vec<_>>>()?;
         let entry = host_ops(entry)?;
-        let leave = host_ops(leave)?;
+        let leave = match leave {
+            None => device::HostCode::default(),
+            Some((kinds, ops)) => {
+                let reads = kinds
+                    .chars()
+                    .map(|c| match c {
+                        'R' => Ok(true),
+                        'W' => Ok(false),
+                        _ => Err(PyValueError::new_err("leave kinds are R or W")),
+                    })
+                    .collect::<PyResult<Vec<bool>>>()?;
+                let ops = host_ops(Some(ops))?;
+                if ops.iter().any(|o| o.dt < 0 || o.dt as usize >= reads.len()) {
+                    return Err(PyValueError::new_err("a leave access outside its cycles"));
+                }
+                device::HostCode { reads, ops }
+            }
+        };
         // SAFETY: claimed above, so no run or hook holds the core.
         let c64 = device::C64::new(unsafe { &*me.core.get() }, offset, entry, leave)
             .map_err(PyValueError::new_err)?;

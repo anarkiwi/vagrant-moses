@@ -80,6 +80,15 @@ pub struct HostOp {
     pub act: Act,
 }
 
+/// The host's code after a call returns, cycle by cycle from the return: `reads[i]` whether
+/// cycle `i` is a read (which waits for RDY, as the 6510's do) or a write, and the accesses to
+/// the device among them (`dt` the index of an access's first cycle).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostCode {
+    pub reads: Vec<bool>,
+    pub ops: Vec<HostOp>,
+}
+
 impl HostOp {
     fn writes_control(&self) -> bool {
         self.act != Act::Read && is_control(self.addr)
@@ -190,7 +199,7 @@ pub struct C64 {
     pub offset: i64,
     pub specs: Arc<[Spec]>,
     pub entry: Arc<[HostOp]>,
-    pub leave: Arc<[HostOp]>,
+    pub leave: Arc<HostCode>,
 }
 
 impl C64 {
@@ -199,7 +208,7 @@ impl C64 {
         core: &Core,
         offset: i64,
         entry: Vec<HostOp>,
-        leave: Vec<HostOp>,
+        leave: HostCode,
     ) -> Result<C64, &'static str> {
         let s = core.s.fork().ok_or("the SMC recorder is armed")?;
         for (_, dev) in &s.sids {
@@ -218,7 +227,7 @@ impl C64 {
             offset,
             specs: specs0,
             entry: entry.into(),
-            leave: leave.into(),
+            leave: Arc::new(leave),
         };
         dev.tidy();
         let mut probe = dev.fork();
@@ -363,7 +372,7 @@ impl C64 {
         if self
             .entry
             .iter()
-            .chain(self.leave.iter())
+            .chain(self.leave.ops.iter())
             .any(HostOp::writes_control)
         {
             return global;
@@ -404,9 +413,40 @@ impl C64 {
         self.advance(self.cycle(t));
     }
 
-    /// A call returned on `t`: the host's accesses after it ([`C64::leave`]).
+    /// A call returned on `t`: the host's code after it ([`C64::leave`]) runs from `t`, each
+    /// read cycle waiting for RDY, its device accesses on the cycles they land on.
     pub fn leave_at(&mut self, t: u64) {
-        self.host(&Arc::clone(&self.leave), t);
+        let code = Arc::clone(&self.leave);
+        let mut at = t;
+        let mut writes: Vec<(u16, u8)> = Vec::new();
+        for (i, &read) in code.reads.iter().enumerate() {
+            if read {
+                at = self.ready_at(at);
+            }
+            if let Some(op) = code.ops.iter().find(|o| o.dt == i as i64) {
+                match op.act {
+                    Act::Read => {
+                        self.read_at(op.addr, at);
+                    }
+                    Act::Write(v) => self.write_at(op.addr, v, at),
+                    act => {
+                        let v = self.read_at(op.addr, at);
+                        let new = match act {
+                            Act::Inc => v.wrapping_add(1),
+                            Act::Dec => v.wrapping_sub(1),
+                            Act::Asl => v << 1,
+                            _ => v >> 1,
+                        };
+                        writes = vec![(op.addr, new), (op.addr, v)];
+                    }
+                }
+            } else if !read {
+                if let Some((addr, v)) = writes.pop() {
+                    self.write_at(addr, v, at);
+                }
+            }
+            at += 1;
+        }
     }
 
     /// Part `part`'s canonical state at `t` (the chips run there first).

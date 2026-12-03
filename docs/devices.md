@@ -70,8 +70,9 @@ Why this binding:
   from Rust.
 - **Nothing re-implemented.** Every chip behaviour is libresidfp's own code.
 
-libresidfp is GPL-2.0-or-later. A wheel with the native core contains it, while the
-vagrant-moses sources stay Apache-2.0.
+libresidfp is GPL-2.0-or-later. The native wheels contain it and are distributed under
+GPL-2.0-or-later with its licence text (`tools/native_license.py` sets their metadata before
+`maturin build`); the vagrant-moses sources stay Apache-2.0.
 
 pysidtracker could replace `SidReads` with `NativeSid(model)` (or `PyNativeSid(model)`):
 - `irqhost._chip` would become a plain `NativeSid(model)`, since the machine needs no
@@ -160,13 +161,15 @@ read by construction.
     longest BA-low run when that state repeats. Each read waits at most one run. Otherwise
     it is the global bound `(cycles_per_line - 1) * n`: one read cycle per line, line cycle
     10, is always free. An `entry` that writes a control also gets the global bound.
-- **Entry and leave.** `entry` and `leave` list the host's accesses around each call's
-  entry and return as `(dt, addr, act)`: `act` `None` reads, a byte writes, and `"inc"`,
-  `"dec"`, `"asl"` or `"lsr"` makes a 6510 read-modify-write (the read, the old value written
-  back a cycle later, the new one a cycle after that). Examples are the handler's reads
-  before it calls play (`dt < 0`) and the driver's acknowledge after play returns. Each list
-  is applied in order when the call is entered (`enter`) or returns (`leave`), and must fall
-  between the call's own accesses and the neighbouring call's.
+- **Entry and leave.** `entry` lists the host's accesses before each call's entry as
+  `(dt, addr, act)` (`dt <= 0`), applied at those cycles when the call is entered. `act` is
+  `None` for a read, a byte for a write, or `"inc"`, `"dec"`, `"asl"` or `"lsr"` for a 6510
+  read-modify-write: the read, the old value written back a cycle later, the new one a cycle
+  after that. `leave` is the host's code after each return, as `(kinds, ops)`. `kinds` holds
+  one `R` or `W` per bus cycle from the return, and `ops` are the device accesses among
+  them, `dt` being a cycle's index. On `leave(t)` the code runs from `t`: each read cycle
+  waits for RDY, as the 6510's do, so the driver's acknowledge after play lands where the
+  machine's does even when the VIC steals cycles.
 - **Save and load** cover the scheduler, VIC-II, CIAs, interrupt lines, colour RAM, the
   open-bus seed and each SID: its bus value, the last value of each register, and its chip
   (queued writes clocked in to the last one's cycle, then `State`, then the chip's cycle).
@@ -188,7 +191,8 @@ machine's (needs pysidtracker and jennings with devices).
 1. Each tune boots under pysidtracker's `InterruptHost` (sidplayfp's PSID driver,
    interrupts live) on the Python machine. The run logs every I/O access with its cycle and
    instruction, and the cycle play is entered on each call.
-2. The driver's accesses between calls are the device's `entry` and `leave`.
+2. The driver's accesses between calls are the device's `entry` and `leave`, the latter's
+   cycle kinds decoded from the driver's code after play's return.
 3. The device is the native machine's I/O chips, run to just before the first of those
    accesses.
 4. jennings' `NativeMPU.orbit` runs the calls from play's first state, on the calls' own
@@ -199,3 +203,11 @@ machine's (needs pysidtracker and jennings with devices).
 
 `--survey g10k.jsonl --players players.tsv --per N` samples tunes of each player a survey
 found reading I/O, and of the other oscillator 3 and envelope 3 readers.
+
+The same module gives jennings' `flow_survey` a machine: `--states device_proofs:psid_states
+--machine device_proofs:psid_machine`, with `tools/` on `PYTHONPATH`. Both run the PSID's
+first song under the driver as in step 1, and share that run. `psid_states` gives the RAM at
+play's first entry. `psid_machine` gives the device of step 3, the entry and leave of step 2,
+and as the schedule the periods between the first `DEVICE_PROOFS_CALLS` entries (default
+64), taken in turn. Under the driver the period varies by a few cycles from call to call
+(interrupt latency), so the schedule is the machine's only for those calls.
