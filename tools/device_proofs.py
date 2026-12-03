@@ -8,7 +8,6 @@ the method is in docs/devices.md (Proofs against the machine).
 from __future__ import annotations
 
 import argparse
-from array import array
 import hashlib
 import json
 import random
@@ -26,6 +25,7 @@ class Logged:
 
     def __init__(self, inst, parts, log: List[Access]):
         self.inst, self.parts, self.log = inst, parts, log
+        self.writes_memory = inst.device.writes_memory
 
     # pylint: disable=missing-function-docstring
     def read(self, addr, t, flags):
@@ -49,8 +49,8 @@ class Logged:
     def enter(self, t):
         self.inst.enter(t)
 
-    def leave(self, t):
-        self.inst.leave(t)
+    def leave(self, t, mem):
+        self.inst.leave(t, mem)
 
     def canon(self, part, t):
         return self.inst.canon(part, t)
@@ -247,17 +247,6 @@ def psid_machine(psid: bytes, play: int):
     return JMachine([driven(image, 0, run)], [entries[1] - entries[0]], entries[0])
 
 
-def driver_writes(accesses: bytes, driver: range, sp: int) -> List[int]:
-    """The addresses among the proof's distinct ``accesses`` (``pc << 17 | write << 16 |
-    addr`` keys) that play writes in the driver's memory: its code, the port's ``$00``, the
-    stack above play's frame (``sp`` at entry) and the interrupt vectors."""
-    keys = array("Q")
-    keys.frombytes(accesses)
-    owned = set(driver) | {0, 0x314, 0x315, 0xFFFE, 0xFFFF}
-    owned |= set(range(0x101 + sp, 0x200))
-    return sorted({k & 0xFFFF for k in keys if k >> 16 & 1 and k & 0xFFFF in owned})
-
-
 def check(path: Path, calls: int, budget: int) -> dict:
     """One tune's comparison record."""
     # pylint: disable=import-outside-toplevel
@@ -285,16 +274,11 @@ def check(path: Path, calls: int, budget: int) -> dict:
         states=results[0][1],
         same_proofs=results[0] == results[1],
     )
-    written = driver_writes(results[0][2], driver, run["regs"][3])
-    if written:
-        rec["driver_written"] = [f"{a:04X}" for a in written]
     if diff is not None:
         rec["first_diff"] = {"index": diff, "proof": got[diff], "machine": want[diff]}
     complete = len(got) == len(want) or results[0][0] in ("closed", "volatile")
     rec["verdict"] = (
-        "DIFFER"
-        if diff is not None or not rec["same_proofs"] or not complete
-        else "driver memory written" if written else "equal"
+        "equal" if diff is None and rec["same_proofs"] and complete else "DIFFER"
     )
     return rec
 

@@ -304,7 +304,7 @@ def test_leave_code_waits_for_rdy(delay):
     low = probe.busy(t) - delay
     a.write(0xD021, 0x03, low - 10)
     b.write(0xD021, 0x03, low - 10)
-    a.leave(low)
+    a.leave(low, bytearray(0x10000))
     log = _walk(b, kinds, ops, low)
     assert a.canon(0, low + 200) == b.canon(0, low + 200)
     assert a.read(0xD021, low + 200) == 0xF6 and a.read(0xD022, low + 200) == 0xF8
@@ -345,6 +345,8 @@ DRIVER = """
   CLI
 idle: INC $FB
   JMP idle
+irq2: NOP
+  NOP
 irq: PHA
   TXA
   PHA
@@ -411,18 +413,41 @@ def test_driven_device_schedules_every_call_as_the_machine():
     assert len(set(b - a for a, b in zip(entries, entries[1:]))) > 1
     assert len(set(run["regs"])) > 1
     dev = Device(first.device(driver=driver))
-    assert dev.schedules
+    assert dev.schedules and dev.writes_memory
     assert [p.schedules for p in dev.parts][:3] == [True, True, True]
-    inst = dev.instance()
+    inst, mem = dev.instance(), bytearray(first.ram)
     for k in range(len(returns) - 1):
         inst.enter(entries[k])
         assert inst.entry_regs(entries[k]) == run["regs"][k]
         inst.write(0xD020, 0, entries[k] + 20)
-        twin = inst.clone()
-        inst.leave(returns[k])
+        twin, twin_mem = inst.clone(), bytearray(mem)
+        inst.leave(returns[k], mem)
         assert inst.next_entry(returns[k]) == entries[k + 1]
+        twin.leave(returns[k], twin_mem)
         assert twin.next_entry(returns[k]) == entries[k + 1]
         assert twin.canon(1, entries[k + 1]) == inst.canon(1, entries[k + 1])
+        assert twin_mem == mem
+
+
+def test_driven_device_runs_on_the_proofs_memory():
+    run, first, driver, _ = _driven(4)
+    entries, returns = run["entries"], run["returns"]
+    _, labels = assemble(DRIVER, ORG)
+    dev = Device(first.device(driver=driver))
+    plain, slow = dev.instance(), dev.instance()
+    mem = bytearray(first.ram)
+    sp = driver[2][3]
+    mem[0x100 + sp + 1 : 0x100 + sp + 3] = b"\0\0"
+    slow_mem = bytearray(mem)
+    slow_mem[0xFFFE], slow_mem[0xFFFF] = labels["irq2"] & 0xFF, labels["irq2"] >> 8
+    for inst, m in ((plain, mem), (slow, slow_mem)):
+        inst.enter(entries[0])
+        inst.leave(returns[0], m)
+    assert plain.next_entry(returns[0]) == entries[1]
+    assert slow.next_entry(returns[0]) == entries[1] + 4
+    assert mem[0x100 + sp + 1 : 0x100 + sp + 3] == bytes(
+        [(labels["ret"] - 1) & 0xFF, (labels["ret"] - 1) >> 8]
+    )
 
 
 def test_driven_device_refuses_host_accesses_and_gives_up():
@@ -431,4 +456,5 @@ def test_driven_device_refuses_host_accesses_and_gives_up():
         first.device(entry=[(0, 0xD019, None)], driver=(ret, play, regs))
     dev = Device(first.device(driver=(ret, 0x0002, regs)))
     assert dev.instance().next_entry(run["returns"][0]) == 2**64 - 1
-    assert not Device(first.device()).schedules
+    plain = Device(first.device())
+    assert not plain.schedules and not plain.writes_memory

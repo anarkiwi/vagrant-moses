@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use jennings_core::device::{export, Exported, Model, PartSpec, NEVER};
+use jennings_core::device::{export, Exported, Mem, Model, PartSpec, NEVER};
 
 use crate::machine::Watch;
 use crate::sched::PHI1;
@@ -209,10 +209,34 @@ pub struct Driver {
 /// The cycles [`C64::drive`] runs the driver for before it gives up on another call.
 pub const DRIVE_LIMIT: i64 = 1 << 21;
 
-/// Stops a run at the fetch at `.0`, keeping that fetch's cycle and registers `(a, x, y, p)`.
-struct Stop(u16, Option<(i64, [u8; 4])>);
+/// The memory a proof's CPU sees, which the driver runs on instead of the device's own.
+pub trait ProofMem {
+    fn read(&mut self, addr: u16) -> u8;
+    fn write(&mut self, addr: u16, value: u8);
+}
 
-impl Host for Stop {
+/// jennings' view of the proof's memory, as `leave` hands it.
+struct View<'a>(&'a Mem);
+
+impl ProofMem for View<'_> {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.0.read(addr)
+    }
+    fn write(&mut self, addr: u16, value: u8) {
+        self.0.write(addr, value)
+    }
+}
+
+/// Stops a run at the fetch at `play`, keeping that fetch's cycle and registers `(a, x, y,
+/// p)`; RAM is `mem`'s where it is given ([`Host::EXT`]).
+struct Stop<'a, const EXT: bool> {
+    play: u16,
+    hit: Option<(i64, [u8; 4])>,
+    mem: Option<&'a mut dyn ProofMem>,
+}
+
+impl<const EXT: bool> Host for Stop<'_, EXT> {
+    const EXT: bool = EXT;
     fn sid_read(&mut self, _dev: usize, _cycle: i64, _reg: u8) -> u8 {
         unreachable!("device SIDs answer from their chips")
     }
@@ -221,16 +245,24 @@ impl Host for Stop {
     }
     fn event(&mut self, _cycle: i64, _name: u8) {}
     fn trap(&mut self, core: &mut Core) -> bool {
-        if core.cpu.pc == self.0 {
+        if core.cpu.pc == self.play {
             core.stop = true;
             let cpu = &core.cpu;
-            self.1
+            self.hit
                 .get_or_insert((core.t, [cpu.a, cpu.x, cpu.y, cpu.p()]));
         }
         false
     }
     fn decode(&mut self, _core: &mut Core) {}
     fn port_write(&mut self, _core: &mut Core) {}
+    fn ext_read(&mut self, addr: u16) -> u8 {
+        self.mem.as_mut().map_or(0, |m| m.read(addr))
+    }
+    fn ext_write(&mut self, addr: u16, value: u8) {
+        if let Some(m) = self.mem.as_mut() {
+            m.write(addr, value);
+        }
+    }
 }
 
 /// The C64's I/O chips at a machine cycle `offset` cycles after jennings' cycle 0.
@@ -336,10 +368,16 @@ impl C64 {
     /// The driver run from the return on `t` to its next fetch at play: that fetch's cycle,
     /// or [`NEVER`] where it is not reached in [`DRIVE_LIMIT`] cycles.
     pub fn drive(&mut self, t: u64) -> u64 {
+        self.drive_on(t, None)
+    }
+
+    /// [`C64::drive`] with the run's RAM and port the proof's `mem` where given: it reads
+    /// them there and writes its stores back.
+    pub fn drive_on(&mut self, t: u64, mem: Option<&mut dyn ProofMem>) -> u64 {
         let Some(mut d) = self.driver.take() else {
             return NEVER;
         };
-        if let Some((r, e, _)) = d.next {
+        if let (Some((r, e, _)), None) = (d.next, mem.as_ref()) {
             if r == t {
                 self.driver = Some(d);
                 return e;
@@ -349,11 +387,30 @@ impl C64 {
         std::mem::swap(&mut self.s, &mut d.core.s);
         let (a, x, y, sp, p) = d.regs;
         d.core.resume(d.ret, c, (a, x, y, sp.wrapping_add(2), p));
-        let mut host = Stop(d.play, None);
-        d.core.run(&mut host, c + DRIVE_LIMIT);
-        let (entry, regs) = host
-            .1
-            .map_or((NEVER, [0; 4]), |(e, r)| ((e - self.offset) as u64, r));
+        let hit = match mem {
+            None => {
+                let mut host = Stop::<false> {
+                    play: d.play,
+                    hit: None,
+                    mem: None,
+                };
+                d.core.run(&mut host, c + DRIVE_LIMIT);
+                host.hit
+            }
+            Some(m) => {
+                let s = &mut d.core.s;
+                (s.port_dir, s.port_data) = (m.read(0), m.read(1));
+                s.remap();
+                let mut host = Stop::<true> {
+                    play: d.play,
+                    hit: None,
+                    mem: Some(m),
+                };
+                d.core.run(&mut host, c + DRIVE_LIMIT);
+                host.hit
+            }
+        };
+        let (entry, regs) = hit.map_or((NEVER, [0; 4]), |(e, r)| ((e - self.offset) as u64, r));
         std::mem::swap(&mut self.s, &mut d.core.s);
         self.tidy();
         d.next = Some((t, entry, regs));
@@ -686,7 +743,7 @@ impl Model for C64 {
     fn enter(&mut self, t: u64) {
         self.enter_at(t)
     }
-    fn leave(&mut self, t: u64) {
+    fn leave(&mut self, t: u64, _mem: &Mem) {
         self.leave_at(t)
     }
     fn canon(&mut self, part: u32, t: u64, out: &mut [u8]) {
@@ -710,6 +767,7 @@ pub struct Driven(pub C64);
 
 impl Model for Driven {
     const SCHEDULES: bool = true;
+    const WRITES_MEMORY: bool = true;
     fn read(&mut self, addr: u16, t: u64, flags: u32) -> u8 {
         self.0.read(addr, t, flags)
     }
@@ -728,8 +786,8 @@ impl Model for Driven {
     fn enter(&mut self, t: u64) {
         self.0.enter(t)
     }
-    fn leave(&mut self, t: u64) {
-        self.0.leave(t)
+    fn leave(&mut self, t: u64, mem: &Mem) {
+        self.0.drive_on(t, Some(&mut View(mem)));
     }
     fn next_entry(&mut self, t: u64) -> u64 {
         self.0.drive(t)

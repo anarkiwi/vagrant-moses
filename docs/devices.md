@@ -171,19 +171,18 @@ read by construction.
   waits for RDY, as the 6510's do, so the driver's acknowledge after play lands where the
   machine's does even when the VIC steals cycles.
 - **Driver.** `driver=(ret, play, (a, x, y, sp, p))` replaces `entry` and `leave`: the
-  device keeps a fork of the machine's CPU and RAM, and on `leave(t)` runs the host's own
-  driver on them, from `ret` (where play's `RTS` returns) with play's entry registers (`sp`
-  after the `RTS`) to the next fetch at `play`. The CPU is the machine's cycle loop, so the
-  driver's accesses, its RDY stalls, the interrupt's recognition and the handler up to the
-  call land where the machine's do. `next_entry(t)` gives that fetch's cycle, the next call's
-  entry, or `u64::MAX` when none comes within 2^21 cycles. `entry_regs(t)` gives the A, X,
-  Y and P the driver left at that fetch (the first call's are the device's own), so flags
-  from the handler's reads (`LDA $DC0D`) and the interrupted code's pushed P are the
-  machine's. The device then sets
-  `JN_SCHEDULES` on the VIC-II and both CIAs, whose state decides it. The driver's memory is
-  the device's own: play is taken not to write it (its code, its stack from play's return
-  address up, the vectors, the port's `$00`); `tools/device_proofs.py` checks this on the
-  calls it proves.
+  device keeps a fork of the machine's CPU, and `leave(t, mem)` runs the host's own driver
+  on it, from `ret` (where play's `RTS` returns) with play's entry registers (`sp` after the
+  `RTS`) to the next fetch at `play`. The run's RAM and 6510 port are the proof's memory
+  `mem`: it reads the driver's code, stack and vectors there and writes its pushes and
+  stores back (`JN_WRITES_MEMORY`), so play's writes to them count. The CPU is the machine's
+  cycle loop, so the driver's accesses, its RDY stalls, the interrupt's recognition and the
+  handler up to the call land where the machine's do. `next_entry(t)` gives that fetch's
+  cycle, the next call's entry, or `u64::MAX` when none comes within 2^21 cycles.
+  `entry_regs(t)` gives the A, X, Y and P the driver left at that fetch (the first call's
+  are the device's own), so flags from the handler's reads (`LDA $DC0D`) and the
+  interrupted code's pushed P are the machine's. The VIC-II and both CIAs are marked
+  `JN_SCHEDULES`, their state deciding both.
 - **Save and load** cover the scheduler, VIC-II, CIAs, interrupt lines, colour RAM, the
   open-bus seed and each SID: its bus value, the last value of each register, and its chip
   (queued writes clocked in to the last one's cycle, then `State`, then the chip's cycle).

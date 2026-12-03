@@ -15,6 +15,7 @@ ABI = 1
 DUMMY = 1
 STEALS = 1
 SCHEDULES = 2
+WRITES_MEMORY = 1
 
 _U32P = ctypes.POINTER(ctypes.c_uint32)
 _U8P = ctypes.POINTER(ctypes.c_uint8)
@@ -37,6 +38,12 @@ class _Part(ctypes.Structure):
 
 _CTX = ctypes.c_void_p
 _U64 = ctypes.c_uint64
+_MEM_READ = ctypes.CFUNCTYPE(ctypes.c_uint8, _CTX, ctypes.c_uint16)
+_MEM_WRITE = ctypes.CFUNCTYPE(None, _CTX, ctypes.c_uint16, ctypes.c_uint8)
+
+
+class _Mem(ctypes.Structure):
+    _fields_ = [("ctx", _CTX), ("read", _MEM_READ), ("write", _MEM_WRITE)]
 
 
 class _Ops(ctypes.Structure):
@@ -62,7 +69,7 @@ class _Ops(ctypes.Structure):
         ("canon", ctypes.CFUNCTYPE(None, _CTX, ctypes.c_uint32, _U64, _U8P)),
         ("save", ctypes.CFUNCTYPE(None, _CTX, _U8P)),
         ("load", ctypes.CFUNCTYPE(None, _CTX, _U8P)),
-        ("leave", ctypes.CFUNCTYPE(None, _CTX, _U64)),
+        ("leave", ctypes.CFUNCTYPE(None, _CTX, _U64, ctypes.POINTER(_Mem))),
         ("next_entry", ctypes.CFUNCTYPE(_U64, _CTX, _U64)),
         ("entry_regs", ctypes.CFUNCTYPE(None, _CTX, _U64, _U8P)),
     ]
@@ -77,6 +84,7 @@ class _Device(ctypes.Structure):
         ("parts", ctypes.POINTER(_Part)),
         ("nparts", ctypes.c_uint32),
         ("save_len", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
     ]
 
 
@@ -117,6 +125,7 @@ class Device:
             raise ValueError("not a jennings.device.v1 device of this layout")
         self.ops = self._dev.ops.contents
         self.save_len = self._dev.save_len
+        self.writes_memory = bool(self._dev.flags & WRITES_MEMORY)
         self.parts = [
             Part(
                 _spans(p.ranges, p.nranges),
@@ -183,9 +192,18 @@ class Instance:
         """A call starts on cycle ``t``."""
         self.ops.enter(self.ctx, t)
 
-    def leave(self, t: int) -> None:
-        """A call returned on cycle ``t``."""
-        self.ops.leave(self.ctx, t)
+    def leave(self, t: int, mem) -> None:
+        """A call returned on cycle ``t``; ``mem`` is the proof's memory: a 64 KiB
+        ``bytearray``, or an object with ``read(addr)`` and ``write(addr, value)``."""
+        if isinstance(mem, bytearray):
+            buf = mem
+            read = _MEM_READ(lambda _ctx, addr: buf[addr])
+            write = _MEM_WRITE(lambda _ctx, addr, v: buf.__setitem__(addr, v))
+        else:
+            read = _MEM_READ(lambda _ctx, addr: mem.read(addr))
+            write = _MEM_WRITE(lambda _ctx, addr, v: mem.write(addr, v))
+        view = _Mem(None, read, write)
+        self.ops.leave(self.ctx, t, ctypes.byref(view))
 
     def next_entry(self, t: int) -> int:
         """The next call's entry cycle after the return on ``t``."""

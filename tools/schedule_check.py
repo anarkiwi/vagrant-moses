@@ -4,7 +4,8 @@
 For each tune, the device made at play's first entry (``Machine.device(driver=...)``) is fed
 play's own I/O accesses from the reference run, call by call; after each return its
 ``next_entry`` must be the machine's next entry cycle and its ``entry_regs`` the registers
-the machine enters play with.
+the machine enters play with. The driver runs on play's RAM at its first entry, which play's
+calls are taken not to change where the driver reads it.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ def check(path: Path, calls: int, budget: int) -> dict:
     if len(entries) < 2:
         return {**rec, "verdict": "too few calls"}
     inst = Device(driven(image, song, run)).instance()
+    mem = bytearray(run["ram"])
     rows = iter(sorted((c, a, v, w) for c, a, v, w, pc in log if pc not in driver))
     row = next(rows, None)
     for k in range(min(len(returns), len(entries) - 1)):
@@ -50,7 +52,7 @@ def check(path: Path, calls: int, budget: int) -> dict:
                 else:
                     inst.read(a, c)
             row = next(rows, None)
-        inst.leave(returns[k])
+        inst.leave(returns[k], mem)
         nxt = inst.next_entry(returns[k])
         if nxt != entries[k + 1]:
             rec["first_diff"] = {"call": k, "entry": [nxt, entries[k + 1]]}

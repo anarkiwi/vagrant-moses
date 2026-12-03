@@ -425,8 +425,13 @@ impl Core {
             self.cross = (target ^ nxt) & 0xFF00 != 0;
             self.dummy = nxt & 0xFF00 | target & 0xFF;
         } else if mode == M_RTS {
-            let stack = |i: u8| self.s.ram[0x100 | self.cpu.sp.wrapping_add(i) as usize];
-            self.dummy = u16::from_le_bytes([stack(1), stack(2)]);
+            let at = |i: u8| 0x100 | self.cpu.sp.wrapping_add(i) as u16;
+            let (lo, hi) = (at(1), at(2));
+            self.dummy = if H::EXT {
+                u16::from_le_bytes([h.ext_read(lo), h.ext_read(hi)])
+            } else {
+                u16::from_le_bytes([self.s.ram[lo as usize], self.s.ram[hi as usize]])
+            };
         } else if mode != M_NONE {
             let (lo, hi) = if mode == M_INDY {
                 let ptr = self.s.look(h, pc.wrapping_add(1));
@@ -510,8 +515,11 @@ impl Core {
         }
     }
 
-    fn push<H: Host>(&mut self, value: u8) {
+    fn push<H: Host>(&mut self, h: &mut H, value: u8) {
         let addr = 0x100 | self.cpu.sp as usize;
+        if H::EXT {
+            h.ext_write(addr as u16, value);
+        }
         if let Some(r) = self.s.rec.as_deref_mut() {
             r.note(addr as u16, self.s.ram[addr], true);
         }
@@ -607,14 +615,14 @@ impl Core {
                     self.cpu.pc = self.cpu.pc.wrapping_add(2);
                 }
             }
-            PUSHPCH => self.push::<H>((self.cpu.pc >> 8) as u8),
+            PUSHPCH => self.push(h, (self.cpu.pc >> 8) as u8),
             LOWPC => {
                 if H::SEG {
                     if let Some(g) = self.s.seg.as_deref_mut() {
                         g.cut(END_IRQ);
                     }
                 }
-                self.push::<H>(self.cpu.pc as u8);
+                self.push(h, self.cpu.pc as u8);
                 let nmi = self.s.ln.nmi;
                 self.vec_addr = if nmi { NMI_VECTOR } else { IRQ_VECTOR };
                 self.s.ln.nmi = false;
@@ -646,7 +654,7 @@ impl Core {
             }
             PUSHSR => {
                 let p = self.cpu.p() & !0x30 | if self.d1x1 { 0x20 } else { 0x30 };
-                self.push::<H>(p);
+                self.push(h, p);
             }
             VECLO => {
                 self.target = self.s.rd(h, self.vec_addr) as u16;

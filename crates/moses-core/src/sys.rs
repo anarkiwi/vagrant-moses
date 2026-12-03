@@ -48,6 +48,15 @@ pub trait Host {
     }
     /// An I/O access the CPU or a DMA made: `value` read from or written to `addr`.
     fn io(&mut self, _addr: u16, _value: u8, _write: bool) {}
+    /// RAM is the host's ([`Host::ext_read`], [`Host::ext_write`]) rather than the machine's
+    /// own, which then only shadows it.
+    const EXT: bool = false;
+    /// A RAM read when [`Host::EXT`].
+    fn ext_read(&mut self, _addr: u16) -> u8 {
+        0
+    }
+    /// A RAM write when [`Host::EXT`] (I/O writes excepted).
+    fn ext_write(&mut self, _addr: u16, _value: u8) {}
     /// A callback failed: the run ends at the next cycle.
     fn failed(&self) -> bool {
         false
@@ -428,6 +437,8 @@ impl Sys {
                 } else {
                     self.io_get(h, addr)
                 }
+            } else if H::EXT && k == RAM as u8 {
+                h.ext_read(addr)
             } else {
                 self.image(k)[addr as usize]
             }
@@ -538,6 +549,9 @@ impl<H: Host> Bus for BusRef<'_, H> {
         }
         if H::SEG {
             s.seg_write(addr, v);
+        }
+        if H::EXT && !(s.io && addr >> 12 == 0xD) {
+            self.h.ext_write(addr, v);
         }
         s.wr(addr, v)
     }
