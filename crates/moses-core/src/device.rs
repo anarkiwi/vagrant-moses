@@ -209,6 +209,9 @@ pub struct Driver {
 /// The cycles [`C64::drive`] runs the driver for before it gives up on another call.
 pub const DRIVE_LIMIT: i64 = 1 << 21;
 
+/// [`Stop::seen`]: the byte is known.
+const SEEN: u16 = 0x100;
+
 /// The memory a proof's CPU sees, which the driver runs on instead of the device's own.
 pub trait ProofMem {
     fn read(&mut self, addr: u16) -> u8;
@@ -233,6 +236,8 @@ struct Stop<'a, const EXT: bool> {
     play: u16,
     hit: Option<(i64, [u8; 4])>,
     mem: Option<&'a mut dyn ProofMem>,
+    /// `mem`'s bytes as this run has read or written them: only the run changes `mem`.
+    seen: Vec<u16>,
 }
 
 impl<const EXT: bool> Host for Stop<'_, EXT> {
@@ -256,9 +261,14 @@ impl<const EXT: bool> Host for Stop<'_, EXT> {
     fn decode(&mut self, _core: &mut Core) {}
     fn port_write(&mut self, _core: &mut Core) {}
     fn ext_read(&mut self, addr: u16) -> u8 {
-        self.mem.as_mut().map_or(0, |m| m.read(addr))
+        let seen = &mut self.seen[addr as usize];
+        if *seen & SEEN == 0 {
+            *seen = SEEN | self.mem.as_mut().map_or(0, |m| m.read(addr)) as u16;
+        }
+        *seen as u8
     }
     fn ext_write(&mut self, addr: u16, value: u8) {
+        self.seen[addr as usize] = SEEN | value as u16;
         if let Some(m) = self.mem.as_mut() {
             m.write(addr, value);
         }
@@ -393,6 +403,7 @@ impl C64 {
                     play: d.play,
                     hit: None,
                     mem: None,
+                    seen: Vec::new(),
                 };
                 d.core.run(&mut host, c + DRIVE_LIMIT);
                 host.hit
@@ -405,6 +416,7 @@ impl C64 {
                     play: d.play,
                     hit: None,
                     mem: Some(m),
+                    seen: vec![0; 0x10000],
                 };
                 d.core.run(&mut host, c + DRIVE_LIMIT);
                 host.hit
@@ -489,6 +501,12 @@ impl C64 {
 
     /// BA from machine cycle `c0` on with no access, over four frames (see [`Profile`]).
     pub fn profile(&self, c0: i64) -> Profile {
+        self.walk(c0, false)
+    }
+
+    /// [`C64::profile`], or with `first` only up to the first cycle BA is low (`longest` and
+    /// `periodic` then unset).
+    fn walk(&self, c0: i64, first: bool) -> Profile {
         let s = &self.s;
         let (mut sched, mut vic, mut cia, mut ln) =
             (s.sched.clone(), s.vic.clone(), s.cia.clone(), s.ln.clone());
@@ -515,6 +533,14 @@ impl C64 {
             if ln.rdy {
                 run = 0;
             } else {
+                if first {
+                    return Profile {
+                        first_low: Some(c),
+                        longest: 0,
+                        periodic: false,
+                        horizon,
+                    };
+                }
                 first_low.get_or_insert(c);
                 run += next - c;
                 longest = longest.max(run);
@@ -533,7 +559,7 @@ impl C64 {
     /// exact up to four frames, then never once the VIC's state repeats a frame later, else
     /// the horizon.
     pub fn busy_at(&mut self, t: u64) -> u64 {
-        let p = self.profile(self.cycle(t));
+        let p = self.walk(self.cycle(t), true);
         match p.first_low {
             Some(c) => (c - self.offset) as u64,
             None if p.periodic => NEVER,

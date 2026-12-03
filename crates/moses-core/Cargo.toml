@@ -8,7 +8,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-jennings-core = { path = "/scratch/claude/anarkiwi/re/gravity-inversion/.claude/worktrees/jn-devices/crates/jennings-core" }
+jennings-core = { git = "https://github.com/anarkiwi/jennings", tag = "v0.31.0" }
 
 [build-dependencies]
 cc = "1"

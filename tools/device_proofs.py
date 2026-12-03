@@ -226,10 +226,17 @@ def _psid_run(psid: bytes):
 
 
 def psid_states(psid: bytes):
-    """``(play, [ram])``: the PSID's first song's RAM at play's first entry under sidplayfp's
-    driver, the state :func:`psid_machine`'s devices belong to."""
+    """``(play, [mpu])``: a ``NativeMPU`` holding the PSID's first song's RAM and registers
+    at play's first entry under sidplayfp's driver, the state :func:`psid_machine`'s devices
+    belong to (the stack pointer keeps play's frame below the driver's)."""
+    # pylint: disable=import-outside-toplevel
+    from jennings.devices.mpu6502 import MPU
+    from jennings.memory import NativeMemory
+
     image, run = _psid_run(psid)
-    return image.header.play_address, [run["ram"]]
+    mpu = MPU(memory=NativeMemory(bytes(run["ram"])))
+    mpu.a, mpu.x, mpu.y, mpu.sp, mpu.p = run["regs"]
+    return image.header.play_address, [mpu]
 
 
 def psid_machine(psid: bytes, play: int):
@@ -245,6 +252,26 @@ def psid_machine(psid: bytes, play: int):
         raise ValueError("play is not the header's play address")
     entries = run["entries"]
     return JMachine([driven(image, 0, run)], [entries[1] - entries[0]], entries[0])
+
+
+def psid_play_p(psid: bytes, song: int) -> int:
+    """The P sidplayfp's driver enters play with on song ``song`` (0-based), as the 6510's
+    status reads (B and the unused bit set): the driven device's ``entry_regs`` at the second
+    entry it schedules."""
+    # pylint: disable=import-outside-toplevel
+    from pysidtracker.image import SidImage
+    from vagrant_moses.devices import Device
+
+    image = SidImage.from_bytes(psid)
+    run, _, _ = reference(image, song, 1, 2_000_000)
+    if len(run["returns"]) < 1:
+        raise ValueError("play did not return from its first call")
+    inst = Device(driven(image, song, run)).instance()
+    inst.enter(run["entries"][0])
+    inst.leave(run["returns"][0], bytearray(run["ram"]))
+    entry = inst.next_entry(run["returns"][0])
+    inst.enter(entry)
+    return inst.entry_regs(entry)[3]
 
 
 def check(path: Path, calls: int, budget: int) -> dict:

@@ -12,5 +12,5 @@ path = "src/lib.rs"
 
 [dependencies]
 moses-core = { path = "../moses-core" }
-jennings-core = { path = "/scratch/claude/anarkiwi/re/gravity-inversion/.claude/worktrees/jn-devices/crates/jennings-core" }
+jennings-core = { git = "https://github.com/anarkiwi/jennings", tag = "v0.31.0" }
 pyo3 = { version = "0.30", features = ["abi3-py312"] }

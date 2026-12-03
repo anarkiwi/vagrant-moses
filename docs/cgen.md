@@ -74,7 +74,13 @@ void io_write(uint16_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 
 void tune_init(uint8_t song) { cgen_init(song); }
 
-void tune_play(void) { cgen_play(0); }
+void tune_play(void) {
+#ifdef CGEN_PLAY_P
+  cgen_play(0, CGEN_PLAY_P);
+#else
+  cgen_play(0);
+#endif
+}
 ```
 
 - `io_read`/`io_write` access the C64's I/O directly.
@@ -85,7 +91,10 @@ void tune_play(void) { cgen_play(0); }
   `noreturn` and `leaf`; compiled apart, its JAM does not keep the compiler from proving the
   lifted functions non-recursive and placing their locals statically.
 - `tune_init`/`tune_play` implement a driver's `driver.h` (`main` calls `tune_init(song)`, then
-  `tune_play()` once per frame); play gets `A = 0`, as a PSID player's play call does.
+  `tune_play()` once per frame); play gets `A = 0`, as a PSID player's play call does. Where
+  deity-informant lifts play as `cgen_play(uint8_t a, uint8_t p)` (an entry in
+  `info["status"]`), the build defines `CGEN_PLAY_P` as the P the PSID driver enters play
+  with; `tools/device_proofs.py`'s `psid_play_p(psid, song)` gives it from the driven device.
 - `HOST_REPLAYED` is `HOST` for a lift whose init deity-informant replays (its `init=`): `cgen_init`
   takes no argument, the program being one song's, so `tune_init` calls `cgen_init()` and ignores
   its song.

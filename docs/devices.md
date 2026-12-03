@@ -219,5 +219,8 @@ found reading I/O, and of the other oscillator 3 and envelope 3 readers.
 The same module gives jennings' `flow_survey` a machine: `--states device_proofs:psid_states
 --machine device_proofs:psid_machine`, with `tools/` on `PYTHONPATH`. Both run the PSID's
 first song under the driver as in step 1 to its second entry, and share that run.
-`psid_states` gives the RAM at play's first entry; `psid_machine` gives the device of step 2,
-whose `next_entry` schedules every call.
+`psid_states` gives a `NativeMPU` with the RAM and registers at play's first entry (the
+stack pointer keeps play's frame clear of the driver's); `psid_machine` gives the device of
+step 2, whose `next_entry` schedules every call and whose `entry_regs` gives each call's
+registers. `psid_play_p(psid, song)` gives the P the driver enters play with, for a lift's
+`CGEN_PLAY_P`.
