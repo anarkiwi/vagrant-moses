@@ -14,6 +14,7 @@ CAPSULE = b"jennings.device.v1"
 ABI = 1
 DUMMY = 1
 STEALS = 1
+SCHEDULES = 2
 
 _U32P = ctypes.POINTER(ctypes.c_uint32)
 _U8P = ctypes.POINTER(ctypes.c_uint8)
@@ -62,6 +63,8 @@ class _Ops(ctypes.Structure):
         ("save", ctypes.CFUNCTYPE(None, _CTX, _U8P)),
         ("load", ctypes.CFUNCTYPE(None, _CTX, _U8P)),
         ("leave", ctypes.CFUNCTYPE(None, _CTX, _U64)),
+        ("next_entry", ctypes.CFUNCTYPE(_U64, _CTX, _U64)),
+        ("entry_regs", ctypes.CFUNCTYPE(None, _CTX, _U64, _U8P)),
     ]
 
 
@@ -91,6 +94,7 @@ class Part:
     deps: int
     steals: bool
     banks: int
+    schedules: bool = False
 
 
 def _spans(ptr, n: int) -> Spans:
@@ -122,9 +126,15 @@ class Device:
                 p.deps,
                 bool(p.flags & STEALS),
                 p.banks,
+                bool(p.flags & SCHEDULES),
             )
             for p in (self._dev.parts[k] for k in range(self._dev.nparts))
         ]
+
+    @property
+    def schedules(self) -> bool:
+        """Whether the device's ``next_entry`` schedules the calls."""
+        return bool(self.ops.next_entry)
 
     def steal_bound(self, n: int) -> int:
         """The template's bound on the cycles stolen over ``n`` CPU cycles."""
@@ -176,6 +186,16 @@ class Instance:
     def leave(self, t: int) -> None:
         """A call returned on cycle ``t``."""
         self.ops.leave(self.ctx, t)
+
+    def next_entry(self, t: int) -> int:
+        """The next call's entry cycle after the return on ``t``."""
+        return self.ops.next_entry(self.ctx, t)
+
+    def entry_regs(self, t: int) -> Tuple[int, int, int, int]:
+        """``(a, x, y, p)`` play is entered with on cycle ``t``."""
+        buf = (ctypes.c_uint8 * 4)()
+        self.ops.entry_regs(self.ctx, t, buf)
+        return tuple(buf)
 
     def canon(self, part: int, t: int) -> bytes:
         """Part ``part``'s canonical state at ``t``."""

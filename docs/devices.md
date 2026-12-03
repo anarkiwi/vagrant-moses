@@ -170,6 +170,20 @@ read by construction.
   them, `dt` being a cycle's index. On `leave(t)` the code runs from `t`: each read cycle
   waits for RDY, as the 6510's do, so the driver's acknowledge after play lands where the
   machine's does even when the VIC steals cycles.
+- **Driver.** `driver=(ret, play, (a, x, y, sp, p))` replaces `entry` and `leave`: the
+  device keeps a fork of the machine's CPU and RAM, and on `leave(t)` runs the host's own
+  driver on them, from `ret` (where play's `RTS` returns) with play's entry registers (`sp`
+  after the `RTS`) to the next fetch at `play`. The CPU is the machine's cycle loop, so the
+  driver's accesses, its RDY stalls, the interrupt's recognition and the handler up to the
+  call land where the machine's do. `next_entry(t)` gives that fetch's cycle, the next call's
+  entry, or `u64::MAX` when none comes within 2^21 cycles. `entry_regs(t)` gives the A, X,
+  Y and P the driver left at that fetch (the first call's are the device's own), so flags
+  from the handler's reads (`LDA $DC0D`) and the interrupted code's pushed P are the
+  machine's. The device then sets
+  `JN_SCHEDULES` on the VIC-II and both CIAs, whose state decides it. The driver's memory is
+  the device's own: play is taken not to write it (its code, its stack from play's return
+  address up, the vectors, the port's `$00`); `tools/device_proofs.py` checks this on the
+  calls it proves.
 - **Save and load** cover the scheduler, VIC-II, CIAs, interrupt lines, colour RAM, the
   open-bus seed and each SID: its bus value, the last value of each register, and its chip
   (queued writes clocked in to the last one's cycle, then `State`, then the chip's cycle).
@@ -190,15 +204,14 @@ machine's (needs pysidtracker and jennings with devices).
 
 1. Each tune boots under pysidtracker's `InterruptHost` (sidplayfp's PSID driver,
    interrupts live) on the Python machine. The run logs every I/O access with its cycle and
-   instruction, and the cycle play is entered on each call.
-2. The driver's accesses between calls are the device's `entry` and `leave`, the latter's
-   cycle kinds decoded from the driver's code after play's return.
-3. The device is the native machine's I/O chips, run to just before the first of those
-   accesses.
-4. jennings' `NativeMPU.orbit` runs the calls from play's first state, on the calls' own
-   schedule. It does so twice: with the device behind a logging Python wrapper, and with
-   the capsule directly.
-5. Every access the proof makes to the device must equal play's on the machine, cycle and
+   instruction, and the cycles play is entered and returns on each call.
+2. The device is the native machine's I/O chips at play's first entry, with its driver
+   (`driver`): the CPU runs sidplayfp's driver between calls and schedules each entry,
+   with its registers. `tools/schedule_check.py` checks both, call by call, against the
+   reference run.
+3. jennings' `NativeMPU.orbit` runs the calls from play's first state. It does so twice:
+   with the device behind a logging Python wrapper, and with the capsule directly.
+4. Every access the proof makes to the device must equal play's on the machine, cycle and
    value, and the two proofs must agree.
 
 `--survey g10k.jsonl --players players.tsv --per N` samples tunes of each player a survey
@@ -206,8 +219,6 @@ found reading I/O, and of the other oscillator 3 and envelope 3 readers.
 
 The same module gives jennings' `flow_survey` a machine: `--states device_proofs:psid_states
 --machine device_proofs:psid_machine`, with `tools/` on `PYTHONPATH`. Both run the PSID's
-first song under the driver as in step 1, and share that run. `psid_states` gives the RAM at
-play's first entry. `psid_machine` gives the device of step 3, the entry and leave of step 2,
-and as the schedule the periods between the first `DEVICE_PROOFS_CALLS` entries (default
-64), taken in turn. Under the driver the period varies by a few cycles from call to call
-(interrupt latency), so the schedule is the machine's only for those calls.
+first song under the driver as in step 1 to its second entry, and share that run.
+`psid_states` gives the RAM at play's first entry; `psid_machine` gives the device of step 2,
+whose `next_entry` schedules every call.

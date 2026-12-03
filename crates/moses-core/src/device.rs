@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use jennings_core::device::{export, Exported, Model, PartSpec, NEVER};
 
+use crate::machine::Watch;
 use crate::sched::PHI1;
 use crate::sid::SidState;
 use crate::sys::{run_chips, Host, SidDev, Sys};
@@ -193,6 +194,45 @@ pub fn specs(sids: &[(u32, SidDev)]) -> Vec<Spec> {
     out
 }
 
+/// The host's driver as the CPU runs it between calls: from `ret` (where play's `RTS`
+/// returns) with play's entry registers `regs` (`sp` after the `RTS`) to the fetch at `play`.
+pub struct Driver {
+    pub core: Core,
+    pub ret: u16,
+    pub play: u16,
+    pub regs: (u8, u8, u8, u8, u8),
+    /// The last `(return, entry, registers)` [`C64::drive`] found, the registers `(a, x, y,
+    /// p)` at that entry's fetch.
+    pub next: Option<(u64, u64, [u8; 4])>,
+}
+
+/// The cycles [`C64::drive`] runs the driver for before it gives up on another call.
+pub const DRIVE_LIMIT: i64 = 1 << 21;
+
+/// Stops a run at the fetch at `.0`, keeping that fetch's cycle and registers `(a, x, y, p)`.
+struct Stop(u16, Option<(i64, [u8; 4])>);
+
+impl Host for Stop {
+    fn sid_read(&mut self, _dev: usize, _cycle: i64, _reg: u8) -> u8 {
+        unreachable!("device SIDs answer from their chips")
+    }
+    fn sid_write(&mut self, _dev: usize, _cycle: i64, _reg: u8, _value: u8) {
+        unreachable!("device SIDs log natively")
+    }
+    fn event(&mut self, _cycle: i64, _name: u8) {}
+    fn trap(&mut self, core: &mut Core) -> bool {
+        if core.cpu.pc == self.0 {
+            core.stop = true;
+            let cpu = &core.cpu;
+            self.1
+                .get_or_insert((core.t, [cpu.a, cpu.x, cpu.y, cpu.p()]));
+        }
+        false
+    }
+    fn decode(&mut self, _core: &mut Core) {}
+    fn port_write(&mut self, _core: &mut Core) {}
+}
+
 /// The C64's I/O chips at a machine cycle `offset` cycles after jennings' cycle 0.
 pub struct C64 {
     pub s: Sys,
@@ -200,6 +240,7 @@ pub struct C64 {
     pub specs: Arc<[Spec]>,
     pub entry: Arc<[HostOp]>,
     pub leave: Arc<HostCode>,
+    pub driver: Option<Box<Driver>>,
 }
 
 impl C64 {
@@ -228,6 +269,7 @@ impl C64 {
             specs: specs0,
             entry: entry.into(),
             leave: Arc::new(leave),
+            driver: None,
         };
         dev.tidy();
         let mut probe = dev.fork();
@@ -251,6 +293,84 @@ impl C64 {
             specs: Arc::clone(&self.specs),
             entry: Arc::clone(&self.entry),
             leave: Arc::clone(&self.leave),
+            driver: self.driver.as_ref().map(|d| {
+                Box::new(Driver {
+                    core: d.core.fork().expect("a device has no recorder"),
+                    ret: d.ret,
+                    play: d.play,
+                    regs: d.regs,
+                    next: d.next,
+                })
+            }),
+        }
+    }
+
+    /// The device whose CPU runs `core`'s driver between calls ([`Driver`]): its RAM as
+    /// `core`'s now, the host's accesses those the driver makes.
+    pub fn with_driver(
+        mut self,
+        core: &Core,
+        ret: u16,
+        play: u16,
+        regs: (u8, u8, u8, u8, u8),
+    ) -> Result<C64, &'static str> {
+        if !self.entry.is_empty() || !self.leave.ops.is_empty() {
+            return Err("a driven device has no entry or leave accesses");
+        }
+        let mut core = core.fork().ok_or("the SMC recorder is armed")?;
+        core.bare();
+        core.trap_set = true;
+        core.watch = Watch::Set(Arc::new([play].into_iter().collect()));
+        core.armed = true;
+        core.arm_pc = None;
+        self.driver = Some(Box::new(Driver {
+            core,
+            ret,
+            play,
+            regs,
+            next: None,
+        }));
+        Ok(self)
+    }
+
+    /// The driver run from the return on `t` to its next fetch at play: that fetch's cycle,
+    /// or [`NEVER`] where it is not reached in [`DRIVE_LIMIT`] cycles.
+    pub fn drive(&mut self, t: u64) -> u64 {
+        let Some(mut d) = self.driver.take() else {
+            return NEVER;
+        };
+        if let Some((r, e, _)) = d.next {
+            if r == t {
+                self.driver = Some(d);
+                return e;
+            }
+        }
+        let c = self.cycle(t);
+        std::mem::swap(&mut self.s, &mut d.core.s);
+        let (a, x, y, sp, p) = d.regs;
+        d.core.resume(d.ret, c, (a, x, y, sp.wrapping_add(2), p));
+        let mut host = Stop(d.play, None);
+        d.core.run(&mut host, c + DRIVE_LIMIT);
+        let (entry, regs) = host
+            .1
+            .map_or((NEVER, [0; 4]), |(e, r)| ((e - self.offset) as u64, r));
+        std::mem::swap(&mut self.s, &mut d.core.s);
+        self.tidy();
+        d.next = Some((t, entry, regs));
+        self.driver = Some(d);
+        entry
+    }
+
+    /// The registers `(a, x, y, p)` play is entered with on `t`: those the driver left at the
+    /// entry [`C64::drive`] last found, else (the first call) the device's own.
+    pub fn entry_regs_at(&self, t: u64) -> [u8; 4] {
+        match self.driver.as_deref() {
+            Some(Driver {
+                next: Some((_, e, regs)),
+                ..
+            }) if *e == t => *regs,
+            Some(d) => [d.regs.0, d.regs.1, d.regs.2, d.regs.4],
+            None => [0; 4],
         }
     }
 
@@ -416,6 +536,10 @@ impl C64 {
     /// A call returned on `t`: the host's code after it ([`C64::leave`]) runs from `t`, each
     /// read cycle waiting for RDY, its device accesses on the cycles they land on.
     pub fn leave_at(&mut self, t: u64) {
+        if self.driver.is_some() {
+            self.drive(t);
+            return;
+        }
         let code = Arc::clone(&self.leave);
         let mut at = t;
         let mut writes: Vec<(u16, u8)> = Vec::new();
@@ -580,6 +704,51 @@ impl Model for C64 {
     }
 }
 
+/// A [`C64`] with a [`Driver`]: its `next_entry` schedules the calls.
+#[derive(Clone)]
+pub struct Driven(pub C64);
+
+impl Model for Driven {
+    const SCHEDULES: bool = true;
+    fn read(&mut self, addr: u16, t: u64, flags: u32) -> u8 {
+        self.0.read(addr, t, flags)
+    }
+    fn write(&mut self, addr: u16, v: u8, t: u64, flags: u32) {
+        self.0.write(addr, v, t, flags)
+    }
+    fn ready(&mut self, t: u64) -> u64 {
+        self.0.ready(t)
+    }
+    fn busy(&mut self, t: u64) -> u64 {
+        self.0.busy(t)
+    }
+    fn steal_bound(&self, n: u64) -> u64 {
+        self.0.steal_bound(n)
+    }
+    fn enter(&mut self, t: u64) {
+        self.0.enter(t)
+    }
+    fn leave(&mut self, t: u64) {
+        self.0.leave(t)
+    }
+    fn next_entry(&mut self, t: u64) -> u64 {
+        self.0.drive(t)
+    }
+    const REGS: bool = true;
+    fn entry_regs(&mut self, t: u64) -> [u8; 4] {
+        self.0.entry_regs_at(t)
+    }
+    fn canon(&mut self, part: u32, t: u64, out: &mut [u8]) {
+        self.0.canon(part, t, out)
+    }
+    fn save(&self, out: &mut [u8]) {
+        self.0.save(out)
+    }
+    fn load(&mut self, state: &[u8]) {
+        self.0.load(state)
+    }
+}
+
 fn pairs(v: &[u32]) -> Vec<(u32, u32)> {
     v.chunks(2).map(|c| (c[0], c[1])).collect()
 }
@@ -587,6 +756,7 @@ fn pairs(v: &[u32]) -> Vec<(u32, u32)> {
 /// `c64` as a template `jennings.device.v1` device, its parts as [`C64::specs`] gives them.
 pub fn device(mut c64: C64) -> Box<Exported> {
     let save_len = c64.save_len() as u32;
+    let driven = c64.driver.is_some();
     let controls: Vec<(u32, u32)> = (0xD000u32..0xD400)
         .filter(|&a| is_control(a as u16))
         .map(|a| (a, a + 1))
@@ -605,10 +775,15 @@ pub fn device(mut c64: C64) -> Box<Exported> {
             canon_len: p.canon_len,
             deps: 0,
             steals: p.kind == Kind::Vic,
+            schedules: driven && matches!(p.kind, Kind::Vic | Kind::Cia(_)),
             banks: IO_BANKS,
         })
         .collect();
-    export(c64, &parts, save_len)
+    if driven {
+        export(Driven(c64), &parts, save_len)
+    } else {
+        export(c64, &parts, save_len)
+    }
 }
 
 #[cfg(test)]

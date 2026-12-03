@@ -319,3 +319,116 @@ def test_leave_code_is_checked():
         m.device(leave=("RR", [(2, 0xD019, None)]))
     with pytest.raises(ValueError):
         m.device(entry=[(0, 0xD019, "rol")])
+
+
+DRIVER = """
+  SEI
+  LDA #$35
+  STA $01
+  LDA #<irq
+  STA $FFFE
+  LDA #>irq
+  STA $FFFF
+  LDA #$1B
+  STA $D011
+  LDA #$7F
+  STA $DC0D
+  LDA #$81
+  STA $DC0D
+  LDA #$D7
+  STA $DC04
+  LDA #$11
+  STA $DC05
+  LDA #$11
+  STA $DC0E
+  LDA $DC0D
+  CLI
+idle: INC $FB
+  JMP idle
+irq: PHA
+  TXA
+  PHA
+  TYA
+  PHA
+  LDY $DC0D
+  TSX
+  LDA $0104,X
+  JSR play
+ret: PLA
+  TAY
+  PLA
+  TAX
+  PLA
+  RTI
+play: LDX $FC
+wait: DEX
+  BNE wait
+  LDA $FC
+  CLC
+  ADC #$0B
+  AND #$3F
+  ORA #$01
+  STA $FC
+  STA $D020
+  RTS
+"""
+
+
+def _driven(calls):
+    """The native machine running DRIVER: play's entries and returns, its I/O log and the
+    machine at its first entry."""
+    code, labels = assemble(DRIVER, ORG)
+    m = Machine(sids=_sids(vm.NativeSid), backend="native")
+    m.ram[ORG : ORG + len(code)] = code
+    m.ram[0xFC] = 1
+    start = m.reset(ORG)
+    play, ret = labels["play"], labels["ret"]
+    run = {"entries": [], "returns": [], "regs": []}
+
+    def trap(machine):
+        mpu = machine.mpu
+        run["entries" if mpu.pc == play else "returns"].append(machine.t)
+        if mpu.pc == play:
+            run["regs"].append((mpu.a, mpu.x, mpu.y, mpu.p))
+        machine.stop = len(run["returns"]) >= calls
+        return False
+
+    m.set_trap(trap, {play, ret})
+    while len(run["returns"]) < calls:
+        m.run(m.t + FRAME)
+    first = Machine(sids=_sids(vm.NativeSid), backend="native")
+    first.ram[ORG : ORG + len(code)] = code
+    first.ram[0xFC] = 1
+    first.reset(ORG)
+    first.run(run["entries"][0])
+    regs = (first.mpu.a, first.mpu.x, first.mpu.y, first.mpu.sp, first.mpu.p)
+    return run, first, (ret, play, regs), start
+
+
+def test_driven_device_schedules_every_call_as_the_machine():
+    run, first, driver, _ = _driven(40)
+    entries, returns = run["entries"], run["returns"]
+    assert len(set(b - a for a, b in zip(entries, entries[1:]))) > 1
+    assert len(set(run["regs"])) > 1
+    dev = Device(first.device(driver=driver))
+    assert dev.schedules
+    assert [p.schedules for p in dev.parts][:3] == [True, True, True]
+    inst = dev.instance()
+    for k in range(len(returns) - 1):
+        inst.enter(entries[k])
+        assert inst.entry_regs(entries[k]) == run["regs"][k]
+        inst.write(0xD020, 0, entries[k] + 20)
+        twin = inst.clone()
+        inst.leave(returns[k])
+        assert inst.next_entry(returns[k]) == entries[k + 1]
+        assert twin.next_entry(returns[k]) == entries[k + 1]
+        assert twin.canon(1, entries[k + 1]) == inst.canon(1, entries[k + 1])
+
+
+def test_driven_device_refuses_host_accesses_and_gives_up():
+    run, first, (ret, play, regs), _ = _driven(2)
+    with pytest.raises(ValueError):
+        first.device(entry=[(0, 0xD019, None)], driver=(ret, play, regs))
+    dev = Device(first.device(driver=(ret, 0x0002, regs)))
+    assert dev.instance().next_entry(run["returns"][0]) == 2**64 - 1
+    assert not Device(first.device()).schedules

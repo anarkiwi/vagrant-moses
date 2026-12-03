@@ -884,13 +884,17 @@ impl Machine {
     /// before each call's entry as `(dt, addr, act)`: `act` `None` reads, a byte writes,
     /// `"inc"`/`"dec"`/`"asl"`/`"lsr"` read-modify-write. `leave` is `(kinds, ops)`: the host's
     /// cycles after each return (`"R"`/`"W"` each) and its accesses, `dt` a cycle's index.
-    #[pyo3(signature = (offset=0, entry=None, leave=None))]
+    /// `driver` `(ret, play, (a, x, y, sp, p))` instead runs this machine's driver between
+    /// calls on the device's own CPU, from `ret` with play's entry registers to the fetch at
+    /// `play`, the device's `next_entry` then scheduling the calls.
+    #[pyo3(signature = (offset=0, entry=None, leave=None, driver=None))]
     #[allow(clippy::type_complexity)]
     fn device<'py>(
         slf: &Bound<'py, Self>,
         offset: i64,
         entry: Option<Vec<(i64, u16, Bound<'py, PyAny>)>>,
         leave: Option<(String, Vec<(i64, u16, Bound<'py, PyAny>)>)>,
+        driver: Option<(u16, u16, (u8, u8, u8, u8, u8))>,
     ) -> PyResult<Bound<'py, PyCapsule>> {
         let me = slf.get();
         let _claim = me.owner.claim()?;
@@ -919,8 +923,14 @@ impl Machine {
             }
         };
         // SAFETY: claimed above, so no run or hook holds the core.
-        let c64 = device::C64::new(unsafe { &*me.core.get() }, offset, entry, leave)
-            .map_err(PyValueError::new_err)?;
+        let core = unsafe { &*me.core.get() };
+        let mut c64 =
+            device::C64::new(core, offset, entry, leave).map_err(PyValueError::new_err)?;
+        if let Some((ret, play, regs)) = driver {
+            c64 = c64
+                .with_driver(core, ret, play, regs)
+                .map_err(PyValueError::new_err)?;
+        }
         let exported = Box::into_raw(device::device(c64));
         // SAFETY: `exported` is live until the capsule's destructor drops it; the capsule's
         // pointer is its device, which lives as long.

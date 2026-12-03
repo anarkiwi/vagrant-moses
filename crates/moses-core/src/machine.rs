@@ -305,6 +305,22 @@ impl Core {
         self.parked = false;
     }
 
+    /// Fetch the opcode at `pc` on cycle `cycle` with the registers `(a, x, y, sp, p)`, the
+    /// chips as they stand: the CPU between instructions, as after an `RTS`.
+    pub fn resume(&mut self, pc: u16, cycle: i64, regs: (u8, u8, u8, u8, u8)) {
+        let cpu = &mut self.cpu;
+        (cpu.a, cpu.x, cpu.y, cpu.sp) = (regs.0, regs.1, regs.2, regs.3);
+        cpu.set_p(regs.4);
+        self.target = pc;
+        self.layout = BRK_LAYOUT;
+        self.idx = 6;
+        self.base = 0;
+        self.ikind = K_NONE;
+        self.s.ln.cc = 6;
+        self.t = cycle;
+        (self.parked, self.jammed, self.stop) = (false, false, false);
+    }
+
     /// `machine[addr]` from the host.
     pub fn peek<H: Host>(&mut self, h: &mut H, addr: u16) -> u8 {
         let v = self.s.look(h, addr);

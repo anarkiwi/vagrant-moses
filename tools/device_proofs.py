@@ -8,9 +8,8 @@ the method is in docs/devices.md (Proofs against the machine).
 from __future__ import annotations
 
 import argparse
-import collections
+from array import array
 import hashlib
-import os
 import json
 import random
 import sys
@@ -63,7 +62,18 @@ class Logged:
         self.inst.load(state)
 
     def clone(self):
-        return Logged(self.inst.clone(), self.parts, self.log)
+        return type(self)(self.inst.clone(), self.parts, self.log)
+
+
+class LoggedScheduled(Logged):
+    """:class:`Logged` over a capsule whose ``next_entry`` schedules the calls."""
+
+    # pylint: disable=missing-function-docstring
+    def next_entry(self, t):
+        return self.inst.next_entry(t)
+
+    def entry_regs(self, t):
+        return bytes(self.inst.entry_regs(t))
 
 
 def _irqhost(chip):
@@ -95,7 +105,13 @@ def reference(image, song: int, calls: int, budget: int):
     from vagrant_moses.sid import PyNativeSid  # pylint: disable=import-outside-toplevel
 
     play, driver = image.header.play_address, _driver_span(image)
-    run = {"entries": [], "returns": [], "ret_pc": None, "inside": False}
+    run = {
+        "entries": [],
+        "entry_regs": [],
+        "returns": [],
+        "ret_pc": None,
+        "inside": False,
+    }
     log: List[Tuple[int, int, int, bool, int]] = []
 
     def trap(machine):
@@ -107,6 +123,8 @@ def reference(image, song: int, calls: int, budget: int):
                 run["ram"] = bytes(machine.ram)
                 run["regs"] = (mpu.a, mpu.x, mpu.y, mpu.sp, mpu.p)
             run["entries"].append(machine.t)
+            mpu = machine.mpu
+            run["entry_regs"].append((mpu.a, mpu.x, mpu.y, mpu.p))
             run["inside"] = True
         elif run["inside"] and pc in driver:
             run["inside"] = False
@@ -124,66 +142,17 @@ def reference(image, song: int, calls: int, budget: int):
     return run, log, driver
 
 
-def _act(log_rows):
-    """Host accesses as ``(dt, addr, act)``, a write right after a read of the same address
-    and value, then another write, folded into a read-modify-write."""
-    out, k = [], 0
-    while k < len(log_rows):
-        dt, a, v, w = log_rows[k]
-        nxt = log_rows[k + 1 : k + 3]
-        if not w and len(nxt) == 2 and all(r[1] == a and r[3] for r in nxt):
-            old, new = nxt[0][2], nxt[1][2]
-            kind = {
-                (old + 1) & 0xFF: "inc",
-                (old - 1) & 0xFF: "dec",
-                (old << 1) & 0xFF: "asl",
-                old >> 1: "lsr",
-            }.get(new)
-            if old == v and kind:
-                out.append((dt, a, kind))
-                k += 3
-                continue
-        out.append((dt, a, v if w else None))
-        k += 1
-    return tuple(out)
+def driven(image, song: int, run):
+    """The capsule of the native machine's I/O chips at play's first entry, its CPU running
+    the driver between calls (``next_entry``)."""
+    from vagrant_moses.machine import (
+        NativeSid,
+    )  # pylint: disable=import-outside-toplevel
 
-
-_LENGTH = {"impl": 1, "abs": 3, "absx": 3, "absy": 3, "ind": 3}
-
-
-def host_kinds(ram: bytes, pc: int, cycles: int) -> str:
-    """The bus cycles (``R``/``W``) of the straight-line code at ``pc``, at least ``cycles``."""
-    # pylint: disable=import-outside-toplevel
-    from jennings.machine import timing
-    from jennings.opcodes import OPCODES
-
-    out = ""
-    while len(out) < cycles:
-        op = ram[pc]
-        tm = timing(op)
-        out += "".join("W" if tm.writes >> i & 1 else "R" for i in range(tm.n))
-        pc += _LENGTH.get(OPCODES[op][1], 2)
-    return out
-
-
-def host_ops(run, log, driver: range):
-    """``(entry, leave)``: the driver's I/O accesses before each entry as ``(dt, addr, act)``,
-    and its code after each return as ``(kinds, ops)``; the pattern most calls share."""
-    entries, returns, ret_pc = run["entries"], run["returns"], run["ret_pc"]
-    pats = collections.Counter()
-    for k in range(1, min(len(entries), len(returns) + 1)):
-        lo, hi, ret = returns[k - 1], entries[k], returns[k - 1]
-        rows = [
-            (c, a, v, w, pc) for c, a, v, w, pc in log if lo <= c < hi and pc in driver
-        ]
-        leave = _act([(c - ret, a, v, w) for c, a, v, w, pc in rows if pc >= ret_pc])
-        entry = _act([(c - hi, a, v, w) for c, a, v, w, pc in rows if pc < ret_pc])
-        pats[(entry, leave)] += 1
-    (entry, leave), _ = pats.most_common(1)[0]
-    end = max(
-        (dt + (3 if isinstance(act, str) else 1) for dt, _, act in leave), default=0
-    )
-    return entry, (host_kinds(run["ram"], ret_pc, end)[:end], leave)
+    host = _irqhost(NativeSid).InterruptHost(image, song)
+    host.machine.run(run["entries"][0])
+    play = image.header.play_address
+    return host.machine.device(driver=(run["ret_pc"], play, run["regs"]))
 
 
 def play_accesses(log, run, driver: range, calls: int) -> List[Access]:
@@ -197,7 +166,8 @@ def play_accesses(log, run, driver: range, calls: int) -> List[Access]:
 
 
 def _proofs(dev, capsule, run, play, got):
-    """``orbit`` of the calls with the device behind :class:`Logged`, then directly."""
+    """``orbit`` of the calls with the device behind :class:`Logged`, then directly; the
+    calls are those the reference ran, at the entries the device schedules."""
     # pylint: disable=import-outside-toplevel
     from jennings.devices.mpu6502 import MPU
     from jennings.machine import Machine as JMachine
@@ -212,6 +182,7 @@ def _proofs(dev, capsule, run, play, got):
             steals=p.steals,
             controls=p.controls,
             banks=p.banks,
+            schedules=p.schedules,
         )
         for p in dev.parts
     ]
@@ -219,7 +190,8 @@ def _proofs(dev, capsule, run, play, got):
     period = tuple(b - a for a, b in zip(entries, entries[1:]))
     a, x, y, sp, p = run["regs"]
     out = []
-    for device in (Logged(dev.instance(), parts, got), capsule):
+    logged = LoggedScheduled if dev.schedules else Logged
+    for device in (logged(dev.instance(), parts, got), capsule):
         mpu = MPU(memory=NativeMemory(bytes(run["ram"])))
         mpu.x, mpu.y, mpu.sp, mpu.p = x, y, sp, p
         machine = JMachine([device], period, entry=entries[0])
@@ -238,52 +210,52 @@ def _proofs(dev, capsule, run, play, got):
 _RUNS: dict = {}
 
 
-def _psid_run(psid: bytes, calls: int):
-    """``(image, run, log, driver)`` of the PSID's first song, the last one kept."""
+def _psid_run(psid: bytes):
+    """``(image, run)`` of the PSID's first song to its second entry, the last one kept."""
     from pysidtracker.image import SidImage  # pylint: disable=import-outside-toplevel
 
-    key = (hashlib.sha256(psid).digest(), calls)
+    key = hashlib.sha256(psid).digest()
     if key not in _RUNS:
         image = SidImage.from_bytes(psid)
-        run, log, driver = reference(image, 0, calls, 25_000 * (calls + 30))
+        run, _, _ = reference(image, 0, 1, 2_000_000)
         if len(run["entries"]) < 2:
             raise ValueError("play was entered fewer than twice")
         _RUNS.clear()
-        _RUNS[key] = (image, run, log, driver)
+        _RUNS[key] = (image, run)
     return _RUNS[key]
-
-
-def _calls() -> int:
-    return int(os.environ.get("DEVICE_PROOFS_CALLS", "64"))
 
 
 def psid_states(psid: bytes):
     """``(play, [ram])``: the PSID's first song's RAM at play's first entry under sidplayfp's
     driver, the state :func:`psid_machine`'s devices belong to."""
-    image, run, _, _ = _psid_run(psid, _calls())
+    image, run = _psid_run(psid)
     return image.header.play_address, [run["ram"]]
 
 
 def psid_machine(psid: bytes, play: int):
     """A ``jennings.machine.Machine`` of the PSID's first song after init, as sidplayfp's
-    driver runs it: the devices at play's first entry, the driver's accesses as ``entry`` and
-    ``leave``, and the periods between the first ``DEVICE_PROOFS_CALLS`` entries in turn.
-    """
-    # pylint: disable=import-outside-toplevel
-    from jennings.machine import Machine as JMachine
-    from vagrant_moses.machine import NativeSid
+    driver runs it: the devices at play's first entry, whose CPU runs the driver between
+    calls and schedules each next entry (``next_entry``)."""
+    from jennings.machine import (
+        Machine as JMachine,
+    )  # pylint: disable=import-outside-toplevel
 
-    image, run, log, driver = _psid_run(psid, _calls())
+    image, run = _psid_run(psid)
     if image.header.play_address != play:
         raise ValueError("play is not the header's play address")
-    entry, leave = host_ops(run, log, driver)
-    host = _irqhost(NativeSid).InterruptHost(image, 0)
-    host.machine.run(run["entries"][0] + min((dt for dt, _, _ in entry), default=0))
-    capsule = host.machine.device(offset=0, entry=list(entry), leave=leave)
     entries = run["entries"]
-    return JMachine(
-        [capsule], [b - a for a, b in zip(entries, entries[1:])], entries[0]
-    )
+    return JMachine([driven(image, 0, run)], [entries[1] - entries[0]], entries[0])
+
+
+def driver_writes(accesses: bytes, driver: range, sp: int) -> List[int]:
+    """The addresses among the proof's distinct ``accesses`` (``pc << 17 | write << 16 |
+    addr`` keys) that play writes in the driver's memory: its code, the port's ``$00``, the
+    stack above play's frame (``sp`` at entry) and the interrupt vectors."""
+    keys = array("Q")
+    keys.frombytes(accesses)
+    owned = set(driver) | {0, 0x314, 0x315, 0xFFFE, 0xFFFF}
+    owned |= set(range(0x101 + sp, 0x200))
+    return sorted({k & 0xFFFF for k in keys if k >> 16 & 1 and k & 0xFFFF in owned})
 
 
 def check(path: Path, calls: int, budget: int) -> dict:
@@ -291,7 +263,6 @@ def check(path: Path, calls: int, budget: int) -> dict:
     # pylint: disable=import-outside-toplevel
     from pysidtracker.image import SidImage
     from vagrant_moses.devices import Device
-    from vagrant_moses.machine import NativeSid
 
     image = SidImage.from_bytes(path.read_bytes())
     song = image.header.start_song - 1
@@ -300,11 +271,8 @@ def check(path: Path, calls: int, budget: int) -> dict:
     rec = {"path": str(path), "song": song, "play": play, "calls": len(run["returns"])}
     if len(run["returns"]) < 2:
         return {**rec, "verdict": "too few calls"}
-    entry, leave = host_ops(run, log, driver)
     want = play_accesses(log, run, driver, len(run["entries"]) - 1)
-    native = _irqhost(NativeSid).InterruptHost(image, song)
-    native.machine.run(run["entries"][0] + min((dt for dt, _, _ in entry), default=0))
-    capsule = native.machine.device(offset=0, entry=list(entry), leave=leave)
+    capsule = driven(image, song, run)
     got: List[Access] = []
     results = _proofs(Device(capsule), capsule, run, play, got)
     n = min(len(got), len(want))
@@ -317,11 +285,16 @@ def check(path: Path, calls: int, budget: int) -> dict:
         states=results[0][1],
         same_proofs=results[0] == results[1],
     )
+    written = driver_writes(results[0][2], driver, run["regs"][3])
+    if written:
+        rec["driver_written"] = [f"{a:04X}" for a in written]
     if diff is not None:
         rec["first_diff"] = {"index": diff, "proof": got[diff], "machine": want[diff]}
     complete = len(got) == len(want) or results[0][0] in ("closed", "volatile")
     rec["verdict"] = (
-        "equal" if diff is None and rec["same_proofs"] and complete else "DIFFER"
+        "DIFFER"
+        if diff is not None or not rec["same_proofs"] or not complete
+        else "driver memory written" if written else "equal"
     )
     return rec
 
