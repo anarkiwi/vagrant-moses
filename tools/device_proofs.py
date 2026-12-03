@@ -8,12 +8,13 @@ the method is in docs/devices.md (Proofs against the machine).
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import random
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+from vagrant_moses.psid import driven, reference
 
 #: Players whose tunes a survey found reading I/O, by players.tsv name.
 PLAYERS = ("MoN/FutureComposer", "Master_Composer", "Soundmonitor", "CyberTracker")
@@ -76,85 +77,6 @@ class LoggedScheduled(Logged):
         return bytes(self.inst.entry_regs(t))
 
 
-def _irqhost(chip):
-    """pysidtracker's ``irqhost`` with SID devices from ``chip(model)``."""
-    from pysidtracker import irqhost  # pylint: disable=import-outside-toplevel
-
-    irqhost._chip = chip  # pylint: disable=protected-access
-    return irqhost
-
-
-def _driver_span(image) -> range:
-    # pylint: disable=import-outside-toplevel
-    from jennings.assembler import Assembler
-    from jennings.devices.mpu6502 import MPU
-    from pysidtracker import irqhost
-    from pysidtracker.cadence import _driver_base
-
-    base = _driver_base(image)
-    code, _ = Assembler(MPU()).assemble_program(
-        irqhost._DRIVER, base  # pylint: disable=protected-access
-    )
-    return range(base, base + len(code))
-
-
-def reference(image, song: int, calls: int, budget: int):
-    """The Python machine's run: play's entry and return cycles, the driver's return address,
-    play's state at its first entry, and the I/O log ``(cycle, addr, value, write, pc)``.
-    """
-    from vagrant_moses.sid import PyNativeSid  # pylint: disable=import-outside-toplevel
-
-    play, driver = image.header.play_address, _driver_span(image)
-    run = {
-        "entries": [],
-        "entry_regs": [],
-        "returns": [],
-        "ret_pc": None,
-        "inside": False,
-    }
-    log: List[Tuple[int, int, int, bool, int]] = []
-
-    def trap(machine):
-        machine.watch = frozenset(driver) | {play}
-        pc = machine.mpu.pc
-        if pc == play:
-            if not run["entries"]:
-                mpu = machine.mpu
-                run["ram"] = bytes(machine.ram)
-                run["regs"] = (mpu.a, mpu.x, mpu.y, mpu.sp, mpu.p)
-            run["entries"].append(machine.t)
-            mpu = machine.mpu
-            run["entry_regs"].append((mpu.a, mpu.x, mpu.y, mpu.p))
-            run["inside"] = True
-        elif run["inside"] and pc in driver:
-            run["inside"] = False
-            run["returns"].append(machine.t)
-            run["ret_pc"] = run["ret_pc"] or pc
-            machine.stop = len(run["returns"]) > calls
-        return False
-
-    host = _irqhost(PyNativeSid).InterruptHost(image, song, trap=trap, backend="python")
-    m = host.machine
-    m.on_io = lambda a, v, w: log.append((m.sched.now >> 1, a, v, w, m.op_pc))
-    while len(run["returns"]) <= calls and m.t < budget and not m.jammed:
-        m.stop = False
-        m.run(min(budget, m.t + 200_000))
-    return run, log, driver
-
-
-def driven(image, song: int, run):
-    """The capsule of the native machine's I/O chips at play's first entry, its CPU running
-    the driver between calls (``next_entry``)."""
-    from vagrant_moses.machine import (
-        NativeSid,
-    )  # pylint: disable=import-outside-toplevel
-
-    host = _irqhost(NativeSid).InterruptHost(image, song)
-    host.machine.run(run["entries"][0])
-    play = image.header.play_address
-    return host.machine.device(driver=(run["ret_pc"], play, run["regs"]))
-
-
 def play_accesses(log, run, driver: range, calls: int) -> List[Access]:
     """The I/O accesses play makes in its first ``calls`` calls, in order."""
     spans = list(zip(run["entries"], run["returns"]))[:calls]
@@ -205,73 +127,6 @@ def _proofs(dev, capsule, run, play, got):
         )
         out.append((end, states, bytes(acc), bytes(edges)))
     return out
-
-
-_RUNS: dict = {}
-
-
-def _psid_run(psid: bytes):
-    """``(image, run)`` of the PSID's first song to its second entry, the last one kept."""
-    from pysidtracker.image import SidImage  # pylint: disable=import-outside-toplevel
-
-    key = hashlib.sha256(psid).digest()
-    if key not in _RUNS:
-        image = SidImage.from_bytes(psid)
-        run, _, _ = reference(image, 0, 1, 2_000_000)
-        if len(run["entries"]) < 2:
-            raise ValueError("play was entered fewer than twice")
-        _RUNS.clear()
-        _RUNS[key] = (image, run)
-    return _RUNS[key]
-
-
-def psid_states(psid: bytes):
-    """``(play, [mpu])``: a ``NativeMPU`` holding the PSID's first song's RAM and registers
-    at play's first entry under sidplayfp's driver, the state :func:`psid_machine`'s devices
-    belong to (the stack pointer keeps play's frame below the driver's)."""
-    # pylint: disable=import-outside-toplevel
-    from jennings.devices.mpu6502 import MPU
-    from jennings.memory import NativeMemory
-
-    image, run = _psid_run(psid)
-    mpu = MPU(memory=NativeMemory(bytes(run["ram"])))
-    mpu.a, mpu.x, mpu.y, mpu.sp, mpu.p = run["regs"]
-    return image.header.play_address, [mpu]
-
-
-def psid_machine(psid: bytes, play: int):
-    """A ``jennings.machine.Machine`` of the PSID's first song after init, as sidplayfp's
-    driver runs it: the devices at play's first entry, whose CPU runs the driver between
-    calls and schedules each next entry (``next_entry``)."""
-    from jennings.machine import (
-        Machine as JMachine,
-    )  # pylint: disable=import-outside-toplevel
-
-    image, run = _psid_run(psid)
-    if image.header.play_address != play:
-        raise ValueError("play is not the header's play address")
-    entries = run["entries"]
-    return JMachine([driven(image, 0, run)], [entries[1] - entries[0]], entries[0])
-
-
-def psid_play_p(psid: bytes, song: int) -> int:
-    """The P sidplayfp's driver enters play with on song ``song`` (0-based), as the 6510's
-    status reads (B and the unused bit set): the driven device's ``entry_regs`` at the second
-    entry it schedules."""
-    # pylint: disable=import-outside-toplevel
-    from pysidtracker.image import SidImage
-    from vagrant_moses.devices import Device
-
-    image = SidImage.from_bytes(psid)
-    run, _, _ = reference(image, song, 1, 2_000_000)
-    if len(run["returns"]) < 1:
-        raise ValueError("play did not return from its first call")
-    inst = Device(driven(image, song, run)).instance()
-    inst.enter(run["entries"][0])
-    inst.leave(run["returns"][0], bytearray(run["ram"]))
-    entry = inst.next_entry(run["returns"][0])
-    inst.enter(entry)
-    return inst.entry_regs(entry)[3]
 
 
 def check(path: Path, calls: int, budget: int) -> dict:

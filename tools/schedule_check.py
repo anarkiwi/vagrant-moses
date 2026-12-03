@@ -16,7 +16,9 @@ import sys
 from pathlib import Path
 from typing import Optional, Sequence
 
-from device_proofs import driven, reference, survey_tunes
+from device_proofs import survey_tunes
+
+from vagrant_moses.psid import driven, reference
 
 
 def check(path: Path, calls: int, budget: int) -> dict:

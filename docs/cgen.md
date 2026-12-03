@@ -94,7 +94,7 @@ void tune_play(void) {
   `tune_play()` once per frame); play gets `A = 0`, as a PSID player's play call does. Where
   deity-informant lifts play as `cgen_play(uint8_t a, uint8_t p)` (an entry in
   `info["status"]`), the build defines `CGEN_PLAY_P` as the P the PSID driver enters play
-  with; `tools/device_proofs.py`'s `psid_play_p(psid, song)` gives it from the driven device.
+  with; `vagrant_moses.psid.psid_play_p(psid, song)` gives it from the driven device.
 - `HOST_REPLAYED` is `HOST` for a lift whose init deity-informant replays (its `init=`): `cgen_init`
   takes no argument, the program being one song's, so `tune_init` calls `cgen_init()` and ignores
   its song.

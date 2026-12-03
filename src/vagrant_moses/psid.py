@@ -1,0 +1,185 @@
+"""A PSID tune under sidplayfp's driver as jennings' proofs see it: play's state and machine.
+
+The PSID environment (header, driver, SID models and addresses) is pysidtracker's
+``InterruptHost``; needs the ``psid`` extra and the native core (docs/devices.md).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import importlib
+from typing import Dict, List, Tuple
+
+#: The cycles :func:`psid_states` and :func:`psid_play_p` give a song to reach play twice.
+BUDGET = 2_000_000
+
+Log = List[Tuple[int, int, int, bool, int]]
+
+
+def _need(module: str):
+    """``module``, or an ImportError naming the extra that provides it."""
+    try:
+        return importlib.import_module(module)
+    except ImportError as exc:
+        raise ImportError(
+            f"vagrant_moses.psid needs {module.split('.')[0]}: "
+            'pip install "vagrant-moses[psid]"'
+        ) from exc
+
+
+@contextlib.contextmanager
+def _irqhost(chip):
+    """pysidtracker's ``irqhost`` with SID devices from ``chip(model)`` while in use."""
+    irqhost = _need("pysidtracker.irqhost")
+    old = irqhost._chip  # pylint: disable=protected-access
+    irqhost._chip = chip  # pylint: disable=protected-access
+    try:
+        yield irqhost
+    finally:
+        irqhost._chip = old  # pylint: disable=protected-access
+
+
+def driver_span(image) -> range:
+    """The addresses of sidplayfp's PSID driver as pysidtracker places it for ``image``."""
+    assembler = _need("jennings.assembler")
+    mpu6502 = _need("jennings.devices.mpu6502")
+    irqhost = _need("pysidtracker.irqhost")
+    cadence = _need("pysidtracker.cadence")
+    base = cadence._driver_base(image)  # pylint: disable=protected-access
+    code, _ = assembler.Assembler(mpu6502.MPU()).assemble_program(
+        irqhost._DRIVER, base  # pylint: disable=protected-access
+    )
+    return range(base, base + len(code))
+
+
+def reference(image, song: int, calls: int, budget: int) -> Tuple[Dict, Log, range]:
+    """The Python machine playing ``image``'s song ``song`` (0-based) under the driver until
+    play has returned ``calls + 1`` times or ``budget`` cycles have passed.
+
+    Returns:
+        ``(run, log, driver)``: ``run`` holds play's ``entries`` and ``returns`` cycles,
+        ``entry_regs`` (A, X, Y, P at each entry), ``ret_pc`` (where play returns into the
+        driver), and ``ram`` and ``regs`` (A, X, Y, SP, P) at the first entry; ``log`` is
+        every I/O access as ``(cycle, addr, value, write, pc)``; ``driver`` is
+        :func:`driver_span`.
+    """
+    from .sid import PyNativeSid  # pylint: disable=import-outside-toplevel
+
+    play, driver = image.header.play_address, driver_span(image)
+    run: Dict = {"entries": [], "entry_regs": [], "returns": [], "ret_pc": None}
+    inside = [False]
+    log: Log = []
+
+    def trap(machine):
+        machine.watch = frozenset(driver) | {play}
+        mpu = machine.mpu
+        if mpu.pc == play:
+            if not run["entries"]:
+                run["ram"] = bytes(machine.ram)
+                run["regs"] = (mpu.a, mpu.x, mpu.y, mpu.sp, mpu.p)
+            run["entries"].append(machine.t)
+            run["entry_regs"].append((mpu.a, mpu.x, mpu.y, mpu.p))
+            inside[0] = True
+        elif inside[0] and mpu.pc in driver:
+            inside[0] = False
+            run["returns"].append(machine.t)
+            run["ret_pc"] = run["ret_pc"] or mpu.pc
+            machine.stop = len(run["returns"]) > calls
+        return False
+
+    with _irqhost(PyNativeSid) as irqhost:
+        host = irqhost.InterruptHost(image, song, trap=trap, backend="python")
+    m = host.machine
+    m.on_io = lambda a, v, w: log.append((m.sched.now >> 1, a, v, w, m.op_pc))
+    while len(run["returns"]) <= calls and m.t < budget and not m.jammed:
+        m.stop = False
+        m.run(min(budget, m.t + 200_000))
+    return run, log, driver
+
+
+def driven(image, song: int, run: Dict):
+    """The ``jennings.device.v1`` capsule of the native machine's I/O chips at play's first
+    entry of ``run`` (:func:`reference`), its CPU running the driver between calls."""
+    from .machine import NATIVE, NativeSid  # pylint: disable=import-outside-toplevel
+
+    if not NATIVE:
+        raise ImportError("vagrant_moses.psid needs the native core")
+    with _irqhost(NativeSid) as irqhost:
+        host = irqhost.InterruptHost(image, song)
+    host.machine.run(run["entries"][0])
+    play = image.header.play_address
+    return host.machine.device(driver=(run["ret_pc"], play, run["regs"]))
+
+
+def _run(psid: bytes, song: int):
+    """``(image, run)`` of ``psid``'s song ``song`` to play's second entry."""
+    image = _need("pysidtracker.image").SidImage.from_bytes(psid)
+    run, _, _ = reference(image, song, 1, BUDGET)
+    if len(run["entries"]) < 2:
+        raise ValueError("play was entered fewer than twice")
+    return image, run
+
+
+_RUNS: Dict = {}
+
+
+def _first_song(psid: bytes):
+    """:func:`_run` of the first song, the last tune's kept for the next call."""
+    key = hashlib.sha256(psid).digest()
+    if key not in _RUNS:
+        _RUNS.clear()
+        _RUNS[key] = _run(psid, 0)
+    return _RUNS[key]
+
+
+def psid_states(psid: bytes):
+    """``(play, [mpu])``: a ``NativeMPU`` with the PSID's first song's RAM and registers at
+    play's first entry, the state :func:`psid_machine`'s devices belong to (its stack
+    pointer keeps play's frame below the driver's). jennings' ``flow_survey --states``.
+    """
+    mpu6502 = _need("jennings.devices.mpu6502")
+    memory = _need("jennings.memory")
+    image, run = _first_song(psid)
+    mpu = mpu6502.MPU(memory=memory.NativeMemory(bytes(run["ram"])))
+    mpu.a, mpu.x, mpu.y, mpu.sp, mpu.p = run["regs"]
+    return image.header.play_address, [mpu]
+
+
+def psid_machine(psid: bytes, play: int):
+    """A ``jennings.machine.Machine`` of the PSID's first song after init: the device of
+    :func:`driven`, whose ``next_entry`` schedules every call. ``flow_survey --machine``.
+    """
+    jmachine = _need("jennings.machine")
+    image, run = _first_song(psid)
+    if image.header.play_address != play:
+        raise ValueError("play is not the header's play address")
+    entries = run["entries"]
+    return jmachine.Machine(
+        [driven(image, 0, run)], [entries[1] - entries[0]], entries[0]
+    )
+
+
+def psid_play_p(psid: bytes, song: int) -> int:
+    """The P the driver enters play with on song ``song`` (0-based), as the 6510's status
+    reads (B and the unused bit set): the driven device's ``entry_regs`` at its second
+    entry. A lift's ``CGEN_PLAY_P``."""
+    from .devices import Device  # pylint: disable=import-outside-toplevel
+
+    image, run = _run(psid, song)
+    inst = Device(driven(image, song, run)).instance()
+    inst.enter(run["entries"][0])
+    inst.leave(run["returns"][0], bytearray(run["ram"]))
+    entry = inst.next_entry(run["returns"][0])
+    inst.enter(entry)
+    return inst.entry_regs(entry)[3]
+
+
+__all__ = [
+    "driven",
+    "driver_span",
+    "psid_machine",
+    "psid_play_p",
+    "psid_states",
+    "reference",
+]
