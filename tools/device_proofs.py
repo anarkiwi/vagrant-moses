@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""A proof's device accesses against the cycle-exact machine's, on real tunes.
+
+``device_proofs.py --survey SURVEY.jsonl --players players.tsv [--per N]`` or ``TUNE.sid ...``;
+the method is in docs/devices.md (Proofs against the machine).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from vagrant_moses.psid import driven, reference
+
+#: Players whose tunes a survey found reading I/O, by players.tsv name.
+PLAYERS = ("MoN/FutureComposer", "Master_Composer", "Soundmonitor", "CyberTracker")
+Access = Tuple[int, int, int, bool]
+
+
+class Logged:
+    """A jennings Python device over a capsule instance, logging each access it is asked."""
+
+    def __init__(self, inst, parts, log: List[Access]):
+        self.inst, self.parts, self.log = inst, parts, log
+        self.writes_memory = inst.device.writes_memory
+
+    # pylint: disable=missing-function-docstring
+    def read(self, addr, t, flags):
+        v = self.inst.read(addr, t, flags)
+        self.log.append((t, addr, v, False))
+        return v
+
+    def write(self, addr, v, t, flags):
+        self.log.append((t, addr, v, True))
+        self.inst.write(addr, v, t, flags)
+
+    def ready(self, t):
+        return self.inst.ready(t)
+
+    def busy(self, t):
+        return self.inst.busy(t)
+
+    def steal_bound(self, n):
+        return self.inst.device.steal_bound(n)
+
+    def enter(self, t):
+        self.inst.enter(t)
+
+    def leave(self, t, mem):
+        self.inst.leave(t, mem)
+
+    def canon(self, part, t):
+        return self.inst.canon(part, t)
+
+    def save(self):
+        return self.inst.save()
+
+    def load(self, state):
+        self.inst.load(state)
+
+    def clone(self):
+        return type(self)(self.inst.clone(), self.parts, self.log)
+
+
+class LoggedScheduled(Logged):
+    """:class:`Logged` over a capsule whose ``next_entry`` schedules the calls."""
+
+    # pylint: disable=missing-function-docstring
+    def next_entry(self, t):
+        return self.inst.next_entry(t)
+
+    def entry_regs(self, t):
+        return bytes(self.inst.entry_regs(t))
+
+
+def play_accesses(log, run, driver: range, calls: int) -> List[Access]:
+    """The I/O accesses play makes in its first ``calls`` calls, in order."""
+    spans = list(zip(run["entries"], run["returns"]))[:calls]
+    return [
+        (c, a, v, w)
+        for c, a, v, w, pc in log
+        if pc not in driver and any(lo <= c < hi for lo, hi in spans)
+    ]
+
+
+def _proofs(dev, capsule, run, play, got):
+    """``orbit`` of the calls with the device behind :class:`Logged`, then directly; the
+    calls are those the reference ran, at the entries the device schedules."""
+    # pylint: disable=import-outside-toplevel
+    from jennings.devices.mpu6502 import MPU
+    from jennings.machine import Machine as JMachine
+    from jennings.machine import Part
+    from jennings.memory import NativeMemory
+
+    parts = [
+        Part(
+            p.ranges,
+            p.canon_len,
+            inputs=p.inputs,
+            steals=p.steals,
+            controls=p.controls,
+            banks=p.banks,
+            schedules=p.schedules,
+        )
+        for p in dev.parts
+    ]
+    entries = run["entries"]
+    period = tuple(b - a for a, b in zip(entries, entries[1:]))
+    a, x, y, sp, p = run["regs"]
+    out = []
+    logged = LoggedScheduled if dev.schedules else Logged
+    for device in (logged(dev.instance(), parts, got), capsule):
+        mpu = MPU(memory=NativeMemory(bytes(run["ram"])))
+        mpu.x, mpu.y, mpu.sp, mpu.p = x, y, sp, p
+        machine = JMachine([device], period, entry=entries[0])
+        end, states, acc, edges = mpu.orbit(
+            play,
+            a,
+            2_000_000,
+            len(period),
+            volatile=machine.volatile(),
+            machine=machine,
+        )
+        out.append((end, states, bytes(acc), bytes(edges)))
+    return out
+
+
+def check(path: Path, calls: int, budget: int) -> dict:
+    """One tune's comparison record."""
+    # pylint: disable=import-outside-toplevel
+    from pysidtracker.image import SidImage
+    from vagrant_moses.devices import Device
+
+    image = SidImage.from_bytes(path.read_bytes())
+    song = image.header.start_song - 1
+    run, log, driver = reference(image, song, calls, budget)
+    play = image.header.play_address
+    rec = {"path": str(path), "song": song, "play": play, "calls": len(run["returns"])}
+    if len(run["returns"]) < 2:
+        return {**rec, "verdict": "too few calls"}
+    want = play_accesses(log, run, driver, len(run["entries"]) - 1)
+    capsule = driven(image, song, run)
+    got: List[Access] = []
+    results = _proofs(Device(capsule), capsule, run, play, got)
+    n = min(len(got), len(want))
+    diff = next((k for k in range(n) if got[k] != want[k]), None)
+    rec.update(
+        machine_io=len(want),
+        reads=sorted({f"{a:04X}" for _, a, _, w in want if not w}),
+        proof_io=len(got),
+        end=results[0][0],
+        states=results[0][1],
+        same_proofs=results[0] == results[1],
+    )
+    if diff is not None:
+        rec["first_diff"] = {"index": diff, "proof": got[diff], "machine": want[diff]}
+    complete = len(got) == len(want) or results[0][0] in ("closed", "volatile")
+    rec["verdict"] = (
+        "equal" if diff is None and rec["same_proofs"] and complete else "DIFFER"
+    )
+    return rec
+
+
+def survey_tunes(survey: Path, players: Path, per: int, seed: int) -> List[Path]:
+    """Up to ``per`` survey tunes of each of :data:`PLAYERS` and of the other oscillator 3
+    and envelope 3 readers, seeded."""
+    who = dict(line.rstrip("\n").split("\t", 1) for line in players.open())
+    groups: Dict[str, List[str]] = {}
+    for line in survey.open():
+        row = json.loads(line)
+        if row.get("stage") != "done":
+            continue
+        regs = {a & 0x1F for _, a in row.get("loads", []) if 0xD400 <= a < 0xD800}
+        if who.get(row["path"]) in PLAYERS:
+            groups.setdefault(who[row["path"]], []).append(row["path"])
+        elif regs & {0x1B, 0x1C}:
+            groups.setdefault("osc3/env3", []).append(row["path"])
+    rng = random.Random(seed)
+    out = []
+    for name in sorted(groups):
+        pool = sorted(set(groups[name]))
+        out += [Path(p) for p in rng.sample(pool, min(per, len(pool)))]
+    return out
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """CLI."""
+    from tqdm import tqdm  # pylint: disable=import-outside-toplevel
+
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("tunes", nargs="*", type=Path)
+    ap.add_argument("--survey", type=Path)
+    ap.add_argument("--players", type=Path)
+    ap.add_argument("--per", type=int, default=3)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--calls", type=int, default=12)
+    ap.add_argument(
+        "--budget", type=int, default=60_000_000, help="cycles to boot and play"
+    )
+    ap.add_argument("--out", type=Path, help="JSON lines of the records")
+    args = ap.parse_args(argv)
+    tunes = list(args.tunes)
+    if args.survey:
+        tunes += survey_tunes(args.survey, args.players, args.per, args.seed)
+    bad = 0
+    out = args.out.open("w") if args.out else None
+    for path in tqdm(tunes, unit="tune"):
+        try:
+            rec = check(path, args.calls, args.budget)
+        except Exception as exc:  # pylint: disable=broad-except
+            rec = {"path": str(path), "verdict": f"error {type(exc).__name__}: {exc}"}
+        bad += rec["verdict"] not in ("equal", "too few calls")
+        tqdm.write(f"{rec['verdict']:8s} {rec.get('machine_io', '-')} {path.name}")
+        if out:
+            out.write(json.dumps(rec) + "\n")
+            out.flush()
+    print(f"{len(tunes)} tunes, {bad} not equal")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

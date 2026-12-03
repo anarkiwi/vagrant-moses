@@ -1,5 +1,5 @@
-//! The host-side face of a SID: the write log and the data-bus value a read of an
-//! unreadable register returns. Nothing of the chip itself is modelled here.
+//! A SID as the bus sees it: the write log, the data-bus value a read of an unreadable
+//! register returns, and optionally a libresidfp chip ([`Chip`]) for `$19-$1C`.
 //!
 //! Bus value rule and constants: libresidfp `SID.cpp` (`BUS_TTL_6581`, `BUS_TTL_8580`,
 //! `SID::read`, `SID::write`) and `SID.h` (`ageBusValue`). A write, and a read of a readable
@@ -7,6 +7,9 @@
 //! halves the time left; the value becomes 0 once the time has run out.
 
 use std::cell::UnsafeCell;
+
+use crate::residfp::Chip;
+use crate::wire::Wire;
 
 pub const REGS: usize = 32;
 const BUS_TTL_6581: i64 = 0x01d00;
@@ -29,6 +32,8 @@ pub struct SidState {
     bus: u8,
     ttl: i64,
     clock: i64,
+    /// The chip answering `$19-$1C`; without one the host answers them.
+    pub chip: Option<Chip>,
 }
 
 impl SidState {
@@ -42,6 +47,15 @@ impl SidState {
             bus: 0,
             ttl: 0,
             clock: 0,
+            chip: None,
+        }
+    }
+
+    /// A state whose `$19-$1C` reads a libresidfp chip of the same model answers.
+    pub fn with_chip(is_8580: bool) -> Self {
+        SidState {
+            chip: Some(Chip::new(is_8580)),
+            ..SidState::new(is_8580)
         }
     }
 
@@ -66,20 +80,48 @@ impl SidState {
         self.age(cycle);
         self.drive(value);
         self.writes.push((cycle, reg, value));
+        if let Some(chip) = self.chip.as_mut() {
+            chip.write(cycle, reg, value);
+        }
         let last = &mut self.last[reg as usize % REGS];
         if std::mem::replace(last, value) != value && self.keep_rows {
             self.rows.push((cycle, reg, value));
         }
     }
 
-    /// The bus value for a register the chip does not drive; `None` for a readable one.
+    /// The bus value for a register the chip does not drive, the chip's value for a readable
+    /// one when there is a chip, else `None` (the host answers and [`Self::settle`]s it).
     pub fn peek(&mut self, cycle: i64, reg: u8) -> Option<u8> {
         if readable(reg) {
-            return None;
+            let v = self.chip.as_mut()?.read(cycle, reg);
+            self.settle(cycle, v);
+            return Some(v);
         }
         self.age(cycle);
         self.ttl /= 2;
         Some(self.bus)
+    }
+
+    /// The bus value and its time to live at `cycle`: `(0, 0)` once it has decayed.
+    pub fn bus_at(&self, cycle: i64) -> (u8, i64) {
+        let ttl = self.ttl - (cycle - self.clock);
+        if self.ttl == 0 || ttl <= 0 {
+            (0, 0)
+        } else {
+            (self.bus, ttl)
+        }
+    }
+
+    /// Everything a later read of this SID can depend on at `cycle`, as canonical bytes: the
+    /// model, the bus value and its time to live, then the chip's state (when there is one).
+    pub fn canon(&mut self, cycle: i64) -> Vec<u8> {
+        let (bus, ttl) = self.bus_at(cycle);
+        let mut out = vec![(self.ttl_model == BUS_TTL_8580) as u8, bus];
+        out.extend(ttl.to_le_bytes());
+        if let Some(chip) = self.chip.as_mut() {
+            out.extend(chip.canon(cycle));
+        }
+        out
     }
 
     /// This state with empty write logs: the bus value and register values carry over.
@@ -93,6 +135,34 @@ impl SidState {
             bus: self.bus,
             ttl: self.ttl,
             clock: self.clock,
+            chip: self.chip.clone(),
+        }
+    }
+
+    /// The bytes [`SidState::save`] writes.
+    pub fn save_len(&self) -> usize {
+        1 + 8 + 8 + REGS + self.chip.as_ref().map_or(0, |c| c.save_len())
+    }
+
+    /// The bus value, its time to live and clock, the last value of each register and the
+    /// chip, as bytes (the write logs are not kept).
+    pub fn save(&mut self, out: &mut Vec<u8>) {
+        self.bus.put(out);
+        self.ttl.put(out);
+        self.clock.put(out);
+        self.last.put(out);
+        if let Some(chip) = self.chip.as_mut() {
+            chip.save(out);
+        }
+    }
+
+    pub fn load(&mut self, r: &mut &[u8]) {
+        self.bus = u8::take(r);
+        self.ttl = i64::take(r);
+        self.clock = i64::take(r);
+        self.last = Wire::take(r);
+        if let Some(chip) = self.chip.as_mut() {
+            chip.load(r);
         }
     }
 

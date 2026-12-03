@@ -59,7 +59,13 @@ void io_write(uint16_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 
 void tune_init(uint8_t song) { %s }
 
-void tune_play(void) { cgen_play(0); }
+void tune_play(void) {
+#ifdef CGEN_PLAY_P
+  cgen_play(0, CGEN_PLAY_P);
+#else
+  cgen_play(0);
+#endif
+}
 """
 
 #: The C64 host (unless ``CGEN_HOST`` is defined) and the driver API, after the lift.

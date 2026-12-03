@@ -48,6 +48,15 @@ pub trait Host {
     }
     /// An I/O access the CPU or a DMA made: `value` read from or written to `addr`.
     fn io(&mut self, _addr: u16, _value: u8, _write: bool) {}
+    /// RAM is the host's ([`Host::ext_read`], [`Host::ext_write`]) rather than the machine's
+    /// own, which then only shadows it.
+    const EXT: bool = false;
+    /// A RAM read when [`Host::EXT`].
+    fn ext_read(&mut self, _addr: u16) -> u8 {
+        0
+    }
+    /// A RAM write when [`Host::EXT`] (I/O writes excepted).
+    fn ext_write(&mut self, _addr: u16, _value: u8) {}
     /// A callback failed: the run ends at the next cycle.
     fn failed(&self) -> bool {
         false
@@ -73,6 +82,20 @@ pub fn banking(bits: u8) -> (bool, bool, bool, bool) {
         !charen && (loram || hiram),
         charen && (loram || hiram),
     )
+}
+
+/// Fire every event of the chips due at or before half-cycle `limit`, in order.
+pub fn run_chips(sched: &mut Sched, vic: &mut Vic, cia: &mut [Cia; 2], ln: &mut Lines, limit: i64) {
+    while let Some(ev) = sched.pop_due(limit) {
+        match ev {
+            E_VIC | E_BADLINE | E_EDGE => vic.fire(ev, sched, ln),
+            E_CLEAR_INT => ln.remove_irq(),
+            _ => {
+                let i = if cia[0].owns(ev) { 0 } else { 1 };
+                cia[i].fire(ev, sched, ln);
+            }
+        }
+    }
 }
 
 pub struct Sys {
@@ -242,16 +265,13 @@ impl Sys {
 
     /// Fire every event due at or before half-cycle `limit`, in order.
     pub fn run_sched(&mut self, limit: i64) {
-        while let Some(ev) = self.sched.pop_due(limit) {
-            match ev {
-                E_VIC | E_BADLINE | E_EDGE => self.vic.fire(ev, &mut self.sched, &mut self.ln),
-                E_CLEAR_INT => self.ln.remove_irq(),
-                _ => {
-                    let cia = if self.cia[0].owns(ev) { 0 } else { 1 };
-                    self.cia[cia].fire(ev, &mut self.sched, &mut self.ln);
-                }
-            }
-        }
+        run_chips(
+            &mut self.sched,
+            &mut self.vic,
+            &mut self.cia,
+            &mut self.ln,
+            limit,
+        );
     }
 
     /// Hand an I/O access the CPU or a DMA made to the recorder's trace and the host.
@@ -267,7 +287,7 @@ impl Sys {
         h.io(addr, value, write);
     }
 
-    fn sid(sids: &[(u32, SidDev)], addr: u16) -> Option<&SidDev> {
+    pub fn sid(sids: &[(u32, SidDev)], addr: u16) -> Option<&SidDev> {
         let find = |base: u32| sids.iter().find(|s| s.0 == base).map(|s| &s.1);
         find((addr & 0xFFE0) as u32).or_else(|| {
             if (SID_BASE..=SID_LAST).contains(&addr) {
@@ -417,6 +437,8 @@ impl Sys {
                 } else {
                     self.io_get(h, addr)
                 }
+            } else if H::EXT && k == RAM as u8 {
+                h.ext_read(addr)
             } else {
                 self.image(k)[addr as usize]
             }
@@ -527,6 +549,9 @@ impl<H: Host> Bus for BusRef<'_, H> {
         }
         if H::SEG {
             s.seg_write(addr, v);
+        }
+        if H::EXT && !(s.io && addr >> 12 == 0xD) {
+            self.h.ext_write(addr, v);
         }
         s.wr(addr, v)
     }

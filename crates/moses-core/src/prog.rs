@@ -218,6 +218,13 @@ impl<H: Host> Host for Driver<'_, H> {
     fn failed(&self) -> bool {
         self.h.failed()
     }
+    const EXT: bool = H::EXT;
+    fn ext_read(&mut self, addr: u16) -> u8 {
+        self.h.ext_read(addr)
+    }
+    fn ext_write(&mut self, addr: u16, value: u8) {
+        self.h.ext_write(addr, value)
+    }
     fn trap(&mut self, core: &mut Core) -> bool {
         let pc = core.cpu.pc;
         self.frames += (pc as u32 == self.marker) as u32;

@@ -13,6 +13,8 @@ jobs:
         python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -32,6 +34,8 @@ jobs:
         run: black --check src tests scripts tools
       - name: pylint
         run: pylint src tests scripts tools
+      - name: clang-format (LLVM) of the libresidfp shim
+        run: clang-format --style=LLVM --dry-run --Werror crates/moses-core/csrc/*.cpp
       - name: pysayme (behaviour mode)
         run: pysayme check
       - name: Cache SingleStepTests 6502 cases
@@ -50,6 +54,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -65,6 +71,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"

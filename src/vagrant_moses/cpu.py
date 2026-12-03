@@ -13,6 +13,7 @@ from typing import Dict, Optional
 
 from . import memmap as mm
 from .bus import Bus, port_read
+from .sid import sid_addresses, sid_at
 
 _PAGE = 0x1000
 _BANKED_PAGES = (0xA, 0xB, 0xD, 0xE, 0xF)
@@ -114,12 +115,36 @@ def run_to_rts(mpu, mem, pc: int, acc: int, max_cycles: int) -> None:
         mpu.step()
 
 
+def wire_sids(mpu, mem, sids: Dict[int, object]) -> None:
+    """Route the SID accesses of ``mpu`` over ``mem`` to ``sids`` while I/O is banked in.
+
+    ``sids`` maps bases to devices with ``read(cycle, reg)``/``write(cycle, reg, value)``
+    (a :class:`~vagrant_moses.machine.NativeSid`), placed and mirrored as the
+    :class:`~vagrant_moses.machine.Machine` places them; each access lands on
+    :func:`access_cycle`."""
+    bus = getattr(mem, "_subject", mem)
+    addrs = sid_addresses(sids)
+
+    def on_write(addr, value):
+        if bus.io:
+            sid_at(sids, addr).write(access_cycle(mpu), addr & 0x1F, value)
+
+    def on_read(addr):
+        if bus.io:
+            return sid_at(sids, addr).read(access_cycle(mpu), addr & 0x1F)
+        return None
+
+    mem.subscribe_to_write(addrs, on_write)
+    mem.subscribe_to_read(addrs, on_read)
+
+
 def flat_mpu(
     ram: bytearray,
     *,
     ntsc: bool = False,
     roms: Optional[Dict[int, bytes]] = None,
     native: Optional[bool] = None,
+    sids: Optional[Dict[int, object]] = None,
 ):
     """A jennings MPU over ``ram`` behind a banked bus; return ``(mpu, mem)``.
 
@@ -156,7 +181,10 @@ def flat_mpu(
             core = NativeMemory(ram)
         mem = NativeBus(core, roms)
         core.raster_model(ntsc)
-        return MPU(memory=core), mem
+        mpu = MPU(memory=core)
+        if sids:
+            wire_sids(mpu, mem, sids)
+        return mpu, mem
     bus = Bus(ram, roms)
     mem = ObservableMemory(subject=bus)
     mpu = MPU(memory=mem)
@@ -171,7 +199,9 @@ def flat_mpu(
         return ram[mm.VIC_CONTROL_1] & 0x7F | (line >> 8) << 7
 
     mem.subscribe_to_read((mm.VIC_CONTROL_1, mm.VIC_RASTER), raster)
+    if sids:
+        wire_sids(mpu, mem, sids)
     return mpu, mem
 
 
-__all__ = ["NativeBus", "access_cycle", "flat_mpu", "run_to_rts"]
+__all__ = ["NativeBus", "access_cycle", "flat_mpu", "run_to_rts", "wire_sids"]

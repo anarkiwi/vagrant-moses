@@ -22,14 +22,16 @@ use moses_core::reu::{geometry, REGS, SIZES};
 use moses_core::seg::{Segs, EARLY, ENDS, MAX_CAP};
 use moses_core::smc::{Budget, STOPS, STOP_JAM, STOP_NONE};
 use moses_core::trace::{Facts, Scan, Tracer};
-use moses_core::{smc, Config, Core, Host, Layout, Recorder, SidDev, SidShared, Watch};
+use moses_core::{
+    device, smc, Config, Core, Host, Layout, Recorder, SidDev, SidShared, SidState, Watch,
+};
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBytes, PyDict, PyFrozenSet, PyList, PySlice, PyTuple};
+use pyo3::types::{PyBytes, PyCapsule, PyDict, PyFrozenSet, PyList, PySlice, PyTuple};
 
 thread_local!(static TOKEN: u8 = const { 0 });
 
@@ -876,6 +878,76 @@ impl Machine {
         Self::adopt(slf, core)
     }
 
+    /// The I/O chips as a `jennings.device.v1` capsule for jennings' proofs (docs/devices.md).
+    ///
+    /// jennings' cycle `t` is machine cycle `t + offset`. `entry` lists the host's accesses
+    /// before each call's entry as `(dt, addr, act)`: `act` `None` reads, a byte writes,
+    /// `"inc"`/`"dec"`/`"asl"`/`"lsr"` read-modify-write. `leave` is `(kinds, ops)`: the host's
+    /// cycles after each return (`"R"`/`"W"` each) and its accesses, `dt` a cycle's index.
+    /// `driver` `(ret, play, (a, x, y, sp, p))` instead runs this machine's driver between
+    /// calls on the device's own CPU, from `ret` with play's entry registers to the fetch at
+    /// `play`, the device's `next_entry` then scheduling the calls.
+    #[pyo3(signature = (offset=0, entry=None, leave=None, driver=None))]
+    #[allow(clippy::type_complexity)]
+    fn device<'py>(
+        slf: &Bound<'py, Self>,
+        offset: i64,
+        entry: Option<Vec<(i64, u16, Bound<'py, PyAny>)>>,
+        leave: Option<(String, Vec<(i64, u16, Bound<'py, PyAny>)>)>,
+        driver: Option<(u16, u16, (u8, u8, u8, u8, u8))>,
+    ) -> PyResult<Bound<'py, PyCapsule>> {
+        let me = slf.get();
+        let _claim = me.owner.claim()?;
+        let _sids = me
+            .logged
+            .iter()
+            .map(|sid| sid.get().owner.claim())
+            .collect::<PyResult<Vec<_>>>()?;
+        let entry = host_ops(entry)?;
+        let leave = match leave {
+            None => device::HostCode::default(),
+            Some((kinds, ops)) => {
+                let reads = kinds
+                    .chars()
+                    .map(|c| match c {
+                        'R' => Ok(true),
+                        'W' => Ok(false),
+                        _ => Err(PyValueError::new_err("leave kinds are R or W")),
+                    })
+                    .collect::<PyResult<Vec<bool>>>()?;
+                let ops = host_ops(Some(ops))?;
+                if ops.iter().any(|o| o.dt < 0 || o.dt as usize >= reads.len()) {
+                    return Err(PyValueError::new_err("a leave access outside its cycles"));
+                }
+                device::HostCode { reads, ops }
+            }
+        };
+        // SAFETY: claimed above, so no run or hook holds the core.
+        let core = unsafe { &*me.core.get() };
+        let mut c64 =
+            device::C64::new(core, offset, entry, leave).map_err(PyValueError::new_err)?;
+        if let Some((ret, play, regs)) = driver {
+            c64 = c64
+                .with_driver(core, ret, play, regs)
+                .map_err(PyValueError::new_err)?;
+        }
+        let exported = Box::into_raw(device::device(c64));
+        // SAFETY: `exported` is live until the capsule's destructor drops it; the capsule's
+        // pointer is its device, which lives as long.
+        unsafe {
+            let ptr = std::ptr::NonNull::new_unchecked((*exported).device() as *mut c_void);
+            let cap = PyCapsule::new_with_pointer_and_destructor(
+                slf.py(),
+                ptr,
+                c"jennings.device.v1",
+                Some(drop_device),
+            )
+            .inspect_err(|_| drop(Box::from_raw(exported)))?;
+            cap.set_context(exported as *mut c_void)?;
+            Ok(cap)
+        }
+    }
+
     /// Run driver program `program` (a `vagrant_moses.program.Program` or its `Code`) here,
     /// with the GIL released; returns its `Outcome`.
     fn run_program(slf: &Bound<'_, Self>, program: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -1530,10 +1602,11 @@ impl Machine {
     }
 }
 
-/// The register log and bus-value model of a SID whose chip lives in Python.
+/// A SID's register log, bus-value model and chip.
 ///
-/// Writes are logged natively. A read of `$19-$1C` calls `on_read(cycle, reg)` and the byte it
-/// returns is the register; every other read is the decaying bus value.
+/// Writes are logged natively. A read of `$19-$1C` is answered by a libresidfp chip of `model`
+/// clocked lazily to the read's cycle, or by `on_read(cycle, reg)` when one is given; every
+/// other read is the decaying bus value.
 #[pyclass(module = "vagrant_moses._core", name = "NativeSid", frozen)]
 pub struct NativeSid {
     shared: Arc<SidShared>,
@@ -1558,12 +1631,18 @@ impl NativeSid {
     }
 
     #[new]
-    #[pyo3(signature = (model, on_read, rows=true))]
-    fn new(model: &str, on_read: Py<PyAny>, rows: bool) -> PyResult<Self> {
+    #[pyo3(signature = (model, on_read=None, rows=true))]
+    fn new(py: Python<'_>, model: &str, on_read: Option<Py<PyAny>>, rows: bool) -> PyResult<Self> {
         if !matches!(model, "6581" | "8580") {
             return Err(PyValueError::new_err("model must be '6581' or '8580'"));
         }
-        let shared = SidShared::new(model == "8580");
+        let is_8580 = model == "8580";
+        let shared: SidShared = match on_read {
+            Some(_) => SidState::new(is_8580),
+            None => SidState::with_chip(is_8580),
+        }
+        .into();
+        let on_read = on_read.unwrap_or_else(|| py.None());
         // SAFETY: the state is not shared yet.
         unsafe { shared.state() }.keep_rows = rows;
         Ok(NativeSid {
@@ -1618,6 +1697,58 @@ impl NativeSid {
     #[getter]
     fn last<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         Ok(PyBytes::new(py, &self.state()?.last))
+    }
+
+    /// Whether a libresidfp chip answers `$19-$1C` (no `on_read` was given).
+    #[getter]
+    fn chip(&self) -> PyResult<bool> {
+        Ok(self.state()?.chip.is_some())
+    }
+
+    /// Writes the chip has queued and not yet clocked in (0 without a chip).
+    #[getter]
+    fn pending(&self) -> PyResult<usize> {
+        Ok(self.state()?.chip.as_ref().map_or(0, |c| c.pending()))
+    }
+
+    /// Everything a later read can depend on at `cycle`, as canonical bytes (see docs/devices.md).
+    fn state_bytes<'py>(&self, py: Python<'py>, cycle: i64) -> PyResult<Bound<'py, PyBytes>> {
+        Ok(PyBytes::new(py, &self.state()?.canon(cycle)))
+    }
+}
+
+/// Host accesses `(dt, addr, act)` as the device takes them.
+fn host_ops(ops: Option<Vec<(i64, u16, Bound<'_, PyAny>)>>) -> PyResult<Vec<device::HostOp>> {
+    ops.unwrap_or_default()
+        .into_iter()
+        .map(|(dt, addr, act)| {
+            let act = if act.is_none() {
+                device::Act::Read
+            } else if let Ok(v) = act.extract::<u8>() {
+                device::Act::Write(v)
+            } else {
+                match act.extract::<String>()?.as_str() {
+                    "inc" => device::Act::Inc,
+                    "dec" => device::Act::Dec,
+                    "asl" => device::Act::Asl,
+                    "lsr" => device::Act::Lsr,
+                    _ => {
+                        return Err(PyValueError::new_err(
+                            "act: None, a byte or inc/dec/asl/lsr",
+                        ))
+                    }
+                }
+            };
+            Ok(device::HostOp { dt, addr, act })
+        })
+        .collect()
+}
+
+/// The destructor of a `jennings.device.v1` capsule: drops the exported device in its context.
+unsafe extern "C" fn drop_device(capsule: *mut ffi::PyObject) {
+    let ctx = ffi::PyCapsule_GetContext(capsule);
+    if !ctx.is_null() {
+        drop(Box::from_raw(ctx as *mut jennings_core::device::Exported));
     }
 }
 

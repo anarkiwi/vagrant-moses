@@ -35,3 +35,11 @@ updates:
       cargo-deps:
         patterns:
           - "*"
+
+  # crates/moses-core/pylibresidfp: the libresidfp sources and patches the native SID builds.
+  - package-ecosystem: gitsubmodule
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5

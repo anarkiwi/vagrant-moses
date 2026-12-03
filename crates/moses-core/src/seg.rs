@@ -85,6 +85,13 @@ impl<H: Host> Host for Profiled<'_, H> {
     fn failed(&self) -> bool {
         self.0.failed()
     }
+    const EXT: bool = H::EXT;
+    fn ext_read(&mut self, addr: u16) -> u8 {
+        self.0.ext_read(addr)
+    }
+    fn ext_write(&mut self, addr: u16, value: u8) {
+        self.0.ext_write(addr, value)
+    }
 }
 
 /// `pc`, `a`, `x`, `y`, `sp` and `p` packed in bits 0-55.

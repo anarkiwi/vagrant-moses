@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vagrant-moses"
-version = "0.24.0"
+version = "0.25.0"
 description = "Standalone C64 machine model: memory map, banked bus and ROMs, VIC-II and CIAs over a two-phase scheduler, a cycle-exact 6510 machine, KERNAL traps, IRQ dispatch, and native d64/d71/d81/t64 media extraction"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -26,18 +26,21 @@ vagrant-moses = "vagrant_moses.cli:main"
 [project.optional-dependencies]
 cli = ["tqdm>=4"]
 # The cycle-exact Machine, flat_mpu and KernalHost step a jennings 6510.
-cpu = ["jennings>=0.28.2"]
+cpu = ["jennings>=0.31.0"]
 # vagrant_moses.sidorder judges envelopes with libresidfp.
-sidorder = ["numpy>=1.23", "pylibresidfp>=0.5.0", "tqdm"]
+sidorder = ["numpy>=1.23", "pylibresidfp>=0.6.1", "tqdm"]
+# vagrant_moses.psid: a PSID under sidplayfp's driver (pysidtracker) as jennings' proofs see it.
+psid = ["jennings>=0.31.0", "pysidtracker>=0.65.0"]
 # vagrant_moses.cgen lifts C64 programs to C with deity-informant.
 cgen = ["deity-informant>=0.10.0"]
 dev = [
     "tqdm>=4",
-    "jennings>=0.28.2",
+    "jennings>=0.31.0",
     "numpy>=1.23",
-    "pylibresidfp>=0.5.0",
+    "pylibresidfp>=0.6.1",
     "deity-informant==0.40.20",
     "pyelftools",
+    "pysidtracker>=0.65.0",
     "zstandard",
     "black>=24",
     "pylint>=3",
@@ -107,6 +110,10 @@ behaviour = true
 "src/vagrant_moses/roms.py:default_rom_cache -> pysayme.sources:cache_dir" = "ROM cache location, unrelated to pysayme's cache"
 "src/vagrant_moses/machine.py:Machine.dma_read -> src/vagrant_moses/program.py:_peek" = "bus read versus driver-program memory peek"
 "src/vagrant_moses/program.py:Program._alu -> src/vagrant_moses/program.py:Program._br" = "instruction emitters of different opcode families"
-"src/vagrant_moses/media.py:_petscii_name -> elftools.common.utils:bytes2str" = "PETSCII decoding, not ASCII"
+"src/vagrant_moses/c64.py:PAL_FLAG -> pysidtracker.oracle:PAL_FLAG" = "pysidtracker depends on vagrant-moses; its copy is downstream"
+"src/vagrant_moses/c64.py:BASIC_END_POINTERS -> pysidtracker.poweron:BASIC_END_POINTERS" = "pysidtracker depends on vagrant-moses; its copy is downstream"
+"src/vagrant_moses/c64.py:BASIC_START_POINTER -> pysidtracker.poweron:BASIC_START_POINTER" = "pysidtracker depends on vagrant-moses; its copy is downstream"
+"src/vagrant_moses/memmap.py:SID_BASE -> pysidtracker.playspec.player:SID_BASE" = "pysidtracker depends on vagrant-moses; its copy is downstream"
+"src/vagrant_moses/sidorder.py:REGS -> pysidtracker.playspec.outorder:REGS" = "pysidtracker depends on vagrant-moses; its copy is downstream"
 "src/vagrant_moses/sidorder.py:TEST -> deity_informant.c64devices:TEST" = "sidorder does not depend on the optional cgen extra"
 "src/vagrant_moses/sidorder.py:SAW -> deity_informant.c64devices:SAW" = "sidorder does not depend on the optional cgen extra"

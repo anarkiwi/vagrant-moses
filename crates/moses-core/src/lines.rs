@@ -1,6 +1,7 @@
 //! The machine's interrupt lines and the CPU's view of them (`ic`, IRQ pin, NMI, RDY).
 
 use crate::sched::{Sched, E_CLEAR_INT, PHI1};
+use crate::wire::Wire;
 
 /// Interrupt-clock sentinel: no interrupt is being delayed.
 pub const MAX: i32 = 65536;
@@ -112,6 +113,32 @@ impl Lines {
             | (self.nmi as u64) << 1
             | (self.iflag as u64) << 2
             | ((self.ic != MAX) as u64) << 3
+    }
+
+    pub fn save(&self, out: &mut Vec<u8>) {
+        self.ic.put(out);
+        self.pin.put(out);
+        self.nmi.put(out);
+        self.iflag.put(out);
+        self.rdy.put(out);
+        self.cc.put(out);
+        self.asserted.put(out);
+        (self.irq_cause as u8).put(out);
+        self.irq_count.put(out);
+    }
+
+    pub const SAVE_LEN: usize = 4 + 4 + 4 + 4 + 1 + 4;
+
+    pub fn load(&mut self, r: &mut &[u8]) {
+        self.ic = i32::take(r);
+        self.pin = bool::take(r);
+        self.nmi = bool::take(r);
+        self.iflag = bool::take(r);
+        self.rdy = bool::take(r);
+        self.cc = i32::take(r);
+        self.asserted = Wire::take(r);
+        self.irq_cause = u8::take(r) as usize;
+        self.irq_count = i32::take(r);
     }
 
     pub fn set_ba(&mut self, state: bool) {

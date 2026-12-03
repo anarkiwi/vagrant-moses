@@ -1,6 +1,6 @@
 [package]
 name = "moses-core"
-description = "Cycle-exact C64 (6510 cycle loop, VIC-II, CIAs, two-phase scheduler, banked bus) over jennings-core"
+description = "Cycle-exact C64 (6510 cycle loop, VIC-II, CIAs, libresidfp SIDs, two-phase scheduler, banked bus) over jennings-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,4 +8,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-jennings-core = { git = "https://github.com/anarkiwi/jennings", tag = "v0.28.2" }
+jennings-core = { git = "https://github.com/anarkiwi/jennings", tag = "v0.31.0" }
+
+[build-dependencies]
+cc = "1"

@@ -13,7 +13,7 @@ from . import memmap as mm
 from .bus import Bus
 from .c64 import poweron_ram
 from .roms import rom_less
-from .sid import PyNativeSid
+from .sid import PyNativeSid, sid_at
 from .cia import Cia
 from .reu import Reu
 from .eventsched import PHI1, PHI2, Event, Scheduler
@@ -378,6 +378,10 @@ class Machine(Bus):
         self.cia2.reset()
         self.vic.reset()
 
+    def device(self, offset: int = 0, entry=None, leave=None):
+        """The I/O chips as a ``jennings.device.v1`` capsule: the native machine's only."""
+        raise NotImplementedError("Machine.device needs the native machine")
+
     def clone(self) -> "Machine":
         """An independent machine that runs cycle-identically to this one from here on.
 
@@ -470,10 +474,7 @@ class Machine(Bus):
         self.dma = True
 
     def _sid(self, addr: int):
-        dev = self.sids.get(addr & 0xFFE0)
-        if dev is None and addr <= mm.SID_LAST:
-            dev = self.sids.get(mm.SID_BASE)
-        return dev
+        return sid_at(self.sids, addr)
 
     def io_read(self, addr: int) -> int:
         page = addr >> 8

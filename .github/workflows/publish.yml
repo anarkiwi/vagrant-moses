@@ -21,9 +21,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      # The native wheels include libresidfp: GPL-2.0-or-later, with its licence text.
+      - name: Native wheel licence metadata
+        run: python tools/native_license.py
       # abi3-py312: one cp312-abi3 wheel per platform serves 3.12+.
       - uses: PyO3/maturin-action@v1
         with:
@@ -45,6 +50,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"

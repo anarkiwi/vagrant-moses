@@ -10,6 +10,7 @@ use crate::sched::{
     Sched, CIA_EVENTS, C_B_TICK, C_CLEAR_IRQ, C_INTERRUPT, C_SET_IRQ, C_SKIP, C_TIMER,
     C_UPDATE_IDR, PHI1, PHI2,
 };
+use crate::wire::Wire;
 
 const START: u32 = 0x01;
 const STEP: u32 = 0x04;
@@ -511,6 +512,82 @@ impl Cia {
     /// The ICR mask.
     pub fn icr_mask(&self) -> u8 {
         self.src.icr
+    }
+
+    /// Bring both timers to the CPU's cycle as an access does (`sync` then `wake`).
+    pub fn settle(&mut self, s: &mut Sched, ln: &mut Lines) {
+        for i in 0..2 {
+            self.sync(i, s, ln);
+            self.wake(i, s);
+        }
+    }
+
+    /// Everything later reads of the non-input registers can depend on, at the CPU's cycle
+    /// ([`Cia::settle`]d first by the caller). `ports` adds the port registers (CIA 2, whose
+    /// ports read as unconnected); TOD, the dead latch copies and the held keys are left out.
+    pub fn canon(&self, s: &Sched, ports: bool, out: &mut Vec<u8>) {
+        if ports {
+            self.regs[PRA..=DDRB].iter().for_each(|v| v.put(out));
+        }
+        [self.regs[12], self.regs[CRA], self.regs[CRB]].put(out);
+        let now = s.time(PHI2);
+        for t in &self.t {
+            t.timer.put(out);
+            t.latch.put(out);
+            t.state.put(out);
+            t.last_control.put(out);
+            t.pb_toggle.put(out);
+            (if t.pause > 0 { t.pause - now } else { t.pause }).put(out);
+        }
+        let src = &self.src;
+        src.new.put(out);
+        [src.icr, src.idr, src.idr_temp].put(out);
+        src.scheduled.put(out);
+        src.asserted.put(out);
+        (now - src.last_clear).min(2).put(out);
+        (now - src.last_set).min(2).put(out);
+        let evs: Vec<u8> = (0..CIA_EVENTS).map(|k| self.base + k).collect();
+        crate::sched::put_relative(s, &evs, out);
+    }
+
+    pub fn save(&self, out: &mut Vec<u8>) {
+        self.regs.put(out);
+        self.keys.put(out);
+        for t in &self.t {
+            t.timer.put(out);
+            t.latch.put(out);
+            t.state.put(out);
+            t.last_control.put(out);
+            t.pause.put(out);
+            t.pb_toggle.put(out);
+        }
+        let src = &self.src;
+        src.last_clear.put(out);
+        src.last_set.put(out);
+        [src.icr, src.idr, src.idr_temp].put(out);
+        src.scheduled.put(out);
+        src.asserted.put(out);
+    }
+
+    pub const SAVE_LEN: usize = 16 + 8 + 2 * (2 + 2 + 4 + 1 + 8 + 1) + 8 + 8 + 3 + 2;
+
+    pub fn load(&mut self, r: &mut &[u8]) {
+        self.regs = Wire::take(r);
+        self.keys = Wire::take(r);
+        for t in &mut self.t {
+            t.timer = u16::take(r);
+            t.latch = u16::take(r);
+            t.state = u32::take(r);
+            t.last_control = u8::take(r);
+            t.pause = i64::take(r);
+            t.pb_toggle = bool::take(r);
+        }
+        let src = &mut self.src;
+        src.last_clear = i64::take(r);
+        src.last_set = i64::take(r);
+        [src.icr, src.idr, src.idr_temp] = Wire::take(r);
+        src.scheduled = bool::take(r);
+        src.asserted = bool::take(r);
     }
 
     /// A CPU write of `data` to register `addr`.
