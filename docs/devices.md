@@ -308,7 +308,9 @@ the tune and BASIC ROM), which the tune is not to use. The driver is 197 bytes o
 layout, so `driver_free(image)`, the rest of that page, is 59 bytes neither the driver nor
 the tune writes, room for an entry stub. `psid_entry_regs(psid, song, calls=3000)` gives the
 A, X, Y and P the driver enters play with, checked equal at each of the first `calls` entries
-(a `ValueError` names the values where they vary); `entry_run` is that run.
+(a `ValueError` names the values where they vary); `entry_run` is that run. An entry is a
+fetch at play reached by the driver's `JSR play` (`driver_call`); the tune's own calls or
+jumps to play (from init, or within play) are not entries, here and in `reference`.
 `tools/entry_regs_survey.py` checks it over a list of PSIDs' first songs, and whether the
 driver's page changed over the calls.
 `driver_quiet(image)` gives the driver's quiet instructions (`DEC $D019` and the

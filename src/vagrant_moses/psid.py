@@ -77,7 +77,7 @@ def driver_free(image) -> range:
 
 #: The driver's device reads between play's return and its next call, at ``irqret`` - 3
 #: and ``irqret``: ``DEC $D019`` (its value goes back to the VIC) and ``LDA $DC0D``, whose
-#: value the ``PLA`` after it replaces before A or the flags are used.
+#: value goes to A and the flags, which the next ``PLA`` overwrites unread.
 _QUIET = ((-3, bytes((0xCE, 0x19, 0xD0))), (0, bytes((0xAD, 0x0D, 0xDC, 0x68))))
 
 
@@ -96,7 +96,8 @@ def driver_quiet(image) -> List[int]:
 
 def reference(image, song: int, calls: int, budget: int) -> Tuple[Dict, Log, range]:
     """The Python machine playing ``image``'s song ``song`` (0-based) under the driver until
-    play has returned ``calls + 1`` times or ``budget`` cycles have passed.
+    play, entered by the driver's ``JSR``, has returned ``calls + 1`` times or ``budget``
+    cycles have passed.
 
     Returns:
         ``(run, log, driver)``: ``run`` holds play's ``entries`` and ``returns`` cycles,
@@ -108,14 +109,17 @@ def reference(image, song: int, calls: int, budget: int) -> Tuple[Dict, Log, ran
     from .sid import PyNativeSid  # pylint: disable=import-outside-toplevel
 
     play, driver = image.header.play_address, driver_span(image)
+    call = driver_call(image)
+    hops = {call, _driver(image)[1]["play"]}
     run: Dict = {"entries": [], "entry_regs": [], "returns": [], "ret_pc": None}
-    inside = [False]
+    inside, last = [False], [None]
     log: Log = []
 
     def trap(machine):
         machine.watch = frozenset(driver) | {play}
         mpu = machine.mpu
-        if mpu.pc == play:
+        was, last[0] = last[0], mpu.pc
+        if mpu.pc == play and was in hops:
             if not run["entries"]:
                 run["ram"] = bytes(machine.ram)
                 run["regs"] = (mpu.a, mpu.x, mpu.y, mpu.sp, mpu.p)
@@ -203,25 +207,41 @@ def psid_machine(psid: bytes, play: int):
     )
 
 
+def driver_call(image) -> int:
+    """The address of the driver's ``JSR play`` (in ``irqjob``), checked against its code."""
+    code, labels, base = _driver(image)
+    at = labels["irqjob"] + 10
+    if code[at - base] != 0x20:
+        raise ValueError(f"the driver's code at ${at:04X} is not JSR")
+    return at
+
+
 def entry_run(image, song: int, calls: int):
     """The native machine playing ``image``'s song ``song`` (0-based) under the driver until
-    play has been entered ``calls`` times: ``([(a, x, y, p)] at each entry, machine)``."""
+    the driver's ``JSR play`` has entered play ``calls`` times: ``([(a, x, y, p)] at each
+    of those entries, machine)``. Other fetches at play (the tune's own) are not counted.
+    """
     from .machine import NATIVE, NativeSid  # pylint: disable=import-outside-toplevel
 
     if not NATIVE:
         raise ImportError("vagrant_moses.psid needs the native core")
+    call, play = driver_call(image), image.header.play_address
     with _irqhost(NativeSid) as irqhost:
         host = irqhost.InterruptHost(image, song)
     m = host.machine
     regs: List[Tuple[int, int, int, int]] = []
+    called = [False]
 
     def trap(machine):
         mpu = machine.mpu
+        was, called[0] = called[0], mpu.pc == call
+        if mpu.pc != play or not was:
+            return False
         regs.append((mpu.a, mpu.x, mpu.y, mpu.p))
         machine.stop = len(regs) >= calls
         return False
 
-    m.set_trap(trap, {image.header.play_address})
+    m.set_trap(trap, {call, play})
     limit = m.t + calls * CALL_CYCLES
     while len(regs) < calls and m.t < limit and not m.jammed:
         m.stop = False
@@ -240,7 +260,9 @@ def psid_entry_regs(psid: bytes, song: int, calls: int = ENTRY_CALLS):
     distinct = sorted(set(regs))
     if len(distinct) > 1:
         names = ", ".join("A=%02X X=%02X Y=%02X P=%02X" % r for r in distinct[:8])
-        raise ValueError(f"song {song}'s entry registers vary over {calls} calls: {names}")
+        raise ValueError(
+            f"song {song}'s entry registers vary over {calls} calls: {names}"
+        )
     return regs[0]
 
 
@@ -264,6 +286,7 @@ __all__ = [
     "driver_free",
     "driver_quiet",
     "driver_span",
+    "driver_call",
     "entry_run",
     "psid_entry_regs",
     "psid_machine",

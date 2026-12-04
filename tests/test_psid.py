@@ -20,16 +20,18 @@ INIT = bytes([0xA9, 0x00, 0x85, 0xFB, 0x60])
 PLAY = bytes([0xAD, 0x12, 0xD0, 0x8D, 0x20, 0xD0, 0xE6, 0xFB, 0x60])
 
 
-def _psid(songs=1, play_code=PLAY, load=LOAD, version=2, page=0):
+def _psid(songs=1, play_code=PLAY, load=LOAD, version=2, page=0, init=INIT):
     """A PSID whose init clears ``$FB`` and whose play reads ``$D012`` into ``$D020``;
     ``page`` is the v2 header's relocation page."""
     head = bytearray(0x7C if version > 1 else 0x76)
     head[0:4] = b"PSID"
-    play = load + len(INIT)
-    struct.pack_into(">HHHHHHHI", head, 4, version, len(head), 0, load, play, songs, 1, 0)
+    play = load + len(init)
+    struct.pack_into(
+        ">HHHHHHHI", head, 4, version, len(head), 0, load, play, songs, 1, 0
+    )
     if version > 1:
         head[0x78], head[0x79] = page, 1 if page else 0
-    return bytes(head) + struct.pack("<H", load) + INIT + play_code
+    return bytes(head) + struct.pack("<H", load) + init + play_code
 
 
 @pytest.fixture(scope="module")
@@ -133,3 +135,11 @@ def test_driver_page_leaves_room_for_a_stub(load, version, page, base):
     regs, m = P.entry_run(image, 0, 50)
     assert len(regs) == 50
     assert m.ram[span.start : free.stop] == first.ram[span.start : free.stop]
+
+
+def test_only_the_drivers_calls_are_entries():
+    play = LOAD + 9
+    init = bytes([0xA2, 0x55, 0x20, play & 0xFF, play >> 8, 0xA2, 0x00, 0x60, 0xEA])
+    data = _psid(init=init)
+    regs = P.psid_entry_regs(data, 0, calls=20)
+    assert regs[1] == 0 and P.psid_states(data)[1][0].x == 0
