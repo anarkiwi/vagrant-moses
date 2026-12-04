@@ -886,8 +886,9 @@ impl Machine {
     /// cycles after each return (`"R"`/`"W"` each) and its accesses, `dt` a cycle's index.
     /// `driver` `(ret, play, (a, x, y, sp, p))` instead runs this machine's driver between
     /// calls on the device's own CPU, from `ret` with play's entry registers to the fetch at
-    /// `play`, the device's `next_entry` then scheduling the calls.
-    #[pyo3(signature = (offset=0, entry=None, leave=None, driver=None))]
+    /// `play`, the device's `next_entry` then scheduling the calls; `quiet` lists the driver's
+    /// instructions whose device reads reach neither memory nor play's registers.
+    #[pyo3(signature = (offset=0, entry=None, leave=None, driver=None, quiet=None))]
     #[allow(clippy::type_complexity)]
     fn device<'py>(
         slf: &Bound<'py, Self>,
@@ -895,6 +896,7 @@ impl Machine {
         entry: Option<Vec<(i64, u16, Bound<'py, PyAny>)>>,
         leave: Option<(String, Vec<(i64, u16, Bound<'py, PyAny>)>)>,
         driver: Option<(u16, u16, (u8, u8, u8, u8, u8))>,
+        quiet: Option<Vec<u16>>,
     ) -> PyResult<Bound<'py, PyCapsule>> {
         let me = slf.get();
         let _claim = me.owner.claim()?;
@@ -928,7 +930,7 @@ impl Machine {
             device::C64::new(core, offset, entry, leave).map_err(PyValueError::new_err)?;
         if let Some((ret, play, regs)) = driver {
             c64 = c64
-                .with_driver(core, ret, play, regs)
+                .with_driver(core, ret, play, regs, &quiet.unwrap_or_default())
                 .map_err(PyValueError::new_err)?;
         }
         let exported = Box::into_raw(device::device(c64));

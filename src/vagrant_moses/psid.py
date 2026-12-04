@@ -40,17 +40,42 @@ def _irqhost(chip):
         irqhost._chip = old  # pylint: disable=protected-access
 
 
-def driver_span(image) -> range:
-    """The addresses of sidplayfp's PSID driver as pysidtracker places it for ``image``."""
+def _driver(image) -> Tuple[bytes, Dict[str, int], int]:
+    """``(code, labels, base)`` of sidplayfp's PSID driver as pysidtracker places it."""
     assembler = _need("jennings.assembler")
     mpu6502 = _need("jennings.devices.mpu6502")
     irqhost = _need("pysidtracker.irqhost")
     cadence = _need("pysidtracker.cadence")
     base = cadence._driver_base(image)  # pylint: disable=protected-access
-    code, _ = assembler.Assembler(mpu6502.MPU()).assemble_program(
+    code, labels = assembler.Assembler(mpu6502.MPU()).assemble_program(
         irqhost._DRIVER, base  # pylint: disable=protected-access
     )
+    return bytes(code), labels, base
+
+
+def driver_span(image) -> range:
+    """The addresses of sidplayfp's PSID driver as pysidtracker places it for ``image``."""
+    code, _, base = _driver(image)
     return range(base, base + len(code))
+
+
+#: The driver's device reads between play's return and its next call, at ``irqret`` - 3
+#: and ``irqret``: ``DEC $D019`` (its value goes back to the VIC) and ``LDA $DC0D``, whose
+#: value the ``PLA`` after it replaces before A or the flags are used.
+_QUIET = ((-3, bytes((0xCE, 0x19, 0xD0))), (0, bytes((0xAD, 0x0D, 0xDC, 0x68))))
+
+
+def driver_quiet(image) -> List[int]:
+    """The driver's instructions whose device reads reach neither memory nor play's
+    registers (``Machine.device(quiet=)``), checked against the driver's code."""
+    code, labels, base = _driver(image)
+    out = []
+    for dt, want in _QUIET:
+        at = labels["irqret"] + dt
+        if code[at - base : at - base + len(want)] != want:
+            raise ValueError(f"the driver's code at ${at:04X} is not {want.hex()}")
+        out.append(at)
+    return out
 
 
 def reference(image, song: int, calls: int, budget: int) -> Tuple[Dict, Log, range]:
@@ -109,7 +134,9 @@ def driven(image, song: int, run: Dict):
         host = irqhost.InterruptHost(image, song)
     host.machine.run(run["entries"][0])
     play = image.header.play_address
-    return host.machine.device(driver=(run["ret_pc"], play, run["regs"]))
+    return host.machine.device(
+        driver=(run["ret_pc"], play, run["regs"]), quiet=driver_quiet(image)
+    )
 
 
 def _run(psid: bytes, song: int):
@@ -177,6 +204,7 @@ def psid_play_p(psid: bytes, song: int) -> int:
 
 __all__ = [
     "driven",
+    "driver_quiet",
     "driver_span",
     "psid_machine",
     "psid_play_p",

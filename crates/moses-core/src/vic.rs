@@ -223,6 +223,16 @@ impl Vic {
         crate::sched::put_relative(s, &[E_VIC, E_BADLINE, E_EDGE], out);
     }
 
+    /// What reads of the registers that are not timed (all but `$11`, `$12`, `$19`) depend
+    /// on: the model, the registers as written (`$19` left out) and the interrupt mask.
+    pub fn canon_untimed(&self, out: &mut Vec<u8>) {
+        self.ntsc.put(out);
+        let mut regs = self.regs;
+        regs[0x19] = 0;
+        regs.put(out);
+        self.irq_mask.put(out);
+    }
+
     pub fn save(&self, out: &mut Vec<u8>) {
         self.put_state(out);
         self.raster_clk.put(out);

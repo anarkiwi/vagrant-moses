@@ -120,6 +120,77 @@ reads give. The tests check this by asking at every seventh access of a replayed
   writes are clocked in to `t` first, so the bytes do not depend on when the chip last ran.
 - **Colour RAM.** Its 1024 nibbles, two per byte.
 
+These are the bytes of a chip whose timing the calls have seen. Until they have, a part
+gives fewer, below.
+
+### What the calls have seen of the timing
+
+A read is *timed* when its value can depend on the cycle it is made on (`device::timed`,
+refined by `C64::reads_time`):
+
+- VIC-II `$D011` (raster bit 8), `$D012` and `$D019`;
+- a CIA's timers, ICR, TOD, its port B while a timer drives PB6 or PB7, and its control
+  registers unless the last write to one found one-shot mode off and left it off (only a
+  one-shot underflow clears the start bit, and the mode's pipeline lags a write by a cycle);
+- every SID register but the paddles: `$1B` and `$1C` follow the oscillator and envelope,
+  and every other register reads the bus value, which decays with time.
+
+Every other register reads back what was written (the VIC's other registers, colour RAM, a
+CIA's port A, direction registers and SDR, the paddles, which read `$FF` unconnected as in
+reSIDfp).
+
+The device keeps sticky flags, `device::Seen`, that lead the VIC part's bytes:
+
+- `timed`: play read a timed register (not a dummy read), or host code the device runs read
+  one outside the instructions it was told are quiet, or took an interrupt other than a
+  single IRQ at a `JMP *`;
+- per CIA, whether its timed registers were so read, and whether its ICR mask was ever set;
+- per SID, whether `$1B`/`$1C` were read, and whether only its bus was;
+- per control register, whether its last write was steady, as above.
+
+Each part's bytes are:
+
+| part | timing seen | timing unseen |
+| --- | --- | --- |
+| VIC-II | `Seen`, then all of the above | `Seen`, the model, the registers as written (`$19` left out) and the interrupt mask |
+| CIA *i* | all, when `timed` and CIA *i* was read or armed | its ports' registers (CIA 2), SDR, CRA and CRB as written, both latches and the ICR mask |
+| SID *k* | all, when `timed` and `$1B`/`$1C` were read | the model, plus the bus value and its time left when `timed` and its bus was read |
+| colour RAM | all | all |
+
+Unseen parts are zero-padded to their length. Why equal bytes at two entries `a < b`, both
+after the flags last changed, still give the same run from `b` as from `a`:
+
+1. **While `timed` is clear, no value the program sees depends on time.** Every value play
+   reads is memory, registers, or an untimed register, which is a function of the bytes
+   above. The host's code between calls (the driver: `RTI`, `JMP *`, the interrupt, the
+   handler) reads memory, and its only timed reads are quiet: their values reach neither
+   memory nor play's registers (sidplayfp's driver: `DEC $D019` writes its result back to
+   the VIC; `LDA $DC0D` is followed by `PLA`). Time decides only how many `JMP *` it runs
+   before the IRQ, and a `JMP *` changes nothing but the cycle. A second interrupt, an NMI,
+   or an IRQ elsewhere could make its effects depend on time, so they set `timed`. So from
+   equal memory, registers and bytes at `a` and `b`, every value read and written is the
+   same, every address accessed is the same, and every flag stays clear for the same calls.
+   When the run from `a` reached `b` without a timed read, the run from `b` reaches `2b - a`
+   without one, by the same values, and so on for ever. Cycle counts differ only by stolen
+   cycles and the idle loop, which no value sees.
+2. **Once `timed` is set, a chip's timing matters only through what can reach a value.**
+   The cycle every later read lands on now matters, and it depends on the VIC (stolen cycles)
+   and on the interrupt source that schedules the calls: the VIC-II's full bytes are in, and
+   so are those of every CIA whose mask was ever set, since an interrupt it raises changes
+   when code runs. A CIA that never could interrupt and was never read has timers that no
+   value and no cycle depends on. A SID's oscillators and envelope reach only `$1B`/`$1C`,
+   and its bus only its other registers. The flags are sticky (`steady` aside, which is a
+   function of the writes), so a chip left out at `a` and `b` was not read between them,
+   and by point 1's induction it is not read after.
+3. **The flags are in the bytes.** Equal bytes mean equal flags, so a state from before a
+   flag was set never matches one from after.
+
+The schedule's shape (latches, control and mask registers, the VIC's interrupt mask and
+raster compare) stays in the unseen bytes, so equal states have the same interrupt sources.
+A call's own cycles are the same from `a` and `b`; its stolen cycles may differ while
+`timed` is clear, so a call within the device's `steal_bound` of jennings' `max_cycles`
+could end `cycles` from one and not the other.
+
 ## External inputs
 
 Reads that are not a function of the chips' state:
@@ -127,12 +198,11 @@ Reads that are not a function of the chips' state:
 - CIA 1 ports A and B (`$DC00`, `$DC01` and mirrors): keyboard and joysticks;
 - both CIAs' TOD registers (`$DC08-$DC0B`, `$DD08-$DD0B` and mirrors): TOD counts the mains,
   not φ2;
-- the SID paddle registers (`$19`, `$1A` of each SID's addresses);
 - the VIC-II light pen (`$D013`, `$D014` and mirrors);
 - open bus (`$D400-$D7FF` and `$DE00-$DFFF` that no SID answers).
 
-Everything else is a deterministic device. CIA 2's ports read as unconnected, as in
-sidplayfp.
+Everything else is a deterministic device. CIA 2's ports and the SID paddles read as
+unconnected, as in sidplayfp.
 
 ## The jennings device
 
@@ -170,7 +240,8 @@ read by construction.
   them, `dt` being a cycle's index. On `leave(t)` the code runs from `t`: each read cycle
   waits for RDY, as the 6510's do, so the driver's acknowledge after play lands where the
   machine's does even when the VIC steals cycles.
-- **Driver.** `driver=(ret, play, (a, x, y, sp, p))` replaces `entry` and `leave`: the
+- **Driver.** `driver=(ret, play, (a, x, y, sp, p))`, with `quiet` the driver's
+  instructions whose device reads reach neither memory nor play's registers, replaces `entry` and `leave`: the
   device keeps a fork of the machine's CPU, and `leave(t, mem)` runs the host's own driver
   on it, from `ret` (where play's `RTS` returns) with play's entry registers (`sp` after the
   `RTS`) to the next fetch at `play`. The run's RAM and 6510 port are the proof's memory
@@ -182,9 +253,12 @@ read by construction.
   `entry_regs(t)` gives the A, X, Y and P the driver left at that fetch (the first call's
   are the device's own), so flags from the handler's reads (`LDA $DC0D`) and the
   interrupted code's pushed P are the machine's. The VIC-II and both CIAs are marked
-  `JN_SCHEDULES`, their state deciding both.
+  `JN_SCHEDULES`: each can raise the interrupt that schedules a call (the VIC's raster IRQ
+  drives sidplayfp's VBI songs, CIA 1's timer its CIA songs, CIA 2's NMI any song that arms
+  it). The VIC-II is relevant from the start anyway, since it steals. Their bytes hold
+  timing only once the calls have seen it (above).
 - **Save and load** cover the scheduler, VIC-II, CIAs, interrupt lines, colour RAM, the
-  open-bus seed and each SID: its bus value, the last value of each register, and its chip
+  open-bus seed, the timing flags and each SID: its bus value, the last value of each register, and its chip
   (queued writes clocked in to the last one's cycle, then `State`, then the chip's cycle).
 
 `tests/test_devices.py` runs a program over the VIC-II, both CIAs, colour RAM, open bus and
@@ -193,6 +267,10 @@ equals the machine's, and every read lands where `ready` says RDY is high. The t
 check that:
 - `busy` matches a cycle-by-cycle walk;
 - canonical states repeat a frame later under a frame-period timer and differ a cycle later;
+- until a timed read, canonical states leave out the beam, the timers and the SID chips,
+  and each flag is set by the reads and writes above;
+- a driver's quiet reads and `JMP *` idle leave `timed` clear, and an idle loop that writes
+  memory or a read outside `quiet` sets it;
 - save and load resume exactly;
 - `steal_bound` is 0 with the screen off.
 
@@ -224,3 +302,8 @@ that run. `psid_states` gives a `NativeMPU` with the RAM and registers at play's
 of step 2, whose `next_entry` schedules every call and whose `entry_regs` gives each call's
 registers. `psid_play_p(psid, song)` gives the P the driver enters play with, for a lift's
 `CGEN_PLAY_P`. `reference` and `driven` are the run of step 1 and the device of step 2.
+`driver_quiet(image)` gives the driver's quiet instructions (`DEC $D019` and the
+`LDA $DC0D` before `PLA` at `irqret`), checked against the driver's code, which `driven`
+passes as `quiet`. `tools/canon_repeat.py` runs a tune's closure recording each part's bytes
+at every entry and again with each part's bytes held constant, to name the bytes that keep
+it from repeating.
