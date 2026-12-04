@@ -14,6 +14,9 @@ from typing import Dict, List, Tuple
 #: The cycles :func:`psid_states` and :func:`psid_play_p` give a song to reach play twice.
 BUDGET = 2_000_000
 
+#: The ``max_cycles`` of jennings' ``flow_survey``, the least the devices here are exact under.
+MAX_CYCLES = 2_000_000
+
 #: The calls :func:`psid_entry_regs` checks, and the cycles it allows each.
 ENTRY_CALLS = 3000
 CALL_CYCLES = 0x20000
@@ -143,9 +146,10 @@ def reference(image, song: int, calls: int, budget: int) -> Tuple[Dict, Log, ran
     return run, log, driver
 
 
-def driven(image, song: int, run: Dict):
+def driven(image, song: int, run: Dict, max_cycles: int = MAX_CYCLES):
     """The ``jennings.device.v1`` capsule of the native machine's I/O chips at play's first
-    entry of ``run`` (:func:`reference`), its CPU running the driver between calls."""
+    entry of ``run`` (:func:`reference`), its CPU running the driver between calls, exact
+    under proofs whose ``max_cycles`` is at least ``max_cycles``."""
     from .machine import NATIVE, NativeSid  # pylint: disable=import-outside-toplevel
 
     if not NATIVE:
@@ -155,7 +159,9 @@ def driven(image, song: int, run: Dict):
     host.machine.run(run["entries"][0])
     play = image.header.play_address
     return host.machine.device(
-        driver=(run["ret_pc"], play, run["regs"]), quiet=driver_quiet(image)
+        driver=(run["ret_pc"], play, run["regs"]),
+        quiet=driver_quiet(image),
+        max_cycles=max_cycles,
     )
 
 
@@ -193,9 +199,10 @@ def psid_states(psid: bytes):
     return image.header.play_address, [mpu]
 
 
-def psid_machine(psid: bytes, play: int):
+def psid_machine(psid: bytes, play: int, max_cycles: int = MAX_CYCLES):
     """A ``jennings.machine.Machine`` of the PSID's first song after init: the device of
-    :func:`driven`, whose ``next_entry`` schedules every call. ``flow_survey --machine``.
+    :func:`driven`, whose ``next_entry`` schedules every call, exact under proofs whose
+    ``max_cycles`` is at least ``max_cycles``. ``flow_survey --machine``.
     """
     jmachine = _need("jennings.machine")
     image, run = _first_song(psid)
@@ -203,7 +210,7 @@ def psid_machine(psid: bytes, play: int):
         raise ValueError("play is not the header's play address")
     entries = run["entries"]
     return jmachine.Machine(
-        [driven(image, 0, run)], [entries[1] - entries[0]], entries[0]
+        [driven(image, 0, run, max_cycles)], [entries[1] - entries[0]], entries[0]
     )
 
 

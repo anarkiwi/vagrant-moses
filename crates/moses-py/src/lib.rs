@@ -888,7 +888,10 @@ impl Machine {
     /// calls on the device's own CPU, from `ret` with play's entry registers to the fetch at
     /// `play`, the device's `next_entry` then scheduling the calls; `quiet` lists the driver's
     /// instructions whose device reads reach neither memory nor play's registers.
-    #[pyo3(signature = (offset=0, entry=None, leave=None, driver=None, quiet=None))]
+    /// `max_cycles` is the least `max_cycles` of the proofs the device is to be exact under:
+    /// given, a part's timing stays out of its canonical state until the calls can see it;
+    /// `None` keeps it in from the start.
+    #[pyo3(signature = (offset=0, entry=None, leave=None, driver=None, quiet=None, max_cycles=None))]
     #[allow(clippy::type_complexity)]
     fn device<'py>(
         slf: &Bound<'py, Self>,
@@ -897,6 +900,7 @@ impl Machine {
         leave: Option<(String, Vec<(i64, u16, Bound<'py, PyAny>)>)>,
         driver: Option<(u16, u16, (u8, u8, u8, u8, u8))>,
         quiet: Option<Vec<u16>>,
+        max_cycles: Option<u64>,
     ) -> PyResult<Bound<'py, PyCapsule>> {
         let me = slf.get();
         let _claim = me.owner.claim()?;
@@ -928,6 +932,9 @@ impl Machine {
         let core = unsafe { &*me.core.get() };
         let mut c64 =
             device::C64::new(core, offset, entry, leave).map_err(PyValueError::new_err)?;
+        if let Some(limit) = max_cycles {
+            c64 = c64.with_limit(limit);
+        }
         if let Some((ret, play, regs)) = driver {
             c64 = c64
                 .with_driver(core, ret, play, regs, &quiet.unwrap_or_default())

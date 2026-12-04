@@ -471,10 +471,13 @@ def _seen(inst, t):
     return list(inst.canon(0, t)[:8])
 
 
+LIMIT = 2_000_000
+
+
 def test_untimed_canon_leaves_out_the_beam_and_timers():
     m, start = _machine("native", vm.NativeSid)
     m.run(start + 400)
-    inst = Device(m.device()).instance()
+    inst = Device(m.device(max_cycles=LIMIT)).instance()
     t = start + 10 * FRAME
     assert _seen(inst, t) == [0, 0, 0, 1, 0, 0, 0, 0x0B]
     for part in (0, 1, 2, 5):
@@ -509,7 +512,7 @@ def test_untimed_canon_leaves_out_the_beam_and_timers():
     inst.read(0xD41B, t + 24)
     assert _seen(inst, t + 25) == [1, 1, 1, 1, 1, 1, 1, 0x0F]
     assert inst.clone().canon(5, 10**7) != inst.clone().canon(5, 10**7 + 1)
-    twin = Device(m.device()).instance()
+    twin = Device(m.device(max_cycles=LIMIT)).instance()
     twin.load(inst.save())
     assert twin.canon(0, t + 40) == inst.canon(0, t + 40)
     assert twin.canon(6, t + 40) == inst.clone().canon(6, t + 40)
@@ -521,19 +524,41 @@ QUIET_DRIVER = DRIVER.replace("idle: INC $FB\n  JMP idle", "idle: JMP idle").rep
 
 
 @pytest.mark.parametrize(
-    "source, quiet, timed",
-    [(QUIET_DRIVER, True, 0), (QUIET_DRIVER, False, 1), (DRIVER, True, 1)],
+    "source, quiet, limit, timed",
+    [
+        (QUIET_DRIVER, True, LIMIT, 0),
+        (QUIET_DRIVER, False, LIMIT, 1),
+        (DRIVER, True, LIMIT, 1),
+        (QUIET_DRIVER, True, 1000, 1),
+    ],
 )
-def test_driver_timing_is_seen(source, quiet, timed):
+def test_driver_timing_is_seen(source, quiet, limit, timed):
     run, first, driver, _ = _driven(3, source)
     _, labels = assemble(source, ORG)
     pcs = [labels["ack"]] if quiet and "ack" in labels else []
     if quiet and not pcs:
         pcs = [labels["irq"] + 4]
-    inst = Device(first.device(driver=driver, quiet=pcs)).instance()
+    inst = Device(first.device(driver=driver, quiet=pcs, max_cycles=limit)).instance()
     mem = bytearray(first.ram)
     for k in range(2):
         inst.enter(run["entries"][k])
         inst.leave(run["returns"][k], mem)
         assert inst.next_entry(run["returns"][k]) == run["entries"][k + 1]
     assert _seen(inst, run["entries"][2])[0] == timed
+
+
+def test_a_long_call_sees_the_timing():
+    m, start = _machine("native", vm.NativeSid)
+    m.run(start + 400)
+    t = start + 10 * FRAME
+    assert _seen(Device(m.device()).instance(), t)[0] == 1
+    inst = Device(m.device(max_cycles=LIMIT)).instance()
+    edge = -(-LIMIT // 63)
+    inst.enter(t)
+    inst.leave(t + edge - 1, bytearray(0x10000))
+    assert _seen(inst, t + edge + 10)[0] == 0
+    inst.enter(t + 2 * edge)
+    twin = inst.clone()
+    twin.load(inst.save())
+    twin.leave(t + 3 * edge, bytearray(0x10000))
+    assert _seen(twin, t + 3 * edge + 10)[0] == 1

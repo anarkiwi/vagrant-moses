@@ -404,6 +404,11 @@ pub struct C64 {
     pub driver: Option<Box<Driver>>,
     /// What play, and the host's code outside [`Driver::quiet`], observed of the timing.
     pub seen: Seen,
+    /// The proofs' `max_cycles` this device is exact under ([`C64::with_limit`]); `None`
+    /// sees the timing from the start.
+    pub limit: Option<u64>,
+    /// The cycle the call in progress entered on.
+    pub entered: u64,
 }
 
 impl C64 {
@@ -433,7 +438,12 @@ impl C64 {
             entry: entry.into(),
             leave: Arc::new(leave),
             driver: None,
-            seen: Seen::default(),
+            seen: Seen {
+                timed: true,
+                ..Seen::default()
+            },
+            limit: None,
+            entered: 0,
         };
         dev.seen.armed = [0, 1].map(|i| dev.s.cia[i].icr_mask() != 0);
         for (bit, (cia, r)) in [(0, 0x0E), (0, 0x0F), (1, 0x0E), (1, 0x0F)]
@@ -477,6 +487,8 @@ impl C64 {
                 })
             }),
             seen: self.seen,
+            limit: self.limit,
+            entered: self.entered,
         }
     }
 
@@ -778,8 +790,29 @@ impl C64 {
     /// A call starts on `t`: the host's accesses around it ([`C64::entry`]), then the chips
     /// run to `t`.
     pub fn enter_at(&mut self, t: u64) {
+        self.entered = t;
         self.host(&Arc::clone(&self.entry), t);
         self.advance(self.cycle(t));
+    }
+
+    /// The device exact under proofs whose `max_cycles` is at least `limit`: its timing stays
+    /// unseen until a call is long enough that stolen cycles could take it there.
+    pub fn with_limit(mut self, limit: u64) -> C64 {
+        self.limit = Some(limit);
+        self.seen.timed = false;
+        self
+    }
+
+    /// A call that entered on [`C64::entered`] returned on `t`. Its own cycles are at most
+    /// `t - entered`, and each read cycle waits less than a line, so from an equal state
+    /// it takes under `(t - entered) * cycles_per_line`: at the limit or over, its timing
+    /// is seen.
+    pub fn returned(&mut self, t: u64) {
+        let line = self.s.vic.cycles_per_line() as u64;
+        let long = t.saturating_sub(self.entered).saturating_mul(line);
+        if self.limit.is_none_or(|limit| long >= limit) {
+            self.seen.timed = true;
+        }
     }
 
     /// A call returned on `t`: the host's code after it ([`C64::leave`]) runs from `t`, each
@@ -948,7 +981,8 @@ impl C64 {
             + crate::lines::Lines::SAVE_LEN
             + 0x400
             + 4
-            + Seen::LEN;
+            + Seen::LEN
+            + 8;
         fixed
             + self
                 .sid_states()
@@ -967,6 +1001,7 @@ impl C64 {
         out.extend_from_slice(&s.colour[..]);
         s.seed.put(out);
         self.seen.put(out);
+        self.entered.put(out);
         for st in self.sid_states() {
             st.save(out);
         }
@@ -983,6 +1018,7 @@ impl C64 {
             .copy_from_slice(crate::wire::take_bytes(&mut r, 0x400));
         s.seed = u32::take(&mut r);
         self.seen = Seen::take(&mut r);
+        self.entered = u64::take(&mut r);
         for st in self.sid_states() {
             st.load(&mut r);
         }
@@ -1022,6 +1058,7 @@ impl Model for C64 {
         self.enter_at(t)
     }
     fn leave(&mut self, t: u64, _mem: &Mem) {
+        self.returned(t);
         self.leave_at(t)
     }
     fn canon(&mut self, part: u32, t: u64, out: &mut [u8]) {
@@ -1065,6 +1102,7 @@ impl Model for Driven {
         self.0.enter(t)
     }
     fn leave(&mut self, t: u64, mem: &Mem) {
+        self.0.returned(t);
         self.0.drive_on(t, Some(&mut View(mem)));
     }
     fn next_entry(&mut self, t: u64) -> u64 {

@@ -186,9 +186,16 @@ after the flags last changed, still give the same run from `b` as from `a`:
 
 The schedule's shape (latches, control and mask registers, the VIC's interrupt mask and
 raster compare) stays in the unseen bytes, so equal states have the same interrupt sources.
-A call's own cycles are the same from `a` and `b`; its stolen cycles may differ while
-`timed` is clear, so a call within the device's `steal_bound` of jennings' `max_cycles`
-could end `cycles` from one and not the other.
+A call's own cycles are the same from `a` and `b`, but while `timed` is clear its stolen
+cycles may differ, which matters only to a `cycles` end. So the device takes the least
+`max_cycles` of the proofs it is to be exact under (`Machine.device(max_cycles=)`;
+`vagrant_moses.psid` uses `MAX_CYCLES`, `flow_survey`'s). A call that enters on `T` and
+returns on `R` ran at most `R - T` cycles of its own, and each read cycle waits less than a
+line for RDY, so from any equal state it takes under `(R - T) * cycles_per_line`. When that
+reaches `max_cycles`, `leave` sets `timed`. Every call between two matching unseen states is
+then shorter than that, from either, and none can end `cycles` under a proof whose
+`max_cycles` is at least the device's. Without `max_cycles` the device sees the timing from
+the start, exact under any proof.
 
 ## External inputs
 
@@ -258,7 +265,7 @@ read by construction.
   it). The VIC-II is relevant from the start anyway, since it steals. Their bytes hold
   timing only once the calls have seen it (above).
 - **Save and load** cover the scheduler, VIC-II, CIAs, interrupt lines, colour RAM, the
-  open-bus seed, the timing flags and each SID: its bus value, the last value of each register, and its chip
+  open-bus seed, the timing flags, the call's entry cycle and each SID: its bus value, the last value of each register, and its chip
   (queued writes clocked in to the last one's cycle, then `State`, then the chip's cycle).
 
 `tests/test_devices.py` runs a program over the VIC-II, both CIAs, colour RAM, open bus and
@@ -271,6 +278,8 @@ check that:
   and each flag is set by the reads and writes above;
 - a driver's quiet reads and `JMP *` idle leave `timed` clear, and an idle loop that writes
   memory or a read outside `quiet` sets it;
+- a call long enough that stolen cycles could take it to `max_cycles` sets `timed`, and a
+  device without `max_cycles` has it set from the start;
 - save and load resume exactly;
 - `steal_bound` is 0 with the screen off.
 
@@ -312,9 +321,16 @@ A, X, Y and P the driver enters play with, checked equal at each of the first `c
 fetch at play reached by the driver's `JSR play` (`driver_call`); the tune's own calls or
 jumps to play (from init, or within play) are not entries, here and in `reference`.
 `tools/entry_regs_survey.py` checks it over a list of PSIDs' first songs, and whether the
-driver's page changed over the calls.
+driver's page changed over the calls. It refuses a song whose driver entries differ, such as
+one whose play lets the driver's IRQ in while it runs, so the nested call enters with play's
+X, Y and P (`MUSICIANS/T/Turner_Steve/Magnetron.sid`, once in 3000 calls). Such a song needs
+a proof that takes each register as one of the values it enters with rather than a constant.
+It also refuses one whose driver stops calling play, such as a play that never returns
+(`GAMES/S-Z/West.sid` after 1235 calls, `GAMES/S-Z/Wizards_Lair.sid` after 2857). That needs
+the song's end found, and the proof limited to the calls before it.
 `driver_quiet(image)` gives the driver's quiet instructions (`DEC $D019` and the
 `LDA $DC0D` before `PLA` at `irqret`), checked against the driver's code, which `driven`
 passes as `quiet`. `tools/canon_repeat.py` runs a tune's closure recording each part's bytes
 at every entry and again with each part's bytes held constant, to name the bytes that keep
-it from repeating.
+it from repeating. `tools/orbit_sets.py` runs each tune's plain orbit and records digests of
+its access and edge sets, so two builds' runs compare set for set (`--compare`).
