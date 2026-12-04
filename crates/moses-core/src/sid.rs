@@ -102,6 +102,10 @@ impl SidState {
         Some(self.bus)
     }
 
+    pub fn is_8580(&self) -> bool {
+        self.ttl_model == BUS_TTL_8580
+    }
+
     /// The bus value and its time to live at `cycle`: `(0, 0)` once it has decayed.
     pub fn bus_at(&self, cycle: i64) -> (u8, i64) {
         let ttl = self.ttl - (cycle - self.clock);
@@ -112,12 +116,19 @@ impl SidState {
         }
     }
 
+    /// What a later read of a register other than `$19-$1C` depends on at `cycle`: the
+    /// model, the bus value and its time to live.
+    pub fn canon_bus(&self, cycle: i64) -> Vec<u8> {
+        let (bus, ttl) = self.bus_at(cycle);
+        let mut out = vec![self.is_8580() as u8, bus];
+        out.extend(ttl.to_le_bytes());
+        out
+    }
+
     /// Everything a later read of this SID can depend on at `cycle`, as canonical bytes: the
     /// model, the bus value and its time to live, then the chip's state (when there is one).
     pub fn canon(&mut self, cycle: i64) -> Vec<u8> {
-        let (bus, ttl) = self.bus_at(cycle);
-        let mut out = vec![(self.ttl_model == BUS_TTL_8580) as u8, bus];
-        out.extend(ttl.to_le_bytes());
+        let mut out = self.canon_bus(cycle);
         if let Some(chip) = self.chip.as_mut() {
             out.extend(chip.canon(cycle));
         }

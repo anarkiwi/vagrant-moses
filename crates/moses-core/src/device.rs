@@ -6,8 +6,9 @@
 
 use std::sync::Arc;
 
-use jennings_core::device::{export, Exported, Mem, Model, PartSpec, NEVER};
+use jennings_core::device::{export, Exported, Mem, Model, PartSpec, DUMMY, NEVER};
 
+use crate::lines::{EV_ENTRY, NMI};
 use crate::machine::Watch;
 use crate::sched::PHI1;
 use crate::sid::SidState;
@@ -127,6 +128,79 @@ fn runs(addrs: impl Iterator<Item = u32>, keep: impl Fn(u32) -> bool) -> Vec<u32
     out
 }
 
+/// Whether a read of `addr` gives a value that depends on the cycle it is made on: the
+/// VIC's raster and interrupt flags, the CIAs' timers, ICR, control and TOD registers and
+/// port B (timer outputs), and every SID register but the paddles, which are inputs
+/// (oscillator, envelope and the decaying bus value). Every other register reads back what
+/// was written.
+pub fn timed(addr: u16) -> bool {
+    match addr >> 8 {
+        0xD0..=0xD3 => matches!(addr & 0x3F, 0x11..=0x14 | 0x19),
+        0xD8..=0xDB => false,
+        0xDC | 0xDD => !matches!(addr & 0x0F, 0 | 2 | 3 | 0x0C),
+        _ => !matches!(addr & 0x1F, 0x19 | 0x1A),
+    }
+}
+
+/// What the calls have observed of the chips' timing, each flag sticky but `steady`:
+/// `timed` once a [`timed`] register's value has reached the program (or the host's code
+/// ran at a time that depends on it); per CIA whether its timed registers were read and
+/// whether its ICR mask was ever set (its timers can interrupt); per SID whether its
+/// oscillator or envelope (`sids`) or only its bus value (`buses`) was read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub timed: bool,
+    pub cia: [bool; 2],
+    pub armed: [bool; 2],
+    pub sids: u8,
+    pub buses: u8,
+    /// Bit `2 * cia + timer`: the last write to that control register left one-shot mode
+    /// off and found it off, so no underflow can since have cleared its start bit.
+    pub steady: u8,
+}
+
+impl Seen {
+    pub const LEN: usize = 8;
+
+    fn put(&self, out: &mut Vec<u8>) {
+        let [c0, c1] = self.cia.map(u8::from);
+        let [a0, a1] = self.armed.map(u8::from);
+        out.extend([self.timed as u8, c0, c1, a0, a1]);
+        out.extend([self.sids, self.buses, self.steady]);
+    }
+
+    fn take(r: &mut &[u8]) -> Seen {
+        let b = crate::wire::take_bytes(r, Self::LEN);
+        Seen {
+            timed: b[0] != 0,
+            cia: [b[1] != 0, b[2] != 0],
+            armed: [b[3] != 0, b[4] != 0],
+            sids: b[5],
+            buses: b[6],
+            steady: b[7],
+        }
+    }
+
+    /// A write of `value` to `addr` over `old`: an ICR write that sets mask bits arms its
+    /// CIA; a control register write is steady only from and to continuous mode (`old`
+    /// `None`, unknown, is not).
+    fn wrote(&mut self, addr: u16, value: u8, old: Option<u8>) {
+        if !matches!(addr >> 8, 0xDC | 0xDD) {
+            return;
+        }
+        let cia = (addr >> 8 == 0xDD) as usize;
+        match addr & 0x0F {
+            0x0D if value & 0x80 != 0 => self.armed[cia] |= value & 0x7F != 0,
+            r @ (0x0E | 0x0F) => {
+                let bit = 1 << (2 * cia + (r & 1) as usize);
+                let steady = value & 8 == 0 && old.is_some_and(|o| o & 8 == 0);
+                self.steady = self.steady & !bit | if steady { bit } else { 0 };
+            }
+            _ => {}
+        }
+    }
+}
+
 fn mirrors(base: u32, end: u32, stride: u32, regs: &[(u32, u32)]) -> Vec<u32> {
     (base..end)
         .step_by(stride as usize)
@@ -201,6 +275,9 @@ pub struct Driver {
     pub ret: u16,
     pub play: u16,
     pub regs: (u8, u8, u8, u8, u8),
+    /// The driver's instructions whose device reads reach neither memory nor play's
+    /// registers (an acknowledging `LDA $DC0D` whose value is pulled over, `DEC $D019`).
+    pub quiet: Arc<[u16]>,
     /// The last `(return, entry, registers)` [`C64::drive`] found, the registers `(a, x, y,
     /// p)` at that entry's fetch.
     pub next: Option<(u64, u64, [u8; 4])>,
@@ -235,6 +312,20 @@ impl ProofMem for View<'_> {
 struct Stop<'a, const EXT: bool> {
     play: u16,
     hit: Option<(i64, [u8; 4])>,
+    /// The instructions whose device reads are not observed ([`Driver::quiet`]).
+    quiet: &'a [u16],
+    /// The instruction running.
+    pc: u16,
+    /// Whether the run's effects may depend on its timing other than through `reads`: an
+    /// interrupt other than one IRQ taken at a `JMP *`.
+    timed: bool,
+    /// The [`timed`] registers instructions not in `quiet` read.
+    reads: Vec<u16>,
+    /// The run's writes as [`Seen::wrote`] takes them.
+    wrote: Seen,
+    /// The machine's events this run has looked at, and the interrupts among them.
+    events: usize,
+    interrupts: u32,
     mem: Option<&'a mut dyn ProofMem>,
     /// `mem`'s bytes as this run has read or written them: only the run changes `mem`.
     seen: Vec<u16>,
@@ -250,6 +341,27 @@ impl<const EXT: bool> Host for Stop<'_, EXT> {
     }
     fn event(&mut self, _cycle: i64, _name: u8) {}
     fn trap(&mut self, core: &mut Core) -> bool {
+        let mut entered = false;
+        for &(_, name) in &core.s.events[self.events.min(core.s.events.len())..] {
+            if name >= EV_ENTRY {
+                entered = true;
+                self.interrupts += 1;
+                self.timed |= name == EV_ENTRY + NMI as u8;
+            }
+        }
+        self.events = core.s.events.len();
+        if entered && !self.timed {
+            let sp = core.cpu.sp;
+            let byte = |h: &mut Self, core: &mut Core, a: u16| core.peek(h, a) as u16;
+            let lo = byte(self, core, 0x100 | sp.wrapping_add(2) as u16);
+            let at = lo | byte(self, core, 0x100 | sp.wrapping_add(3) as u16) << 8;
+            let target =
+                byte(self, core, at.wrapping_add(1)) | byte(self, core, at.wrapping_add(2)) << 8;
+            let idle =
+                !(0xD000..0xE000).contains(&at) && byte(self, core, at) == 0x4C && target == at;
+            self.timed = !idle || self.interrupts > 1;
+        }
+        self.pc = core.cpu.pc;
         if core.cpu.pc == self.play {
             core.stop = true;
             let cpu = &core.cpu;
@@ -260,6 +372,13 @@ impl<const EXT: bool> Host for Stop<'_, EXT> {
     }
     fn decode(&mut self, _core: &mut Core) {}
     fn port_write(&mut self, _core: &mut Core) {}
+    fn io(&mut self, addr: u16, value: u8, write: bool) {
+        if write {
+            self.wrote.wrote(addr, value, None);
+        } else if timed(addr) && !self.quiet.contains(&self.pc) && !self.reads.contains(&addr) {
+            self.reads.push(addr);
+        }
+    }
     fn ext_read(&mut self, addr: u16) -> u8 {
         let seen = &mut self.seen[addr as usize];
         if *seen & SEEN == 0 {
@@ -283,6 +402,13 @@ pub struct C64 {
     pub entry: Arc<[HostOp]>,
     pub leave: Arc<HostCode>,
     pub driver: Option<Box<Driver>>,
+    /// What play, and the host's code outside [`Driver::quiet`], observed of the timing.
+    pub seen: Seen,
+    /// The proofs' `max_cycles` this device is exact under ([`C64::with_limit`]); `None`
+    /// sees the timing from the start.
+    pub limit: Option<u64>,
+    /// The cycle the call in progress entered on.
+    pub entered: u64,
 }
 
 impl C64 {
@@ -312,7 +438,22 @@ impl C64 {
             entry: entry.into(),
             leave: Arc::new(leave),
             driver: None,
+            seen: Seen {
+                timed: true,
+                ..Seen::default()
+            },
+            limit: None,
+            entered: 0,
         };
+        dev.seen.armed = [0, 1].map(|i| dev.s.cia[i].icr_mask() != 0);
+        for (bit, (cia, r)) in [(0, 0x0E), (0, 0x0F), (1, 0x0E), (1, 0x0F)]
+            .iter()
+            .enumerate()
+        {
+            if dev.s.cia[*cia].regs[*r] & 8 == 0 {
+                dev.seen.steady |= 1 << bit;
+            }
+        }
         dev.tidy();
         let mut probe = dev.fork();
         let t = (probe.s.sched.time(PHI1) - offset).max(0) as u64;
@@ -341,9 +482,13 @@ impl C64 {
                     ret: d.ret,
                     play: d.play,
                     regs: d.regs,
+                    quiet: Arc::clone(&d.quiet),
                     next: d.next,
                 })
             }),
+            seen: self.seen,
+            limit: self.limit,
+            entered: self.entered,
         }
     }
 
@@ -355,6 +500,7 @@ impl C64 {
         ret: u16,
         play: u16,
         regs: (u8, u8, u8, u8, u8),
+        quiet: &[u16],
     ) -> Result<C64, &'static str> {
         if !self.entry.is_empty() || !self.leave.ops.is_empty() {
             return Err("a driven device has no entry or leave accesses");
@@ -362,7 +508,7 @@ impl C64 {
         let mut core = core.fork().ok_or("the SMC recorder is armed")?;
         core.bare();
         core.trap_set = true;
-        core.watch = Watch::Set(Arc::new([play].into_iter().collect()));
+        core.watch = Watch::All;
         core.armed = true;
         core.arm_pc = None;
         self.driver = Some(Box::new(Driver {
@@ -370,6 +516,7 @@ impl C64 {
             ret,
             play,
             regs,
+            quiet: quiet.into(),
             next: None,
         }));
         Ok(self)
@@ -394,6 +541,7 @@ impl C64 {
             }
         }
         let c = self.cycle(t);
+        self.s.events.clear();
         std::mem::swap(&mut self.s, &mut d.core.s);
         let (a, x, y, sp, p) = d.regs;
         d.core.resume(d.ret, c, (a, x, y, sp.wrapping_add(2), p));
@@ -402,11 +550,21 @@ impl C64 {
                 let mut host = Stop::<false> {
                     play: d.play,
                     hit: None,
+                    quiet: &d.quiet,
+                    pc: d.ret,
+                    timed: false,
+                    reads: Vec::new(),
+                    wrote: Seen {
+                        steady: 0xFF,
+                        ..Seen::default()
+                    },
+                    events: 0,
+                    interrupts: 0,
                     mem: None,
                     seen: Vec::new(),
                 };
                 d.core.run(&mut host, c + DRIVE_LIMIT);
-                host.hit
+                (host.hit, host.timed, host.reads, host.wrote)
             }
             Some(m) => {
                 let s = &mut d.core.s;
@@ -415,13 +573,30 @@ impl C64 {
                 let mut host = Stop::<true> {
                     play: d.play,
                     hit: None,
+                    quiet: &d.quiet,
+                    pc: d.ret,
+                    timed: false,
+                    reads: Vec::new(),
+                    wrote: Seen {
+                        steady: 0xFF,
+                        ..Seen::default()
+                    },
+                    events: 0,
+                    interrupts: 0,
                     mem: Some(m),
                     seen: vec![0; 0x10000],
                 };
                 d.core.run(&mut host, c + DRIVE_LIMIT);
-                host.hit
+                (host.hit, host.timed, host.reads, host.wrote)
             }
         };
+        let (hit, timed, reads, seen) = hit;
+        self.seen.timed |= timed;
+        self.seen.armed = [0, 1].map(|i| self.seen.armed[i] | seen.armed[i]);
+        self.seen.steady &= seen.steady;
+        for addr in reads {
+            self.observe(addr);
+        }
         let (entry, regs) = hit.map_or((NEVER, [0; 4]), |(e, r)| ((e - self.offset) as u64, r));
         std::mem::swap(&mut self.s, &mut d.core.s);
         self.tidy();
@@ -476,6 +651,9 @@ impl C64 {
     }
 
     pub fn write_at(&mut self, addr: u16, value: u8, t: u64) {
+        let old = matches!(addr >> 8, 0xDC | 0xDD)
+            .then(|| self.s.cia[(addr >> 8 == 0xDD) as usize].regs[(addr & 0x0F) as usize]);
+        self.seen.wrote(addr, value, old);
         self.advance(self.cycle(t));
         self.s.io_put(&mut NoHost, addr, value);
         self.s.ln.buf.clear();
@@ -612,8 +790,29 @@ impl C64 {
     /// A call starts on `t`: the host's accesses around it ([`C64::entry`]), then the chips
     /// run to `t`.
     pub fn enter_at(&mut self, t: u64) {
+        self.entered = t;
         self.host(&Arc::clone(&self.entry), t);
         self.advance(self.cycle(t));
+    }
+
+    /// The device exact under proofs whose `max_cycles` is at least `limit`: its timing stays
+    /// unseen until a call is long enough that stolen cycles could take it there.
+    pub fn with_limit(mut self, limit: u64) -> C64 {
+        self.limit = Some(limit);
+        self.seen.timed = false;
+        self
+    }
+
+    /// A call that entered on [`C64::entered`] returned on `t`. Its own cycles are at most
+    /// `t - entered`, and each read cycle waits less than a line, so from an equal state
+    /// it takes under `(t - entered) * cycles_per_line`: at the limit or over, its timing
+    /// is seen.
+    pub fn returned(&mut self, t: u64) {
+        let line = self.s.vic.cycles_per_line() as u64;
+        let long = t.saturating_sub(self.entered).saturating_mul(line);
+        if self.limit.is_none_or(|limit| long >= limit) {
+            self.seen.timed = true;
+        }
     }
 
     /// A call returned on `t`: the host's code after it ([`C64::leave`]) runs from `t`, each
@@ -656,18 +855,86 @@ impl C64 {
         }
     }
 
-    /// Part `part`'s canonical state at `t` (the chips run there first).
+    /// Whether a read of `addr` now gives a value that depends on its cycle: [`timed`],
+    /// less a CIA's control register that is [`Seen::steady`] and its port B with no timer
+    /// output on it.
+    pub fn reads_time(&self, addr: u16) -> bool {
+        if !timed(addr) {
+            return false;
+        }
+        if !matches!(addr >> 8, 0xDC | 0xDD) {
+            return true;
+        }
+        let cia = (addr >> 8 == 0xDD) as usize;
+        let regs = &self.s.cia[cia].regs;
+        match addr & 0x0F {
+            0x01 => (regs[0x0E] | regs[0x0F]) & 0x02 != 0,
+            r @ (0x0E | 0x0F) => self.seen.steady & 1 << (2 * cia + (r & 1) as usize) == 0,
+            _ => true,
+        }
+    }
+
+    /// A [`timed`] register's value reached the program: the chip answering `addr` is seen.
+    pub fn observe(&mut self, addr: u16) {
+        self.seen.timed = true;
+        match addr >> 8 {
+            0xDC | 0xDD => self.seen.cia[(addr >> 8 == 0xDD) as usize] = true,
+            0xD0..=0xD3 | 0xD8..=0xDB => {}
+            _ => {
+                let k = self.specs.iter().find_map(|p| match p.kind {
+                    Kind::Sid(k)
+                        if p.ranges
+                            .chunks(2)
+                            .any(|r| (r[0]..r[1]).contains(&(addr as u32))) =>
+                    {
+                        Some(k)
+                    }
+                    _ => None,
+                });
+                if let Some(k) = k {
+                    if matches!(addr & 0x1F, 0x1B | 0x1C) {
+                        self.seen.sids |= 1 << k;
+                    } else {
+                        self.seen.buses |= 1 << k;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Part `part`'s canonical state at `t` (the chips run there first). A part whose
+    /// timing is unseen ([`Seen`]) gives only what its untimed reads and its schedule's
+    /// shape depend on, zero-padded to its length; the VIC's bytes lead with [`Seen`].
     pub fn canon_to(&mut self, part: usize, t: u64, out: &mut Vec<u8>) {
         self.advance(self.cycle(t));
         let s = &mut self.s;
+        let at = out.len();
+        let seen = self.seen;
+        let pad = |out: &mut Vec<u8>, n: usize| {
+            assert!(out.len() <= n, "an untimed canon longer than the part's");
+            out.resize(n, 0);
+        };
         match self.specs[part].kind {
             Kind::Vic => {
+                seen.put(out);
                 s.vic.sync(&mut s.sched, &mut s.ln);
                 s.vic.canon(&s.sched, s.ln.rdy, out);
+                if !seen.timed {
+                    let n = out.len();
+                    out.truncate(at + Seen::LEN);
+                    s.vic.canon_untimed(out);
+                    pad(out, n);
+                }
             }
             Kind::Cia(i) => {
                 s.cia[i].settle(&mut s.sched, &mut s.ln);
                 s.cia[i].canon(&s.sched, i == 1, out);
+                if !(seen.timed && (seen.cia[i] || seen.armed[i])) {
+                    let n = out.len();
+                    out.truncate(at);
+                    s.cia[i].canon_untimed(i == 1, out);
+                    pad(out, n);
+                }
             }
             Kind::Colour => {
                 out.extend(s.colour.chunks(2).map(|p| p[0] & 0x0F | p[1] << 4));
@@ -676,7 +943,19 @@ impl C64 {
             Kind::Sid(k) => {
                 if let SidDev::Logged(state, _) = &s.sids[k].1 {
                     // SAFETY: as in `tidy`.
-                    out.extend(unsafe { state.state() }.canon(s.sched.time(PHI1)));
+                    let st = unsafe { state.state() };
+                    out.extend(st.canon(s.sched.time(PHI1)));
+                    let bit = 1 << k;
+                    if !(seen.timed && seen.sids & bit != 0) {
+                        let n = out.len();
+                        out.truncate(at);
+                        if seen.timed && seen.buses & bit != 0 {
+                            out.extend(st.canon_bus(s.sched.time(PHI1)));
+                        } else {
+                            out.push(st.is_8580() as u8);
+                        }
+                        pad(out, n);
+                    }
                 }
             }
         }
@@ -701,7 +980,9 @@ impl C64 {
             + 2 * crate::cia::Cia::SAVE_LEN
             + crate::lines::Lines::SAVE_LEN
             + 0x400
-            + 4;
+            + 4
+            + Seen::LEN
+            + 8;
         fixed
             + self
                 .sid_states()
@@ -719,6 +1000,8 @@ impl C64 {
         s.ln.save(out);
         out.extend_from_slice(&s.colour[..]);
         s.seed.put(out);
+        self.seen.put(out);
+        self.entered.put(out);
         for st in self.sid_states() {
             st.save(out);
         }
@@ -734,6 +1017,8 @@ impl C64 {
         s.colour
             .copy_from_slice(crate::wire::take_bytes(&mut r, 0x400));
         s.seed = u32::take(&mut r);
+        self.seen = Seen::take(&mut r);
+        self.entered = u64::take(&mut r);
         for st in self.sid_states() {
             st.load(&mut r);
         }
@@ -751,7 +1036,10 @@ impl Clone for C64 {
 unsafe impl Send for C64 {}
 
 impl Model for C64 {
-    fn read(&mut self, addr: u16, t: u64, _flags: u32) -> u8 {
+    fn read(&mut self, addr: u16, t: u64, flags: u32) -> u8 {
+        if flags & DUMMY == 0 && self.reads_time(addr) {
+            self.observe(addr);
+        }
         self.read_at(addr, t)
     }
     fn write(&mut self, addr: u16, v: u8, t: u64, _flags: u32) {
@@ -770,6 +1058,7 @@ impl Model for C64 {
         self.enter_at(t)
     }
     fn leave(&mut self, t: u64, _mem: &Mem) {
+        self.returned(t);
         self.leave_at(t)
     }
     fn canon(&mut self, part: u32, t: u64, out: &mut [u8]) {
@@ -813,6 +1102,7 @@ impl Model for Driven {
         self.0.enter(t)
     }
     fn leave(&mut self, t: u64, mem: &Mem) {
+        self.0.returned(t);
         self.0.drive_on(t, Some(&mut View(mem)));
     }
     fn next_entry(&mut self, t: u64) -> u64 {

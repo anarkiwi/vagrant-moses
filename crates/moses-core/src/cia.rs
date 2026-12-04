@@ -550,6 +550,20 @@ impl Cia {
         crate::sched::put_relative(s, &evs, out);
     }
 
+    /// What reads of the registers that are not timed depend on (`ports`: the port and
+    /// direction registers), with the schedule's shape: the control registers as written,
+    /// both latches and the ICR mask. No counter, phase or pending event.
+    pub fn canon_untimed(&self, ports: bool, out: &mut Vec<u8>) {
+        if ports {
+            self.regs[PRA..=DDRB].iter().for_each(|v| v.put(out));
+        }
+        [self.regs[12], self.regs[CRA], self.regs[CRB]].put(out);
+        for t in &self.t {
+            t.latch.put(out);
+        }
+        self.src.icr.put(out);
+    }
+
     pub fn save(&self, out: &mut Vec<u8>) {
         self.regs.put(out);
         self.keys.put(out);
