@@ -130,8 +130,9 @@ fn runs(addrs: impl Iterator<Item = u32>, keep: impl Fn(u32) -> bool) -> Vec<u32
 
 /// Whether a read of `addr` gives a value that depends on the cycle it is made on: the
 /// VIC's raster and interrupt flags, the CIAs' timers, ICR, control and TOD registers and
-/// port B (timer outputs), and every SID register but the paddles (oscillator, envelope and
-/// the decaying bus value). Every other register reads back what was written.
+/// port B (timer outputs), and every SID register but the paddles, which are inputs
+/// (oscillator, envelope and the decaying bus value). Every other register reads back what
+/// was written.
 pub fn timed(addr: u16) -> bool {
     match addr >> 8 {
         0xD0..=0xD3 => matches!(addr & 0x3F, 0x11..=0x14 | 0x19),
@@ -254,10 +255,13 @@ pub fn specs(sids: &[(u32, SidDev)]) -> Vec<Spec> {
         if ranges.is_empty() {
             continue;
         }
+        let inputs = runs(space(), |a| {
+            owner(a) == Some(k) && matches!(a & 0x1F, 0x19 | 0x1A)
+        });
         out.push(Spec {
             kind: Kind::Sid(k),
             ranges,
-            inputs: vec![],
+            inputs,
             canon_len: 0,
         });
     }
@@ -1152,7 +1156,7 @@ mod tests {
         );
         assert_eq!(specs[5].ranges, vec![0xD400, 0xD420, 0xD440, 0xD800]);
         assert_eq!(specs[6].ranges, vec![0xD420, 0xD440]);
-        assert!(specs[6].inputs.is_empty());
+        assert_eq!(specs[6].inputs, vec![0xD439, 0xD43B]);
         assert_eq!(specs[4].ranges, vec![0xDE20, 0xE000]);
         assert_eq!(specs[7].ranges, vec![0xDE00, 0xDE20]);
     }

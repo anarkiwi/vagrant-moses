@@ -132,12 +132,11 @@ refined by `C64::reads_time`):
 - a CIA's timers, ICR, TOD, its port B while a timer drives PB6 or PB7, and its control
   registers unless the last write to one found one-shot mode off and left it off (only a
   one-shot underflow clears the start bit, and the mode's pipeline lags a write by a cycle);
-- every SID register but the paddles: `$1B` and `$1C` follow the oscillator and envelope,
-  and every other register reads the bus value, which decays with time.
+- every SID register but the paddles (inputs): `$1B` and `$1C` follow the oscillator and
+  envelope, and every other register reads the bus value, which decays with time.
 
 Every other register reads back what was written (the VIC's other registers, colour RAM, a
-CIA's port A, direction registers and SDR, the paddles, which read `$FF` unconnected as in
-reSIDfp).
+CIA's port A, direction registers and SDR).
 
 The device keeps sticky flags, `device::Seen`, that lead the VIC part's bytes:
 
@@ -198,11 +197,12 @@ Reads that are not a function of the chips' state:
 - CIA 1 ports A and B (`$DC00`, `$DC01` and mirrors): keyboard and joysticks;
 - both CIAs' TOD registers (`$DC08-$DC0B`, `$DD08-$DD0B` and mirrors): TOD counts the mains,
   not φ2;
+- the SID paddle registers (`$19`, `$1A` of each SID's addresses);
 - the VIC-II light pen (`$D013`, `$D014` and mirrors);
 - open bus (`$D400-$D7FF` and `$DE00-$DFFF` that no SID answers).
 
-Everything else is a deterministic device. CIA 2's ports and the SID paddles read as
-unconnected, as in sidplayfp.
+Everything else is a deterministic device. CIA 2's ports read as unconnected, as in
+sidplayfp.
 
 ## The jennings device
 

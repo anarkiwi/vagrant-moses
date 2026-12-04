@@ -194,7 +194,7 @@ def test_parts_layout(device):
     assert colour.ranges == [(0xD800, 0xDC00)] and colour.canon_len == 0x200
     assert opn.ranges == opn.inputs == [(0xDE00, 0xE000)] and opn.canon_len == 0
     assert sid0.ranges == [(0xD400, 0xD420), (0xD440, 0xD800)]
-    assert sid1.ranges == [(0xD420, 0xD440)] and sid1.inputs == []
+    assert sid1.ranges == [(0xD420, 0xD440)] and sid1.inputs == [(0xD439, 0xD43B)]
     assert all(p.banks == 0xE0 and p.deps == 0 for p in kinds)
     assert device.part_at(0xD41B) == 5 and device.part_at(0x1000) == -1
     assert all(p.canon_len > 0 for p in (vic, cia1, cia2, sid0, sid1))
@@ -481,7 +481,6 @@ def test_untimed_canon_leaves_out_the_beam_and_timers():
         assert inst.clone().canon(part, t) == inst.clone().canon(part, t + 1)
     assert inst.read(0xD020, t) >= 0xF0
     inst.read(0xDC04, t + 1, 1)
-    assert inst.read(0xD419, t + 2) == 0xFF and inst.read(0xD43A, t + 3) == 0xFF
     inst.read(0xDC0E, t + 3)
     inst.read(0xDD01, t + 3)
     assert _seen(inst, t + 4) == [0, 0, 0, 1, 0, 0, 0, 0x0B]
