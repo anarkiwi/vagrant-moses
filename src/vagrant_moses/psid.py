@@ -14,6 +14,13 @@ from typing import Dict, List, Tuple
 #: The cycles :func:`psid_states` and :func:`psid_play_p` give a song to reach play twice.
 BUDGET = 2_000_000
 
+#: The calls :func:`psid_entry_regs` checks, and the cycles it allows each.
+ENTRY_CALLS = 3000
+CALL_CYCLES = 0x20000
+
+#: Bytes a page holds; sidplayfp relocates its driver into one page of its own.
+PAGE = 0x100
+
 Log = List[Tuple[int, int, int, bool, int]]
 
 
@@ -54,9 +61,18 @@ def _driver(image) -> Tuple[bytes, Dict[str, int], int]:
 
 
 def driver_span(image) -> range:
-    """The addresses of sidplayfp's PSID driver as pysidtracker places it for ``image``."""
+    """The addresses of sidplayfp's PSID driver as pysidtracker places it for ``image``: the
+    start of the page sidplayfp reserves for it (the header's relocation page, else the first
+    page clear of the tune and BASIC ROM), which the tune is not to use."""
     code, _, base = _driver(image)
     return range(base, base + len(code))
+
+
+def driver_free(image) -> range:
+    """The rest of the driver's page after :func:`driver_span`: reserved for the driver,
+    written by neither the driver nor the tune (an entry stub's place)."""
+    span = driver_span(image)
+    return range(span.stop, span.start + PAGE)
 
 
 #: The driver's device reads between play's return and its next call, at ``irqret`` - 3
@@ -187,6 +203,47 @@ def psid_machine(psid: bytes, play: int):
     )
 
 
+def entry_run(image, song: int, calls: int):
+    """The native machine playing ``image``'s song ``song`` (0-based) under the driver until
+    play has been entered ``calls`` times: ``([(a, x, y, p)] at each entry, machine)``."""
+    from .machine import NATIVE, NativeSid  # pylint: disable=import-outside-toplevel
+
+    if not NATIVE:
+        raise ImportError("vagrant_moses.psid needs the native core")
+    with _irqhost(NativeSid) as irqhost:
+        host = irqhost.InterruptHost(image, song)
+    m = host.machine
+    regs: List[Tuple[int, int, int, int]] = []
+
+    def trap(machine):
+        mpu = machine.mpu
+        regs.append((mpu.a, mpu.x, mpu.y, mpu.p))
+        machine.stop = len(regs) >= calls
+        return False
+
+    m.set_trap(trap, {image.header.play_address})
+    limit = m.t + calls * CALL_CYCLES
+    while len(regs) < calls and m.t < limit and not m.jammed:
+        m.stop = False
+        m.run(min(limit, m.t + 1_000_000))
+    return regs, m
+
+
+def psid_entry_regs(psid: bytes, song: int, calls: int = ENTRY_CALLS):
+    """``(a, x, y, p)`` the driver enters play with on song ``song`` (0-based), P as the
+    6510's status reads (B and the unused bit set), checked equal at each of the first
+    ``calls`` entries; a ValueError names the values where they vary or play stops."""
+    image = _need("pysidtracker.image").SidImage.from_bytes(psid)
+    regs, _ = entry_run(image, song, calls)
+    if len(regs) < calls:
+        raise ValueError(f"song {song} entered play {len(regs)} times, not {calls}")
+    distinct = sorted(set(regs))
+    if len(distinct) > 1:
+        names = ", ".join("A=%02X X=%02X Y=%02X P=%02X" % r for r in distinct[:8])
+        raise ValueError(f"song {song}'s entry registers vary over {calls} calls: {names}")
+    return regs[0]
+
+
 def psid_play_p(psid: bytes, song: int) -> int:
     """The P the driver enters play with on song ``song`` (0-based), as the 6510's status
     reads (B and the unused bit set): the driven device's ``entry_regs`` at its second
@@ -204,8 +261,11 @@ def psid_play_p(psid: bytes, song: int) -> int:
 
 __all__ = [
     "driven",
+    "driver_free",
     "driver_quiet",
     "driver_span",
+    "entry_run",
+    "psid_entry_regs",
     "psid_machine",
     "psid_play_p",
     "psid_states",

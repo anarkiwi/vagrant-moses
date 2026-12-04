@@ -20,13 +20,16 @@ INIT = bytes([0xA9, 0x00, 0x85, 0xFB, 0x60])
 PLAY = bytes([0xAD, 0x12, 0xD0, 0x8D, 0x20, 0xD0, 0xE6, 0xFB, 0x60])
 
 
-def _psid(songs=1):
-    """A PSID v2 whose init clears ``$FB`` and whose play reads ``$D012`` into ``$D020``."""
-    head = bytearray(0x7C)
+def _psid(songs=1, play_code=PLAY, load=LOAD, version=2, page=0):
+    """A PSID whose init clears ``$FB`` and whose play reads ``$D012`` into ``$D020``;
+    ``page`` is the v2 header's relocation page."""
+    head = bytearray(0x7C if version > 1 else 0x76)
     head[0:4] = b"PSID"
-    play = LOAD + len(INIT)
-    struct.pack_into(">HHHHHHHI", head, 4, 2, 0x7C, 0, LOAD, play, songs, 1, 0)
-    return bytes(head) + struct.pack("<H", LOAD) + INIT + PLAY
+    play = load + len(INIT)
+    struct.pack_into(">HHHHHHHI", head, 4, version, len(head), 0, load, play, songs, 1, 0)
+    if version > 1:
+        head[0x78], head[0x79] = page, 1 if page else 0
+    return bytes(head) + struct.pack("<H", load) + INIT + play_code
 
 
 @pytest.fixture(scope="module")
@@ -97,3 +100,36 @@ def test_a_tune_that_never_plays_is_refused():
     struct.pack_into(">H", data, 0x0C, 0)
     with pytest.raises(ValueError):
         P._run(bytes(data), 0)  # pylint: disable=protected-access
+
+
+#: Play that adds one to the X the driver's RTI restores, so each call enters with X + 1.
+DRIFT = bytes([0xBA, 0xFE, 0x05, 0x01, 0x60])
+
+
+def test_entry_regs_are_checked_constant(tune):
+    data, _, run, _, _ = tune
+    assert P.psid_entry_regs(data, 0, calls=200) == run["entry_regs"][1]
+    with pytest.raises(ValueError, match="vary"):
+        P.psid_entry_regs(_psid(play_code=DRIFT), 0, calls=50)
+    never = bytearray(data)
+    struct.pack_into(">H", never, 0x0C, 0)
+    with pytest.raises(ValueError, match="entered play"):
+        P.psid_entry_regs(bytes(never), 0, calls=5)
+
+
+@pytest.mark.parametrize(
+    "load, version, page, base",
+    [(0x1000, 2, 0, 0x0400), (0x0400, 1, 0, 0x0500), (0x1000, 2, 0xC0, 0xC000)],
+)
+def test_driver_page_leaves_room_for_a_stub(load, version, page, base):
+    from pysidtracker.image import SidImage  # pylint: disable=import-outside-toplevel
+
+    data = _psid(load=load, version=version, page=page)
+    image = SidImage.from_bytes(data)
+    span, free = P.driver_span(image), P.driver_free(image)
+    assert span.start == base and free.start == span.stop and free.stop == base + 0x100
+    assert len(free) >= 13
+    _, first = P.entry_run(image, 0, 1)
+    regs, m = P.entry_run(image, 0, 50)
+    assert len(regs) == 50
+    assert m.ram[span.start : free.stop] == first.ram[span.start : free.stop]

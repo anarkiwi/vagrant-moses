@@ -302,6 +302,15 @@ that run. `psid_states` gives a `NativeMPU` with the RAM and registers at play's
 of step 2, whose `next_entry` schedules every call and whose `entry_regs` gives each call's
 registers. `psid_play_p(psid, song)` gives the P the driver enters play with, for a lift's
 `CGEN_PLAY_P`. `reference` and `driven` are the run of step 1 and the device of step 2.
+`driver_span(image)` is where pysidtracker places sidplayfp's driver: the start of the page
+sidplayfp reserves for it (the PSID v2 header's relocation page, else the first page clear of
+the tune and BASIC ROM), which the tune is not to use. The driver is 197 bytes on every
+layout, so `driver_free(image)`, the rest of that page, is 59 bytes neither the driver nor
+the tune writes, room for an entry stub. `psid_entry_regs(psid, song, calls=3000)` gives the
+A, X, Y and P the driver enters play with, checked equal at each of the first `calls` entries
+(a `ValueError` names the values where they vary); `entry_run` is that run.
+`tools/entry_regs_survey.py` checks it over a list of PSIDs' first songs, and whether the
+driver's page changed over the calls.
 `driver_quiet(image)` gives the driver's quiet instructions (`DEC $D019` and the
 `LDA $DC0D` before `PLA` at `irqret`), checked against the driver's code, which `driven`
 passes as `quiet`. `tools/canon_repeat.py` runs a tune's closure recording each part's bytes
