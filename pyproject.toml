@@ -107,13 +107,4 @@ roots = ["src"]
 behaviour = true
 
 [tool.pysayme.allow]
-"src/vagrant_moses/roms.py:default_rom_cache -> pysayme.sources:cache_dir" = "ROM cache location, unrelated to pysayme's cache"
 "src/vagrant_moses/machine.py:Machine.dma_read -> src/vagrant_moses/program.py:_peek" = "bus read versus driver-program memory peek"
-"src/vagrant_moses/program.py:Program._alu -> src/vagrant_moses/program.py:Program._br" = "instruction emitters of different opcode families"
-"src/vagrant_moses/c64.py:PAL_FLAG -> pysidtracker.oracle:PAL_FLAG" = "pysidtracker depends on vagrant-moses; its copy is downstream"
-"src/vagrant_moses/c64.py:BASIC_END_POINTERS -> pysidtracker.poweron:BASIC_END_POINTERS" = "pysidtracker depends on vagrant-moses; its copy is downstream"
-"src/vagrant_moses/c64.py:BASIC_START_POINTER -> pysidtracker.poweron:BASIC_START_POINTER" = "pysidtracker depends on vagrant-moses; its copy is downstream"
-"src/vagrant_moses/memmap.py:SID_BASE -> pysidtracker.playspec.player:SID_BASE" = "pysidtracker depends on vagrant-moses; its copy is downstream"
-"src/vagrant_moses/sidorder.py:REGS -> pysidtracker.playspec.outorder:REGS" = "pysidtracker depends on vagrant-moses; its copy is downstream"
-"src/vagrant_moses/sidorder.py:TEST -> deity_informant.c64devices:TEST" = "sidorder does not depend on the optional cgen extra"
-"src/vagrant_moses/sidorder.py:SAW -> deity_informant.c64devices:SAW" = "sidorder does not depend on the optional cgen extra"
