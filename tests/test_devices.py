@@ -235,6 +235,7 @@ def test_canon_repeats_a_frame_later():
     inst.write(0xDC04, (FRAME - 1) & 0xFF, start + 101)
     inst.write(0xDC05, (FRAME - 1) >> 8, start + 102)
     inst.write(0xDC0E, 0x11, start + 103)
+    inst.read(0xDC04, start + 104)
     t = start + 10 * FRAME
     for part in (0, 1, 2, 3):
         assert inst.clone().canon(part, t) == inst.clone().canon(part, t + FRAME)
@@ -248,6 +249,8 @@ def test_entry_ops_run_at_entry():
     dev = Device(m.device(entry=[(0, 0xDC0D, None), (2, 0xD019, 0xFF)]))
     a, b = dev.instance(), dev.instance()
     t = start + 30000
+    a.read(0xDC0D, t - 100)
+    b.read(0xDC0D, t - 100)
     a.enter(t)
     b.read(0xDC0D, t)
     b.write(0xD019, 0xFF, t + 2)
@@ -302,6 +305,8 @@ def test_leave_code_waits_for_rdy(delay):
     probe = dev.instance()
     t = start + 30000
     low = probe.busy(t) - delay
+    a.read(0xD019, low - 20)
+    b.read(0xD019, low - 20)
     a.write(0xD021, 0x03, low - 10)
     b.write(0xD021, 0x03, low - 10)
     a.leave(low, bytearray(0x10000))
@@ -376,10 +381,10 @@ wait: DEX
 """
 
 
-def _driven(calls):
-    """The native machine running DRIVER: play's entries and returns, its I/O log and the
-    machine at its first entry."""
-    code, labels = assemble(DRIVER, ORG)
+def _driven(calls, source=DRIVER):
+    """The native machine running ``source``: play's entries and returns, its I/O log and
+    the machine at its first entry."""
+    code, labels = assemble(source, ORG)
     m = Machine(sids=_sids(vm.NativeSid), backend="native")
     m.ram[ORG : ORG + len(code)] = code
     m.ram[0xFC] = 1
@@ -458,3 +463,102 @@ def test_driven_device_refuses_host_accesses_and_gives_up():
     assert dev.instance().next_entry(run["returns"][0]) == 2**64 - 1
     plain = Device(first.device())
     assert not plain.schedules and not plain.writes_memory
+
+
+def _seen(inst, t):
+    """The device's timing flags (the VIC part's first bytes): timed, CIAs seen, CIAs armed,
+    SID chips seen, SID buses seen, steady control registers."""
+    return list(inst.canon(0, t)[:8])
+
+
+LIMIT = 2_000_000
+
+
+def test_untimed_canon_leaves_out_the_beam_and_timers():
+    m, start = _machine("native", vm.NativeSid)
+    m.run(start + 400)
+    inst = Device(m.device(max_cycles=LIMIT)).instance()
+    t = start + 10 * FRAME
+    assert _seen(inst, t) == [0, 0, 0, 1, 0, 0, 0, 0x0B]
+    for part in (0, 1, 2, 5):
+        assert inst.clone().canon(part, t) == inst.clone().canon(part, t + 1)
+    assert inst.read(0xD020, t) >= 0xF0
+    inst.read(0xDC04, t + 1, 1)
+    inst.read(0xDC0E, t + 3)
+    inst.read(0xDD01, t + 3)
+    assert _seen(inst, t + 4) == [0, 0, 0, 1, 0, 0, 0, 0x0B]
+    inst.read(0xDC04, t + 5)
+    assert _seen(inst, t + 6) == [1, 1, 0, 1, 0, 0, 0, 0x0B]
+    assert inst.clone().canon(0, t + 10) != inst.clone().canon(0, t + 11)
+    assert inst.clone().canon(1, t + 10) != inst.clone().canon(1, t + 11)
+    inst.write(0xDD0E, 0x11, t + 7)
+    assert _seen(inst, t + 8)[7] == 0x0B
+    inst.write(0xDD0E, 0x11, t + 8)
+    assert _seen(inst, t + 9)[7] == 0x0F
+    inst.read(0xDD0E, t + 9)
+    assert _seen(inst, t + 10)[1:3] == [1, 0]
+    assert inst.clone().canon(2, t + 10) == inst.clone().canon(2, t + 11)
+    assert inst.clone().canon(5, t + 10) == inst.clone().canon(5, t + 900)
+    inst.write(0xDD0D, 0x81, t + 12)
+    assert inst.clone().canon(2, t + 20) != inst.clone().canon(2, t + 21)
+    inst.write(0xDD0E, 0x13, t + 13)
+    inst.read(0xDD01, t + 14)
+    assert _seen(inst, t + 15)[:5] == [1, 1, 1, 1, 1]
+    inst.write(0xD404, 0x41, t + 21)
+    inst.read(0xD404, t + 22)
+    assert _seen(inst, t + 23) == [1, 1, 1, 1, 1, 0, 1, 0x0F]
+    assert inst.clone().canon(5, t + 30) != inst.clone().canon(5, t + 900)
+    assert inst.clone().canon(5, 10**7) == inst.clone().canon(5, 10**7 + 1)
+    inst.read(0xD41B, t + 24)
+    assert _seen(inst, t + 25) == [1, 1, 1, 1, 1, 1, 1, 0x0F]
+    assert inst.clone().canon(5, 10**7) != inst.clone().canon(5, 10**7 + 1)
+    twin = Device(m.device(max_cycles=LIMIT)).instance()
+    twin.load(inst.save())
+    assert twin.canon(0, t + 40) == inst.canon(0, t + 40)
+    assert twin.canon(6, t + 40) == inst.clone().canon(6, t + 40)
+
+
+QUIET_DRIVER = DRIVER.replace("idle: INC $FB\n  JMP idle", "idle: JMP idle").replace(
+    "  LDY $DC0D\n", "ack: LDY $DC0D\n"
+)
+
+
+@pytest.mark.parametrize(
+    "source, quiet, limit, timed",
+    [
+        (QUIET_DRIVER, True, LIMIT, 0),
+        (QUIET_DRIVER, False, LIMIT, 1),
+        (DRIVER, True, LIMIT, 1),
+        (QUIET_DRIVER, True, 1000, 1),
+    ],
+)
+def test_driver_timing_is_seen(source, quiet, limit, timed):
+    run, first, driver, _ = _driven(3, source)
+    _, labels = assemble(source, ORG)
+    pcs = [labels["ack"]] if quiet and "ack" in labels else []
+    if quiet and not pcs:
+        pcs = [labels["irq"] + 4]
+    inst = Device(first.device(driver=driver, quiet=pcs, max_cycles=limit)).instance()
+    mem = bytearray(first.ram)
+    for k in range(2):
+        inst.enter(run["entries"][k])
+        inst.leave(run["returns"][k], mem)
+        assert inst.next_entry(run["returns"][k]) == run["entries"][k + 1]
+    assert _seen(inst, run["entries"][2])[0] == timed
+
+
+def test_a_long_call_sees_the_timing():
+    m, start = _machine("native", vm.NativeSid)
+    m.run(start + 400)
+    t = start + 10 * FRAME
+    assert _seen(Device(m.device()).instance(), t)[0] == 1
+    inst = Device(m.device(max_cycles=LIMIT)).instance()
+    edge = -(-LIMIT // 63)
+    inst.enter(t)
+    inst.leave(t + edge - 1, bytearray(0x10000))
+    assert _seen(inst, t + edge + 10)[0] == 0
+    inst.enter(t + 2 * edge)
+    twin = inst.clone()
+    twin.load(inst.save())
+    twin.leave(t + 3 * edge, bytearray(0x10000))
+    assert _seen(twin, t + 3 * edge + 10)[0] == 1
