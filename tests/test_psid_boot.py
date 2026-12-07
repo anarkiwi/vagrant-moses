@@ -27,7 +27,6 @@ def _image(seed):
 @pytest.fixture(name="booted")
 def _booted(monkeypatch):
     monkeypatch.setattr(c64, "poweron_writes", lambda: RUNS)
-    monkeypatch.setattr(dic64, "poweron_writes", lambda: RUNS)
 
 
 @pytest.mark.parametrize(
@@ -40,7 +39,7 @@ def test_iomap_bands(addr, port):
 
 
 def test_iomap_matches_deity_informant_everywhere():
-    assert all(c64.psid_iomap(a) == dic64.iomap(a) for a in range(0x10000))
+    assert all(c64.psid_iomap(a) == dic64.psid_iomap(a) for a in range(0x10000))
 
 
 def test_iomap_banks_init_and_play_roms():
