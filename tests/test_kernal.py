@@ -15,6 +15,8 @@ from vagrant_moses.kernal import (
 
 pytest.importorskip("jennings")
 
+from asm import basic  # pylint: disable=wrong-import-position,wrong-import-order
+
 CODE = 0xC000
 NAME = 0xC200
 K = JUMP_TABLE
@@ -309,16 +311,6 @@ def test_run_to_unpacked_empty_body_owns_its_page(host):
     )
     pc, code = host.run_to_unpacked(b"\x00\xc0", entry=CODE, max_steps=100)
     assert pc == 0x4000 and code[:3] == b"\x4c\x00\x40"
-
-
-def basic(*lines, base=0x0801):
-    """Tokenised BASIC lines ``(number, tokens)`` linked from ``base``."""
-    out, addr = bytearray(), base
-    for number, tokens in lines:
-        addr += 4 + len(tokens) + 1
-        out += addr.to_bytes(2, "little") + number.to_bytes(2, "little")
-        out += tokens + b"\x00"
-    return bytes(out) + b"\x00\x00"
 
 
 def image(program, base=0x0801):

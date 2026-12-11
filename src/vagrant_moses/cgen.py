@@ -1,4 +1,4 @@
-"""C64 machine code as C: deity-informant's static lift with the C64 I/O model and host.
+"""C64 machine code as C: deity-informant's static lift with the C64 devices and host.
 
 ``python -m vagrant_moses.cgen IMAGE --load ADDR --init PC --play PC -o OUT.c``; needs
 the ``cgen`` extra (``docs/cgen.md``).
@@ -105,9 +105,13 @@ def translate_c64(  # pylint: disable=too-many-arguments
     """``(c_text, h_text, info)`` of the program in ``image`` (64 KiB) loaded at ``loaded``
     (``[lo, hi)``): ``init`` gets the song in ``song_reg``, ``play`` ``A = 0``; the I/O
     model is :data:`VOLATILE` and :data:`SENSITIVE` and the ``.c`` ends with :data:`HOST`;
-    the host links :data:`TRAP` beside it.
+    the host links :data:`TRAP` beside it; device reads come from
+    :data:`vagrant_moses.lift.devices.MODEL`.
     """
-    from deity_informant import cgen  # pylint: disable=import-outside-toplevel
+    # pylint: disable-next=import-outside-toplevel
+    from deity_informant import cgen
+
+    from .lift.devices import MODEL  # pylint: disable=import-outside-toplevel
 
     image = bytearray(image)
     entries = [
@@ -122,6 +126,7 @@ def translate_c64(  # pylint: disable=too-many-arguments
         loaded=tuple(loaded),
         header=header,
         prefix=prefix,
+        devices=MODEL,
     )
     return c + HOST, h, info
 

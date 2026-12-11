@@ -37,3 +37,18 @@ lookup(0xD800)   # None
 `lookup(addr)` returns `Register(name, index, canonical)` with mirrors resolved, `index`
 the group item (voice) or `None`, and `canonical` the unmirrored address; `None` when
 `addr` is not a named register. `device_names(device)` lists every name a device defines.
+
+## Disk drives
+
+`DRIVES` maps `"1541"`, `"1571"`, `"1581"` to each drive's devices, in the drive's own
+address space; `lookup(addr, drive)` resolves `addr` there instead of the C64's.
+
+| Drive | Device | Base | Registers | Mirrors |
+| --- | --- | --- | --- | --- |
+| 1541, 1571 | `VIA1`, `VIA2` | `$1800`, `$1C00` | `PB PA DDRB DDRA T1CL T1CH T1LL T1LH T2CL T2CH SR ACR PCR IFR IER PANH` (`VIA_NAMES`) | every `$10` over `$1800-$1BFF` / `$1C00-$1FFF` |
+| 1571 | `WD`, `CIA` | `$2000`, `$4000` | WD1770 `STATUS TRACK SECTOR DATA`; the CIA's `CIA_NAMES` | none |
+| 1581 | `CIA`, `WD` | `$4000`, `$6000` | as the 1571's | none |
+| 1541, 1571 | `DOS` | `$0000`, `$0300` | job codes `JOB0`-`5`, `TRACK0 SECTOR0`..`TRACK5 SECTOR5` (`$06-$11`), buffers `BUF0`-`4` (`$0300-$07FF`, a page each) | none |
+
+`symbols(drive=None)` is `{name: address}` of every register the C64 (or the drive)
+names, a group's registers as `NAMEk` per item (`SID_V_CTRL2` is `$D412`).

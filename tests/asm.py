@@ -64,3 +64,13 @@ def timer_irq(latch: int) -> str:
 
 #: A KERNAL-vectored handler's exit: restore Y, X and A, then return.
 IRQ_RETURN = "  PLA\n  TAY\n  PLA\n  TAX\n  PLA\n  RTI\n"
+
+
+def basic(*lines, base=0x0801):
+    """Tokenised BASIC lines ``(number, tokens)`` linked from ``base``."""
+    out, addr = bytearray(), base
+    for number, tokens in lines:
+        addr += 4 + len(tokens) + 1
+        out += addr.to_bytes(2, "little") + number.to_bytes(2, "little")
+        out += tokens + b"\x00"
+    return bytes(out) + b"\x00\x00"

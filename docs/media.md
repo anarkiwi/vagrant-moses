@@ -55,6 +55,15 @@ entry. End addresses are often 0 or a fixed wrong value in the wild, so the
 length is clamped to the gap before the next file's offset (or the end of the
 image).
 
+## Charsets
+
+`CHARSETS` maps `"ascii"`, `"petscii"` and `"screen"` to 256-character strings turning
+a byte into a printable character, `.` for anything without one: printable ASCII as
+itself; unshifted PETSCII with letters as their case pair (`$41-$5A` and `$C1-$DA`
+lower case, `$61-$7A` upper case); screen codes in the character ROM's order, the reversed
+codes `$80-$FF` as their plain ones. `decode_text(data, charset="petscii")` renders
+`data` through one.
+
 ## Command line
 
 ```bash

@@ -3,6 +3,7 @@
 :func:`iter_prgs` walks zip/gzip nesting down to disk images, ``.t64`` tapes and
 ``.p00`` wrappers. Disk images are recognised by size (35/40/42-track d64, d71, d81,
 each with or without an error-info block) and read by one CBM DOS directory walk.
+:data:`CHARSETS` render bytes as ASCII, PETSCII or screen codes for a hex dump.
 """
 
 from __future__ import annotations
@@ -18,6 +19,41 @@ SECTOR_SIZE = 256
 FILE_TYPES = ("DEL", "SEQ", "PRG", "USR", "REL")
 TYPE_PRG = 2
 _CLOSED, _LOCKED = 0x80, 0x40
+
+#: Byte to character: printable ASCII as itself, anything else ``.``.
+ASCII = "".join(chr(b) if 0x20 <= b < 0x7F else "." for b in range(256))
+#: Byte to character in the C64's unshifted PETSCII, letters shown as their case pair
+#: (``$41-$5A`` and ``$C1-$DA`` lower case, ``$61-$7A`` upper case), graphics ``.``.
+PETSCII = "".join(
+    (
+        chr(b + 0x20)
+        if 0x41 <= b <= 0x5A
+        else (
+            chr(b - 0x20)
+            if 0x61 <= b <= 0x7A
+            else chr(b - 0x80) if 0xC1 <= b <= 0xDA else c
+        )
+    )
+    for b, c in enumerate(ASCII[:0x60] + "." * 0xA0)
+)
+#: Byte to character of a screen code (the character ROM's order), reversed codes
+#: (``$80-$FF``) as their plain ones.
+SCREEN = (
+    "".join(
+        PETSCII[(s + 0x40, s, s + 0x80, 0)[s >> 5]] if s < 0x60 else "."
+        for s in range(128)
+    )
+    * 2
+)
+CHARSETS = {"ascii": ASCII, "petscii": PETSCII, "screen": SCREEN}
+
+
+def decode_text(data: bytes, charset: str = "petscii") -> str:
+    """``data`` as text in charset ``charset`` (a key of :data:`CHARSETS`)."""
+    chars = CHARSETS[charset]
+    return "".join(chars[b] for b in data)
+
+
 _ZONES_1541 = (21,) * 17 + (19,) * 7 + (18,) * 6 + (17,) * 5
 
 ErrorHandler = Optional[Callable[[str, Exception], None]]
