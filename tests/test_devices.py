@@ -5,18 +5,19 @@ from __future__ import annotations
 import pytest
 
 from vagrant_moses import machine as vm
+from vagrant_moses import memmap as mm
 from vagrant_moses.devices import Device
 from vagrant_moses.machine import Machine
 from vagrant_moses.sid import PyNativeSid
 
-from asm import assemble
+from asm import assemble, place
 
 pytest.importorskip("jennings")
 pytest.importorskip("pylibresidfp")
 pytestmark = pytest.mark.skipif(not vm.NATIVE, reason="needs the native core")
 
 ORG = 0x1000
-FRAME = 312 * 63
+FRAME = mm.PAL.cycles_per_frame
 
 PROGRAM = """
   SEI
@@ -88,9 +89,8 @@ def _sids(cls):
 
 
 def _machine(backend, cls, on_io=None):
-    code, _ = assemble(PROGRAM, ORG)
     m = Machine(sids=_sids(cls), backend=backend, on_io=on_io)
-    m.ram[ORG : ORG + len(code)] = code
+    place(m.ram, PROGRAM, ORG)
     start = m.reset(ORG)
     return m, start
 
@@ -198,6 +198,16 @@ def test_parts_layout(device):
     assert all(p.banks == 0xE0 and p.deps == 0 for p in kinds)
     assert device.part_at(0xD41B) == 5 and device.part_at(0x1000) == -1
     assert all(p.canon_len > 0 for p in (vic, cia1, cia2, sid0, sid1))
+
+
+def test_jennings_parts_declare_what_the_capsule_does(device):
+    got = device.jennings_parts()
+    assert len(got) == len(device.parts) == 7
+    for jp, p in zip(got, device.parts):
+        assert (jp.ranges, jp.inputs, jp.controls) == (p.ranges, p.inputs, p.controls)
+        assert (jp.canon_len, jp.deps, jp.steals) == (p.canon_len, p.deps, p.steals)
+        assert (jp.banks, jp.schedules) == (p.banks, p.schedules)
+    assert got[0].steals and got[0].banks == 0xE0
 
 
 def test_steal_bound_from_the_state():

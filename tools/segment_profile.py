@@ -14,8 +14,7 @@ import time
 
 from tqdm import tqdm
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, "..", "tests")]
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tests"))
 
 # pylint: disable=wrong-import-position
 from bench_forks import base_machine, programs

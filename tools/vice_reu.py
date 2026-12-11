@@ -20,7 +20,7 @@ import numpy as np
 from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tests"))
 
 import reugen  # pylint: disable=wrong-import-position
 from vagrant_moses import memmap as mm  # pylint: disable=wrong-import-position

@@ -16,22 +16,12 @@ from vagrant_moses import memmap as mm
 from vagrant_moses.machine import BR, X2, Machine, boot_cycle, opcode_layout
 from vagrant_moses.sid import PyNativeSid
 
-from asm import assemble
+from asm import place, timer_irq
+from backends import every_backend
 
 pytest.importorskip("jennings")
 
-BACKENDS = ["python"] + ["native"] * vm.NATIVE
-
-
-@pytest.fixture(autouse=True, params=BACKENDS)
-def backend(request, monkeypatch):
-    """Run every test on each machine backend."""
-    monkeypatch.setattr(
-        sys.modules[__name__],
-        "Machine",
-        functools.partial(Machine, backend=request.param),
-    )
-    return request.param
+backend = every_backend()
 
 
 SID_KINDS = ["device", "pure"] + ["native"] * vm.NATIVE
@@ -109,8 +99,7 @@ make_sid = _make_sid
 def _boot(src, seconds=0.25, **kwargs):
     sid = make_sid()
     machine = Machine(sids={mm.SID_BASE: sid.dev}, **kwargs)
-    code, labels = assemble(src, ORG)
-    machine.ram[ORG : ORG + len(code)] = code
+    labels = place(machine.ram, src, ORG)
     start = machine.reset(ORG)
     machine.run(start + int(seconds * mm.PAL.clock_hz))
     return machine, sid, labels
@@ -169,16 +158,8 @@ def test_reset_leaves_the_port_and_registers_as_sidplayfp():
 
 
 def test_cia_timer_irq_raises_every_latch_plus_one_cycles():
-    body = """
-  LDA #$34
-  STA $DC04
-  LDA #$12
-  STA $DC05
-  LDA #$81
-  STA $DC0D
-  LDA #$11
-  STA $DC0E
-  CLI
+    body = f"""
+{timer_irq(0x1234)}  CLI
 loop: JMP loop
 irq: INC $D400
   JMP $EA31
@@ -253,16 +234,8 @@ irq: LDA #$33
 @pytest.mark.parametrize("stall", [False, True])
 def test_irq_latency_is_the_finishing_instruction_then_seven_cycles(stall):
     blank = "" if stall else "  LDA #$0B\n  STA $D011\n"
-    body = """
-  LDA #$83
-  STA $DC04
-  LDA #$01
-  STA $DC05
-  LDA #$81
-  STA $DC0D
-  LDA #$11
-  STA $DC0E
-  CLI
+    body = f"""
+{timer_irq(0x0183)}  CLI
 loop: NOP
   NOP
   NOP
@@ -436,10 +409,11 @@ loop: JMP loop
 def test_an_extra_sid_at_io1_takes_its_slot():
     extra = make_sid(value=0x40)
     machine = Machine(sids={mm.SID_BASE: make_sid().dev, mm.IO1_BASE: extra.dev})
-    code, _ = assemble(
-        "  LDA #$09\n  STA $DE04\n  LDA $DE1B\n  STA $C000\nl: JMP l\n", ORG
+    place(
+        machine.ram,
+        "  LDA #$09\n  STA $DE04\n  LDA $DE1B\n  STA $C000\nl: JMP l\n",
+        ORG,
     )
-    machine.ram[ORG : ORG + len(code)] = code
     machine.run(machine.reset(ORG) + 100)
     assert [w[1:] for w in extra.writes] == [(4, 9)]
     assert machine.ram[0xC000] == 0x5B
@@ -448,8 +422,7 @@ def test_an_extra_sid_at_io1_takes_its_slot():
 def test_events_reach_a_custom_sink():
     seen = []
     machine = Machine(on_event=lambda cycle, name: seen.append(name))
-    code, _ = assemble("  BRK\n  NOP\nl: JMP l\n", ORG)
-    machine.ram[ORG : ORG + len(code)] = code
+    place(machine.ram, "  BRK\n  NOP\nl: JMP l\n", ORG)
     machine.ram[0x0314:0x0316] = (ORG + 2).to_bytes(2, "little")
     machine.run(machine.reset(ORG) + 100)
     assert seen[0] == "brk_entry" and machine.events == []

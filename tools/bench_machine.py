@@ -22,9 +22,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tests"))
 
 # pylint: disable=wrong-import-position
 from vagrant_moses import memmap as mm
-from vagrant_moses.machine import NATIVE, Machine, NativeSid, boot_cycle
+from vagrant_moses.machine import Machine, NativeSid, boot_cycle
 
-from asm import assemble
+from asm import IRQ_RETURN, place, timer_irq
+from backends import BACKENDS
 
 ORG, IRQ, TABLE, SLICES = 0x1000, 0x1200, 0x1300, 10
 SOURCE = f"""
@@ -35,15 +36,7 @@ SOURCE = f"""
   STA $0314
   LDA #${IRQ >> 8:02X}
   STA $0315
-  LDA #${mm.PAL.kernal_latch & 0xFF:02X}
-  STA $DC04
-  LDA #${mm.PAL.kernal_latch >> 8:02X}
-  STA $DC05
-  LDA #$81
-  STA $DC0D
-  LDA #$11
-  STA $DC0E
-  LDA #$FF
+{timer_irq(mm.PAL.kernal_latch)}  LDA #$FF
   STA $D015
   LDA #$40
   STA $D001
@@ -88,13 +81,7 @@ play: LDA ${TABLE:04X},Y
   DEY
   BPL play
   LDA $DC0D
-  PLA
-  TAY
-  PLA
-  TAX
-  PLA
-  RTI
-"""
+{IRQ_RETURN}"""
 
 
 class Sid:
@@ -131,8 +118,7 @@ def bench(backend, workload, kind, seconds):
         ((ORG, SOURCE), (IRQ, HANDLER)) if workload == "play" else ((ORG, HEAVY),)
     )
     for org, src in programs:
-        code, _ = assemble(src, org)
-        machine.ram[org : org + len(code)] = code
+        place(machine.ram, src, org)
     machine.ram[TABLE : TABLE + 256] = bytes(range(256))
     start = machine.reset(ORG, boot_cycle(False))
     clock = mm.PAL.clock_hz
@@ -167,7 +153,7 @@ def main():
     args = parser.parse_args()
     print("| backend | workload | SID | Mcycles/s | best | x realtime | SID writes |")
     print("|---|---|---|---:|---:|---:|---:|")
-    for backend in args.backend or ["python"] + ["native"] * NATIVE:
+    for backend in args.backend or BACKENDS:
         for workload in args.workload or ("play", "heavy"):
             for kind in args.sid or ("none", "device", "logged"):
                 mcps, best, ratio, writes = bench(backend, workload, kind, args.seconds)

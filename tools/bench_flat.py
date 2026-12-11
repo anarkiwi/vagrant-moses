@@ -7,13 +7,13 @@ SID registers, return. It is called back to back until the cycle budget is spent
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
-from pathlib import Path
 
 from tqdm import tqdm
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tests"))
 
 from asm import assemble  # pylint: disable=wrong-import-position
 from vagrant_moses import memmap as mm  # pylint: disable=wrong-import-position

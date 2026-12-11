@@ -14,54 +14,23 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+from device_proxy import Proxy, Scheduling
+
 from vagrant_moses.psid import psid_machine, psid_states
 
 
-class Recorder:
-    """A jennings Python device over a capsule instance, recording or masking ``canon``."""
+class Recorder(Scheduling, Proxy):
+    """A :class:`Proxy` recording each part's ``canon``, or masking it."""
 
     def __init__(self, inst, parts, seen: Dict[int, List[bytes]], mask: Optional[int]):
-        self.inst, self.parts, self.seen, self.mask = inst, parts, seen, mask
-        self.writes_memory = inst.device.writes_memory
+        super().__init__(inst, parts)
+        self.seen, self.mask = seen, mask
 
     # pylint: disable=missing-function-docstring
-    def read(self, addr, t, flags):
-        return self.inst.read(addr, t, flags)
-
-    def write(self, addr, v, t, flags):
-        self.inst.write(addr, v, t, flags)
-
-    def ready(self, t):
-        return self.inst.ready(t)
-
-    def busy(self, t):
-        return self.inst.busy(t)
-
-    def steal_bound(self, n):
-        return self.inst.device.steal_bound(n)
-
-    def enter(self, t):
-        self.inst.enter(t)
-
-    def leave(self, t, mem):
-        self.inst.leave(t, mem)
-
-    def next_entry(self, t):
-        return self.inst.next_entry(t)
-
-    def entry_regs(self, t):
-        return bytes(self.inst.entry_regs(t))
-
     def canon(self, part, t):
         got = bytes(self.inst.canon(part, t))
         self.seen.setdefault(part, []).append(got)
         return bytes(len(got)) if self.mask in (part, -1) else got
-
-    def save(self):
-        return self.inst.save()
-
-    def load(self, state):
-        self.inst.load(state)
 
     def clone(self):
         return Recorder(self.inst.clone(), self.parts, self.seen, self.mask)
@@ -70,27 +39,15 @@ class Recorder:
 def _orbit(psid: bytes, calls: int, mask: Optional[int]):
     """``(end, states, seen)`` of the closure with part ``mask``'s bytes held constant."""
     # pylint: disable=import-outside-toplevel
-    from jennings.machine import Machine, Part
+    from jennings.machine import Machine
 
     from vagrant_moses.devices import Device
 
     play, states = psid_states(psid)
     machine = psid_machine(psid, play)
     dev = Device(machine.devices[0])
-    parts = [
-        Part(
-            p.ranges,
-            p.canon_len,
-            inputs=p.inputs,
-            steals=p.steals,
-            controls=p.controls,
-            banks=p.banks,
-            schedules=p.schedules,
-        )
-        for p in dev.parts
-    ]
     seen: Dict[int, List[bytes]] = {}
-    rec = Recorder(dev.instance(), parts, seen, mask)
+    rec = Recorder(dev.instance(), dev.jennings_parts(), seen, mask)
     wrapped = Machine([rec], machine.period, machine.entry)
     mpu = states[0]
     end, n, _, _ = mpu.orbit(

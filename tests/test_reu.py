@@ -8,7 +8,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vagrant_moses import machine as vm
 from vagrant_moses import reu as rm
 from vagrant_moses.machine import Machine
 from vagrant_moses.reu import Reu
@@ -16,10 +15,10 @@ from vagrant_moses.reu import Reu
 pytest.importorskip("jennings")
 
 import reugen  # pylint: disable=wrong-import-position
-from asm import assemble  # pylint: disable=wrong-import-position
+from asm import place  # pylint: disable=wrong-import-position
+from backends import BACKENDS  # pylint: disable=wrong-import-position
 
 FIXTURE = Path(__file__).parent / "data" / "reu_vice.json"
-BACKENDS = ["python"] + (["native"] if vm.NATIVE else [])
 
 
 class FlatBus:
@@ -240,8 +239,7 @@ def test_machine_halts_cpu_and_maps_dma_through_the_port(backend):
     machine = Machine(reu=128, backend=backend)
     assert machine.reu.ram[:4] == bytearray(4)
     machine.reu.ram[0:2] = b"\x12\x34"
-    code, labels = assemble(src, 0x1000)
-    machine.ram[0x1000 : 0x1000 + len(code)] = code
+    labels = place(machine.ram, src, 0x1000)
     machine.ram[0xFF00] = 0x77
     machine.reset(0x1000)
     machine.run(machine.cycle + 400)

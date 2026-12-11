@@ -12,11 +12,11 @@ pytest.importorskip("jennings")
 
 # pylint: disable=wrong-import-position
 import machine_diff as md
-from asm import assemble
+from asm import IRQ_RETURN, place, timer_irq
 
 pytestmark = pytest.mark.skipif(not vm.NATIVE, reason="vagrant_moses._core not built")
 ORG = 0x1000
-IRQ_SOURCE = """
+IRQ_SOURCE = f"""
   SEI
   LDA #$7F
   STA $DC0D
@@ -24,25 +24,11 @@ IRQ_SOURCE = """
   STA $0314
   LDA #>handler
   STA $0315
-  LDA #$00
-  STA $DC04
-  LDA #$10
-  STA $DC05
-  LDA #$81
-  STA $DC0D
-  LDA #$11
-  STA $DC0E
-  CLI
+{timer_irq(0x1000)}  CLI
 loop: NOP
   JMP loop
 handler: LDA $DC0D
-  PLA
-  TAY
-  PLA
-  TAX
-  PLA
-  RTI
-"""
+{IRQ_RETURN}"""
 KEYS = """
   SEI
   LDA #$FF
@@ -63,8 +49,7 @@ work: LDA $FB
 
 def _load(src, **kwargs):
     m = Machine(backend="native", **kwargs)
-    code, labels = assemble(src, ORG)
-    m.ram[ORG : ORG + len(code)] = code
+    labels = place(m.ram, src, ORG)
     m.reset(ORG)
     return m, labels
 

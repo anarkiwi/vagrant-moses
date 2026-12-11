@@ -54,8 +54,8 @@ const ANE_MAGIC: u8 = 0xEF;
 const CLI_BASE: i32 = 0x58 << 3;
 const SEI_BASE: i32 = 0x78 << 3;
 const IRQ_I: u8 = 0x04;
-const NMI_VECTOR: u16 = 0xFFFA;
-const IRQ_VECTOR: u16 = 0xFFFE;
+pub const NMI_VECTOR: u16 = 0xFFFA;
+pub const IRQ_VECTOR: u16 = 0xFFFE;
 
 /// One opcode's cycles after its fetch (`Machine.LAYOUTS`).
 #[derive(Clone, Default)]
@@ -296,13 +296,18 @@ impl Core {
         let cpu = &mut self.cpu;
         (cpu.sp, cpu.a, cpu.x, cpu.y) = (0xFF, 0, 0, 0);
         cpu.set_p(0);
-        self.target = entry;
+        self.restart(entry);
+        self.parked = false;
+    }
+
+    /// Continue at `pc` through the BRK sequence's last cycle ([`FN`]).
+    fn restart(&mut self, pc: u16) {
+        self.target = pc;
         self.layout = BRK_LAYOUT;
         self.idx = 6;
         self.base = 0;
         self.ikind = K_NONE;
         self.s.ln.cc = 6;
-        self.parked = false;
     }
 
     /// Fetch the opcode at `pc` on cycle `cycle` with the registers `(a, x, y, sp, p)`, the
@@ -311,12 +316,7 @@ impl Core {
         let cpu = &mut self.cpu;
         (cpu.a, cpu.x, cpu.y, cpu.sp) = (regs.0, regs.1, regs.2, regs.3);
         cpu.set_p(regs.4);
-        self.target = pc;
-        self.layout = BRK_LAYOUT;
-        self.idx = 6;
-        self.base = 0;
-        self.ikind = K_NONE;
-        self.s.ln.cc = 6;
+        self.restart(pc);
         self.t = cycle;
         (self.parked, self.jammed, self.stop) = (false, false, false);
     }
@@ -617,40 +617,26 @@ impl Core {
             }
             PUSHPCH => self.push(h, (self.cpu.pc >> 8) as u8),
             LOWPC => {
-                if H::SEG {
-                    if let Some(g) = self.s.seg.as_deref_mut() {
-                        g.cut(END_IRQ);
-                    }
-                }
+                self.s.seg_cut::<H>(END_IRQ);
                 self.push(h, self.cpu.pc as u8);
                 let nmi = self.s.ln.nmi;
                 self.vec_addr = if nmi { NMI_VECTOR } else { IRQ_VECTOR };
                 self.s.ln.nmi = false;
                 self.s.ln.calc();
-                let name = if nmi {
-                    lines::EV_ENTRY + lines::NMI as u8
+                let (name, writer, ikind) = if nmi {
+                    let nmi = lines::NMI as u8;
+                    (lines::EV_ENTRY + nmi, smc::W_NMI, nmi)
                 } else if self.d1x1 {
-                    lines::EV_ENTRY + self.s.ln.irq_cause as u8
+                    let cause = self.s.ln.irq_cause as u8;
+                    (lines::EV_ENTRY + cause, smc::W_IRQ, cause)
                 } else {
-                    lines::EV_BRK_ENTRY
+                    (lines::EV_BRK_ENTRY, smc::W_BRK, K_BRK)
                 };
                 if let Some(r) = self.s.rec.as_deref_mut() {
-                    r.entry = if nmi {
-                        smc::W_NMI
-                    } else if self.d1x1 {
-                        smc::W_IRQ
-                    } else {
-                        smc::W_BRK
-                    };
+                    r.entry = writer;
                 }
                 self.s.ln.emit(t + 1, name);
-                self.ikind = if nmi {
-                    lines::NMI as u8
-                } else if self.d1x1 {
-                    self.s.ln.irq_cause as u8
-                } else {
-                    K_BRK
-                };
+                self.ikind = ikind;
             }
             PUSHSR => {
                 let p = self.cpu.p() & !0x30 | if self.d1x1 { 0x20 } else { 0x30 };
@@ -706,9 +692,7 @@ impl Core {
                     let view = self.s.ln.cpu_view();
                     self.s.run_sched(t2);
                     if self.s.ln.cpu_view() != view {
-                        if let Some(g) = self.s.seg.as_deref_mut() {
-                            g.cut(END_EVENT);
-                        }
+                        self.s.seg_cut::<H>(END_EVENT);
                     }
                 } else {
                     self.s.run_sched(t2);
@@ -718,11 +702,7 @@ impl Core {
             let kind = self.layouts[self.layout].ents[self.idx as usize];
             self.s.sched.now = t2 + 1;
             if kind >= R && (!self.s.ln.rdy || self.s.dma) {
-                if H::SEG {
-                    if let Some(g) = self.s.seg.as_deref_mut() {
-                        g.cut(END_EVENT);
-                    }
-                }
+                self.s.seg_cut::<H>(END_EVENT);
                 let mut go = false;
                 if self.s.dma {
                     self.s.ln.cc = self.base + self.idx;

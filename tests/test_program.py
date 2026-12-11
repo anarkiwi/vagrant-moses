@@ -15,31 +15,22 @@ pytest.importorskip("jennings")
 # pylint: disable=wrong-import-position
 import drivers as d
 import machine_diff as md
-from asm import assemble
+from asm import place, timer_irq
+from backends import BACKENDS
 
-BACKENDS = ["python"] + ["native"] * vm.NATIVE
 native = pytest.mark.skipif(not vm.NATIVE, reason="vagrant_moses._core not built")
-TIMER = """
+TIMER = f"""
   SEI
   LDA #$7F
   STA $DC0D
-  LDA #$40
-  STA $DC04
-  LDA #$00
-  STA $DC05
-  LDA #$81
-  STA $DC0D
-  LDA #$11
-  STA $DC0E
-spin: INC $C000
+{timer_irq(0x0040)}spin: INC $C000
   JMP spin
 """
 
 
 def _load(backend, src, **kwargs):
     m = Machine(backend=backend, **kwargs)
-    code, labels = assemble(src, d.ORG)
-    m.ram[d.ORG : d.ORG + len(code)] = code
+    labels = place(m.ram, src, d.ORG)
     m.reset(d.ORG)
     return m, labels
 

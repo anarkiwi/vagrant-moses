@@ -3,7 +3,7 @@
 The C64 layer over [deity-informant](https://github.com/anarkiwi/deity-informant)'s static
 6502 → C translator (`deity_informant.cgen`, its `docs/cgen.md`): the C64 I/O model the lift
 needs, and a host so the `.c` builds as a C64 program with llvm-mos. Needs the `cgen` extra
-and `mlir-opt` (LLVM 22) and `clang-format` on `PATH`.
+and `mlir-opt` and `opt` (LLVM 22) and `clang-format` on `PATH`.
 
 ```python
 from vagrant_moses.c64 import poweron_ram
@@ -65,15 +65,11 @@ data, or relocated, give a byte-identical `.c`; the `.h` holds the data regions.
 
 ```c
 #include "driver.h"
-
 #ifndef CGEN_HOST
 uint8_t io_read(uint16_t a) { return *(volatile uint8_t *)a; }
-
 void io_write(uint16_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 #endif
-
 void tune_init(uint8_t song) { cgen_init(song); }
-
 void tune_play(void) {
 #ifdef CGEN_PLAY_P
   cgen_play(0, CGEN_PLAY_P);

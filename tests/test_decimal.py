@@ -13,9 +13,9 @@ pytest.importorskip("jennings")
 
 import decimal_ref as ref  # pylint: disable=wrong-import-position
 from asm import assemble  # pylint: disable=wrong-import-position
+from backends import BACKENDS  # pylint: disable=wrong-import-position
 from vagrant_moses import machine as vm  # pylint: disable=wrong-import-position
 
-BACKENDS = ["python"] + ["native"] * vm.NATIVE
 ORG, A_IN, OPERAND = 0x1000, 0xF0, 0xF1
 RESULT, FLAGS, MEMORY = 0x2000, 0x2100, 0x2200
 # per iteration: 3 + 2 + 5 + 3 + 5 + 4 + 5 + 3 + 5 + 2 + 3 cycles at most, plus ARR's patch

@@ -48,17 +48,12 @@ SENSITIVE = tuple(
 ENTRIES = ("cgen_init", "cgen_play")
 _SONG_STUB = {"x": 0xAA, "y": 0xA8}  # TAX, TAY
 
-_HOST = """
-#include "driver.h"
-
+_HOST = """#include "driver.h"
 #ifndef CGEN_HOST
 uint8_t io_read(uint16_t a) { return *(volatile uint8_t *)a; }
-
 void io_write(uint16_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 #endif
-
 void tune_init(uint8_t song) { %s }
-
 void tune_play(void) {
 #ifdef CGEN_PLAY_P
   cgen_play(0, CGEN_PLAY_P);

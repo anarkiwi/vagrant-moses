@@ -31,6 +31,7 @@ use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::sync::PyOnceLock;
+use pyo3::types::slice::PySliceIndices;
 use pyo3::types::{PyBytes, PyCapsule, PyDict, PyFrozenSet, PyList, PySlice, PyTuple};
 
 thread_local!(static TOKEN: u8 = const { 0 });
@@ -68,6 +69,12 @@ impl Owner {
 
 struct Claim<'a>(&'a Owner);
 
+/// A machine's claim and its `NativeSid`s', released SIDs first.
+struct Claims<'a> {
+    _sids: Vec<Claim<'a>>,
+    _machine: Claim<'a>,
+}
+
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         self.0 .0.store(0, Ordering::Release);
@@ -87,6 +94,15 @@ struct Hooks {
 }
 
 impl Hooks {
+    fn clone_ref(&self, py: Python<'_>) -> Hooks {
+        let c = |h: &Option<Py<PyAny>>| h.as_ref().map(|c| c.clone_ref(py));
+        Hooks {
+            trap: c(&self.trap),
+            decode: c(&self.decode),
+            port: c(&self.port),
+        }
+    }
+
     fn traverse(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         visit.call(&self.trap)?;
         visit.call(&self.decode)?;
@@ -132,12 +148,27 @@ struct HostDev {
     on_read: bool,
 }
 
-impl PyHost<'_> {
+impl<'a> PyHost<'a> {
+    /// A host with the devices `devs` and no sink, `on_io` or hooks.
+    fn new(devs: &'a [HostDev], active: &'a AtomicPtr<Core>) -> Self {
+        PyHost {
+            devs,
+            sink: None,
+            on_io: None,
+            hooks: Hooks::default(),
+            me: None,
+            active,
+            err: None,
+        }
+    }
+
     fn fail(&mut self, e: PyErr) {
         self.err.get_or_insert(e);
     }
 
-    fn hook(&mut self, core: &mut Core, cb: Option<Py<PyAny>>) -> bool {
+    /// Call the hook `pick` chooses with the machine, `core` the one it may touch.
+    fn hook(&mut self, core: &mut Core, pick: fn(&Hooks) -> &Option<Py<PyAny>>) -> bool {
+        let cb = Python::attach(|py| pick(&self.hooks).as_ref().map(|c| c.clone_ref(py)));
         let (Some(cb), Some(me)) = (cb, self.me.as_ref()) else {
             return false;
         };
@@ -211,23 +242,27 @@ impl Host for PyHost<'_> {
     }
 
     fn trap(&mut self, core: &mut Core) -> bool {
-        let cb = Python::attach(|py| self.hooks.trap.as_ref().map(|c| c.clone_ref(py)));
-        self.hook(core, cb)
+        self.hook(core, |h| &h.trap)
     }
 
     fn decode(&mut self, core: &mut Core) {
-        let cb = Python::attach(|py| self.hooks.decode.as_ref().map(|c| c.clone_ref(py)));
-        self.hook(core, cb);
+        self.hook(core, |h| &h.decode);
     }
 
     fn port_write(&mut self, core: &mut Core) {
-        let cb = Python::attach(|py| self.hooks.port.as_ref().map(|c| c.clone_ref(py)));
-        self.hook(core, cb);
+        self.hook(core, |h| &h.port);
     }
 
     fn failed(&self) -> bool {
         self.err.is_some()
     }
+}
+
+fn positive_frames(frame_cycles: i64) -> PyResult<()> {
+    if frame_cycles <= 0 {
+        return Err(PyValueError::new_err("frame_cycles must be positive"));
+    }
+    Ok(())
 }
 
 fn byte(v: i64) -> PyResult<u8> {
@@ -313,6 +348,20 @@ impl Machine {
         Ok(unsafe { &mut **self.core.get() })
     }
 
+    /// Claim the machine and its `NativeSid`s for this thread.
+    fn claim(&self) -> PyResult<Claims<'_>> {
+        let machine = self.owner.claim()?;
+        let sids = self
+            .logged
+            .iter()
+            .map(|sid| sid.get().owner.claim())
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(Claims {
+            _sids: sids,
+            _machine: machine,
+        })
+    }
+
     #[allow(clippy::mut_from_ref)]
     fn hooks(&self) -> &mut Hooks {
         // SAFETY: GIL held; callers never hold two borrows at once.
@@ -339,17 +388,12 @@ impl Machine {
 
     fn host(&self) -> PyHost<'_> {
         PyHost {
-            devs: &self.devs,
             sink: self.sink.as_ref(),
             on_io: self.on_io.as_ref(),
-            hooks: Hooks::default(),
-            me: None,
-            active: &self.active,
-            err: None,
+            ..PyHost::new(&self.devs, &self.active)
         }
     }
 
-    #[allow(clippy::mut_from_ref)]
     fn rec<'a>(&self, core: &'a mut Core) -> PyResult<&'a mut Recorder> {
         core.s
             .rec
@@ -422,22 +466,33 @@ impl Machine {
                 on_read: d.on_read,
             })
             .collect();
-        Py::new(
-            py,
-            Machine {
-                core: UnsafeCell::new(Box::new(core)),
-                devs,
-                logged,
-                sids: sids.unbind(),
-                sink: None,
-                on_io: None,
-                hooks: UnsafeCell::new(Hooks::default()),
-                owner: Owner::default(),
-                active: AtomicPtr::new(ptr::null_mut()),
-                ntsc: me.ntsc,
-                views: Default::default(),
-            },
-        )
+        let m = Machine::with(core, devs, logged, sids.unbind(), None, None, me.ntsc);
+        Py::new(py, m)
+    }
+
+    /// An idle machine around `core` with no hooks or views yet.
+    fn with(
+        core: Core,
+        devs: Vec<HostDev>,
+        logged: Vec<Py<NativeSid>>,
+        sids: Py<PyDict>,
+        sink: Option<Py<PyAny>>,
+        on_io: Option<Py<PyAny>>,
+        ntsc: bool,
+    ) -> Machine {
+        Machine {
+            core: UnsafeCell::new(Box::new(core)),
+            devs,
+            logged,
+            sids,
+            sink,
+            on_io,
+            hooks: UnsafeCell::new(Hooks::default()),
+            owner: Owner::default(),
+            active: AtomicPtr::new(ptr::null_mut()),
+            ntsc,
+            views: Default::default(),
+        }
     }
 
     /// The hook a port write dispatches to, once the write is made.
@@ -518,19 +573,15 @@ impl Machine {
             cycles_per_line,
             reu,
         };
-        Ok(Machine {
-            core: UnsafeCell::new(Box::new(Core::new(cfg))),
+        Ok(Machine::with(
+            Core::new(cfg),
             devs,
             logged,
-            sids: sids.unbind(),
-            sink: on_event,
+            sids.unbind(),
+            on_event,
             on_io,
-            hooks: UnsafeCell::new(Hooks::default()),
-            owner: Owner::default(),
-            active: AtomicPtr::new(ptr::null_mut()),
             ntsc,
-            views: Default::default(),
-        })
+        ))
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
@@ -629,8 +680,7 @@ impl Machine {
     }
 
     #[getter]
-    fn events<'py>(&self, py: Python<'py>) -> PyResult<Vec<(i64, &'static str)>> {
-        let _ = py;
+    fn events(&self) -> PyResult<Vec<(i64, &'static str)>> {
         Ok(self
             .core()?
             .s
@@ -729,12 +779,7 @@ impl Machine {
                 "key ({row}, {col}) is off the matrix"
             )));
         }
-        let keys = &mut self.core()?.s.cia[0].keys[row as usize];
-        *keys = if down {
-            *keys | 1 << col
-        } else {
-            *keys & !(1 << col)
-        };
+        prog::key(self.core()?, row as u8, col as u8, down);
         Ok(())
     }
 
@@ -831,20 +876,10 @@ impl Machine {
     fn run(slf: &Bound<'_, Self>, limit: i64) -> PyResult<()> {
         let me = slf.get();
         let py = slf.py();
-        let _claim = me.owner.claim()?;
-        let _sids = me
-            .logged
-            .iter()
-            .map(|sid| sid.get().owner.claim())
-            .collect::<PyResult<Vec<_>>>()?;
+        let _claims = me.claim()?;
         let mut host = me.host();
         host.me = Some(slf.clone().unbind());
-        let h = me.hooks();
-        host.hooks = Hooks {
-            trap: h.trap.as_ref().map(|c| c.clone_ref(py)),
-            decode: h.decode.as_ref().map(|c| c.clone_ref(py)),
-            port: h.port.as_ref().map(|c| c.clone_ref(py)),
-        };
+        host.hooks = me.hooks().clone_ref(py);
         // SAFETY: claimed above; the claim is dropped only after the run returns.
         let core = CorePtr(unsafe { &mut **me.core.get() });
         let err = py.detach(|| {
@@ -864,12 +899,7 @@ impl Machine {
     /// carried over. Refused while the machine runs or the SMC recorder is armed.
     fn clone(slf: &Bound<'_, Self>) -> PyResult<Py<Machine>> {
         let me = slf.get();
-        let _claim = me.owner.claim()?;
-        let _sids = me
-            .logged
-            .iter()
-            .map(|sid| sid.get().owner.claim())
-            .collect::<PyResult<Vec<_>>>()?;
+        let _claims = me.claim()?;
         // SAFETY: claimed above, so no run or hook holds the core.
         let mut core = unsafe { &*me.core.get() }
             .fork()
@@ -903,12 +933,7 @@ impl Machine {
         max_cycles: Option<u64>,
     ) -> PyResult<Bound<'py, PyCapsule>> {
         let me = slf.get();
-        let _claim = me.owner.claim()?;
-        let _sids = me
-            .logged
-            .iter()
-            .map(|sid| sid.get().owner.claim())
-            .collect::<PyResult<Vec<_>>>()?;
+        let _claims = me.claim()?;
         let entry = host_ops(entry)?;
         let leave = match leave {
             None => device::HostCode::default(),
@@ -963,12 +988,7 @@ impl Machine {
         let me = slf.get();
         let py = slf.py();
         let code = Code::of(program)?;
-        let _claim = me.owner.claim()?;
-        let _sids = me
-            .logged
-            .iter()
-            .map(|sid| sid.get().owner.claim())
-            .collect::<PyResult<Vec<_>>>()?;
+        let _claims = me.claim()?;
         // SAFETY: claimed above; the claim is dropped only after the run returns.
         let core = CorePtr(unsafe { &mut **me.core.get() });
         if unsafe { &*core.0 }.s.rec.is_some() {
@@ -1005,12 +1025,7 @@ impl Machine {
                 "forks share a Python SID device: use a NativeSid",
             ));
         }
-        let _claim = me.owner.claim()?;
-        let _sids = me
-            .logged
-            .iter()
-            .map(|sid| sid.get().owner.claim())
-            .collect::<PyResult<Vec<_>>>()?;
+        let _claims = me.claim()?;
         // SAFETY: claimed above, so nothing else holds the core until the batch is over.
         let base = CorePtr(unsafe { &mut **me.core.get() });
         if unsafe { &*base.0 }.s.rec.is_some() {
@@ -1025,15 +1040,7 @@ impl Machine {
             let base = base;
             // SAFETY: as above; forks only read the base, whose profiler takes in the batch.
             let base = unsafe { &mut *base.0 };
-            prog::run_forks(base, &codes, threads, keep, |_| PyHost {
-                devs,
-                sink: None,
-                on_io: None,
-                hooks: Hooks::default(),
-                me: None,
-                active: &idle,
-                err: None,
-            })
+            prog::run_forks(base, &codes, threads, keep, |_| PyHost::new(devs, &idle))
         });
         let (mut outs, mut forks) = (Vec::new(), Vec::new());
         for (o, h, core) in done {
@@ -1204,9 +1211,7 @@ impl Machine {
 
     /// Index events by frame of `frame_cycles` from the next decode on.
     fn smc_frame_clock(&self, frame_cycles: i64) -> PyResult<()> {
-        if frame_cycles <= 0 {
-            return Err(PyValueError::new_err("frame_cycles must be positive"));
-        }
+        positive_frames(frame_cycles)?;
         self.rec(self.core()?)?.frame_clock(frame_cycles);
         Ok(())
     }
@@ -1342,9 +1347,7 @@ impl Machine {
 
     /// Start the scan at the next decode, frames of `frame_cycles`.
     fn smc_scan_start(&self, frame_cycles: i64) -> PyResult<()> {
-        if frame_cycles <= 0 {
-            return Err(PyValueError::new_err("frame_cycles must be positive"));
-        }
+        positive_frames(frame_cycles)?;
         self.scan(self.core()?)?.start(frame_cycles);
         Ok(())
     }
@@ -1380,8 +1383,11 @@ impl Machine {
         let r = t.as_deref_mut().map(|t| t.snap(&core.s));
         self.rec(core)?.tracer = t;
         let r = r.ok_or_else(|| PyRuntimeError::new_err("the trace is not armed"))?;
-        let idx: Vec<u8> = r.idx.iter().flat_map(|i| i.to_le_bytes()).collect();
-        Ok((r.log, PyBytes::new(py, &idx), PyBytes::new(py, &r.vals)))
+        Ok((
+            r.log,
+            PyBytes::new(py, &le16(&r.idx)),
+            PyBytes::new(py, &r.vals),
+        ))
     }
 
     /// `(starts, edges, writes, page1, heights, banks)` of the calls, ascending.
@@ -1459,9 +1465,7 @@ impl Machine {
         let r = self.rec(core)?;
         r.meter(b, sentinel);
         (r.calls, r.frames) = (Some(Box::new(Calls::new(calls, ports, sentinel))), None);
-        let mut set = AddrSet::default();
-        set.insert(sentinel);
-        (core.watch, core.trap_set) = (Watch::Set(set.into()), true);
+        trap_at(core, sentinel);
         Ok(())
     }
 
@@ -1519,11 +1523,7 @@ impl Machine {
     /// ascending.
     #[allow(clippy::type_complexity)]
     fn smc_calls_entries(&self) -> PyResult<(Vec<(u16, u8)>, Vec<(u16, u8, u8)>)> {
-        let c = self.calls(self.core()?)?;
-        Ok((
-            c.entry_sp.iter().copied().collect(),
-            c.entry_port.iter().copied().collect(),
-        ))
+        Ok(self.calls(self.core()?)?.entry.sorted())
     }
 
     /// Arm the interrupt frame recorder (the trace must be armed): handlers return to
@@ -1538,9 +1538,7 @@ impl Machine {
         }
         r.meter(budget_of(budget), sentinel);
         (r.frames, r.calls) = (Some(Box::new(Frames::new(sentinel))), None);
-        let mut set = AddrSet::default();
-        set.insert(sentinel);
-        (core.watch, core.trap_set) = (Watch::Set(set.into()), true);
+        trap_at(core, sentinel);
         Ok(())
     }
 
@@ -1590,11 +1588,7 @@ impl Machine {
     /// `(entry_sp, entry_port)` of the handler entries, ascending.
     #[allow(clippy::type_complexity)]
     fn smc_frames_entries(&self) -> PyResult<(Vec<(u16, u8)>, Vec<(u16, u8, u8)>)> {
-        let f = self.frames(self.core()?)?;
-        Ok((
-            f.entry_sp.iter().copied().collect(),
-            f.entry_port.iter().copied().collect(),
-        ))
+        Ok(self.frames(self.core()?)?.entry.sorted())
     }
 
     /// The first limit that stopped the run, an index of `STOPS` (`jam` when the CPU
@@ -1626,7 +1620,7 @@ pub struct NativeSid {
 
 impl NativeSid {
     #[allow(clippy::mut_from_ref)]
-    fn state(&self) -> PyResult<&mut moses_core::SidState> {
+    fn state(&self) -> PyResult<&mut SidState> {
         self.owner.check()?;
         // SAFETY: GIL held and the owner check refuses a thread but the running machine's.
         Ok(unsafe { self.shared.state() })
@@ -1761,6 +1755,13 @@ unsafe extern "C" fn drop_device(capsule: *mut ffi::PyObject) {
     }
 }
 
+/// Trap at `sentinel` alone.
+fn trap_at(core: &mut Core, sentinel: u16) {
+    let mut set = AddrSet::default();
+    set.insert(sentinel);
+    (core.watch, core.trap_set) = (Watch::Set(set.into()), true);
+}
+
 fn budget_of(b: Option<(u64, u64, u64, u64)>) -> Budget {
     let (unit_cycles, unit_insns, song_cycles, song_insns) = b.unwrap_or_default();
     Budget {
@@ -1788,6 +1789,10 @@ fn chunk_bytes<'py>(py: Python<'py>, f: &mut Frames) -> Vec<Bound<'py, PyBytes>>
     out
 }
 
+fn le16(v: &[u16]) -> Vec<u8> {
+    v.iter().flat_map(|i| i.to_le_bytes()).collect()
+}
+
 /// `Records` as the little-endian bytes `smc_calls_records` returns.
 fn packed<'py>(py: Python<'py>, r: &Records) -> Vec<Bound<'py, PyBytes>> {
     let log: Vec<u8> = r
@@ -1795,7 +1800,6 @@ fn packed<'py>(py: Python<'py>, r: &Records) -> Vec<Bound<'py, PyBytes>> {
         .iter()
         .flat_map(|&(a, v, w)| [a as u8, (a >> 8) as u8, v, w as u8])
         .collect();
-    let le16: Vec<u8> = r.idx.iter().flat_map(|i| i.to_le_bytes()).collect();
     let le64 = |v: &[u64]| -> Vec<u8> { v.iter().flat_map(|i| i.to_le_bytes()).collect() };
     let meta: Vec<u8> = r.meta.concat();
     [
@@ -1803,7 +1807,7 @@ fn packed<'py>(py: Python<'py>, r: &Records) -> Vec<Bound<'py, PyBytes>> {
         &meta,
         &log,
         &le64(&r.log_end),
-        &le16,
+        &le16(&r.idx),
         &r.vals,
         &le64(&r.delta_end),
     ]
@@ -1857,19 +1861,18 @@ fn pcset(obj: &Bound<'_, PyAny>) -> PyResult<AddrSet> {
     Ok(set)
 }
 
+/// Operand `i` of op `name`, narrowed to `T`.
+fn operand<T: TryFrom<i64>>(name: &str, i: usize, v: i64) -> PyResult<T> {
+    T::try_from(v).map_err(|_| PyValueError::new_err(format!("{name}: bad operand {i}")))
+}
+
 /// One op of `Program.code`: `(name, *operands)`.
 fn op(t: &Bound<'_, PyTuple>, marker: Option<u16>) -> PyResult<Op> {
     let name: String = t.get_item(0)?.extract()?;
     let n = |i: usize| -> PyResult<i64> { t.get_item(i)?.extract() };
-    let u = |i: usize| -> PyResult<u32> {
-        u32::try_from(n(i)?).map_err(|_| PyValueError::new_err(format!("{name}: bad operand {i}")))
-    };
-    let b = |i: usize| -> PyResult<u8> {
-        u8::try_from(n(i)?).map_err(|_| PyValueError::new_err(format!("{name}: bad operand {i}")))
-    };
-    let w = |i: usize| -> PyResult<u16> {
-        u16::try_from(n(i)?).map_err(|_| PyValueError::new_err(format!("{name}: bad operand {i}")))
-    };
+    let u = |i: usize| -> PyResult<u32> { operand(&name, i, n(i)?) };
+    let b = |i: usize| -> PyResult<u8> { operand(&name, i, n(i)?) };
+    let w = |i: usize| -> PyResult<u16> { operand(&name, i, n(i)?) };
     Ok(match name.as_str() {
         "KEYS" => Op::Keys([b(1)?, b(2)?, b(3)?, b(4)?, b(5)?, b(6)?, b(7)?, b(8)?]),
         "KEY" => Op::Key {
@@ -2020,9 +2023,8 @@ pub struct Memory {
 }
 
 impl Memory {
-    fn raw(&self, py: Python<'_>) -> PyResult<(*mut u8, usize)> {
+    fn raw(&self) -> PyResult<(*mut u8, usize)> {
         let core = self.machine.get().core()?;
-        let _ = py;
         Ok(match self.which {
             1 => (core.s.colour.as_mut_ptr(), 0x400),
             5 => {
@@ -2039,8 +2041,8 @@ impl Memory {
     }
 
     #[allow(clippy::mut_from_ref)]
-    fn slice(&self, py: Python<'_>) -> PyResult<&mut [u8]> {
-        let (p, n) = self.raw(py)?;
+    fn slice(&self) -> PyResult<&mut [u8]> {
+        let (p, n) = self.raw()?;
         // SAFETY: the pointee is a boxed array the machine owns and `self` keeps alive.
         Ok(unsafe { std::slice::from_raw_parts_mut(p, n) })
     }
@@ -2052,17 +2054,15 @@ impl Memory {
         visit.call(&self.machine)
     }
 
-    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
-        Ok(self.raw(py)?.1)
+    fn __len__(&self) -> PyResult<usize> {
+        Ok(self.raw()?.1)
     }
 
     fn __getitem__(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        let mem = self.slice(py)?;
+        let mem = self.slice()?;
         if let Ok(slice) = key.cast::<PySlice>() {
             let ind = slice.indices(mem.len() as isize)?;
-            let out: Vec<u8> = (0..ind.slicelength)
-                .map(|i| mem[(ind.start + i as isize * ind.step) as usize])
-                .collect();
+            let out: Vec<u8> = (0..ind.slicelength).map(|i| mem[slot(&ind, i)]).collect();
             let bytes = PyBytes::new(py, &out);
             return Ok(py
                 .import("builtins")?
@@ -2074,13 +2074,8 @@ impl Memory {
         Ok(mem[i].into_pyobject(py)?.into_any().unbind())
     }
 
-    fn __setitem__(
-        &self,
-        py: Python<'_>,
-        key: &Bound<'_, PyAny>,
-        value: &Bound<'_, PyAny>,
-    ) -> PyResult<()> {
-        let mem = self.slice(py)?;
+    fn __setitem__(&self, key: &Bound<'_, PyAny>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mem = self.slice()?;
         if let Ok(slice) = key.cast::<PySlice>() {
             let ind = slice.indices(mem.len() as isize)?;
             let data = octets(value)?;
@@ -2088,7 +2083,7 @@ impl Memory {
                 return Err(PyValueError::new_err("cannot resize the memory"));
             }
             for (i, b) in data.into_iter().enumerate() {
-                mem[(ind.start + i as isize * ind.step) as usize] = b;
+                mem[slot(&ind, i)] = b;
             }
             return Ok(());
         }
@@ -2102,7 +2097,7 @@ impl Memory {
         view: *mut ffi::Py_buffer,
         flags: c_int,
     ) -> PyResult<()> {
-        let (p, n) = slf.get().raw(slf.py())?;
+        let (p, n) = slf.get().raw()?;
         // SAFETY: the view keeps `slf`, hence the machine and its boxed memory, alive.
         if unsafe { ffi::PyBuffer_FillInfo(view, slf.as_ptr(), p as *mut c_void, n as _, 0, flags) }
             == -1
@@ -2111,6 +2106,11 @@ impl Memory {
         }
         Ok(())
     }
+}
+
+/// The memory index of a slice's `i`th item.
+fn slot(ind: &PySliceIndices, i: usize) -> usize {
+    (ind.start + i as isize * ind.step) as usize
 }
 
 fn index(i: isize, len: usize) -> PyResult<usize> {
@@ -2194,8 +2194,8 @@ macro_rules! registers {
         #[pymethods]
         impl Registers {
             fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        visit.call(&self.machine)
-    }
+                visit.call(&self.machine)
+            }
 
             $(
                 #[getter]
@@ -2292,18 +2292,14 @@ impl Chip {
 
     /// `(counter, latch)` of CIA timer `n` (0 = A, 1 = B).
     fn timer(&self, n: usize) -> PyResult<(u16, u16)> {
-        if self.which == 0 || n > 1 {
-            return Err(PyValueError::new_err("a CIA has timers 0 and 1"));
-        }
+        self.cia_timer(n)?;
         let t = &self.machine.get().core()?.s.cia[self.which as usize - 1].t[n];
         Ok((t.timer, t.latch))
     }
 
     /// Set CIA timer `n`'s counter, latch and control register as if long running.
     fn seed_timer(&self, n: usize, counter: u16, latch: u16, control: u8) -> PyResult<()> {
-        if self.which == 0 || n > 1 {
-            return Err(PyValueError::new_err("a CIA has timers 0 and 1"));
-        }
+        self.cia_timer(n)?;
         let s = &mut self.machine.get().core()?.s;
         s.cia[self.which as usize - 1].seed_timer(
             n,
@@ -2354,6 +2350,13 @@ impl Chip {
             return Err(PyValueError::new_err("not a CIA"));
         }
         Ok(&mut self.machine.get().core()?.s.cia[self.which as usize - 1])
+    }
+
+    fn cia_timer(&self, n: usize) -> PyResult<()> {
+        if self.which == 0 || n > 1 {
+            return Err(PyValueError::new_err("a CIA has timers 0 and 1"));
+        }
+        Ok(())
     }
 
     fn vic_only(&self) -> PyResult<()> {

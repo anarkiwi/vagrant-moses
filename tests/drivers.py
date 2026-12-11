@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from vagrant_moses import Machine, Program, R
 
-from asm import assemble
+from asm import place
 
 ORG = 0x0800
 ANGLE, LIMIT = 0xC000, 0xC002
@@ -98,8 +98,7 @@ def game(name: str, backend: str, **ram):
     """``(machine, labels)``: game ``name`` loaded and reset on ``backend``, with the RAM
     bytes ``ram`` (``angle``, ``limit``, ``count``, ``frame``, ``x``, ``y``) set."""
     machine = Machine(backend=backend)
-    code, labels = assemble(GAMES[name], ORG)
-    machine.ram[ORG : ORG + len(code)] = code
+    labels = place(machine.ram, GAMES[name], ORG)
     where = {"angle": ANGLE, "limit": LIMIT, "count": COUNT, "frame": FRAME}
     for key, value in ram.items():
         machine.ram[{**where, "x": X, "y": Y}[key]] = value

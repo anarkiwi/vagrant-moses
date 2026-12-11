@@ -15,7 +15,8 @@ from vagrant_moses.c64 import poweron_ram
 from asm import assemble
 
 try:
-    from deity_informant.cgen import clang_format, mlir
+    from deity_informant.cgen import mlir
+    from wayward_eagle.c import format_c
 except ImportError:
     mlir = None
 
@@ -301,7 +302,7 @@ def test_indexed_sid_writes_no_region(tmp_path):
     """``STA $D400,Y`` with Y from data writes I/O, in order, and makes no region."""
     image, labels, c, h, info = lift(player())
     assert all(org + n <= mm.IO_BASE or org > mm.IO_LAST for org, n in info["regions"])
-    assert "goto" not in c and clang_format(c) == c
+    assert "goto" not in c and format_c(c) == c
     for song in range(4):
         got = run_gcc(tmp_path, c, h, song, 40)
         assert writes(got) == reference(image, labels, song, 40)
@@ -322,7 +323,9 @@ def test_invariant_c():
 def test_sensitive_reads_kept(tmp_path):
     """The raster poll, ICR acknowledge and OSC3 reads stay, in order; others go."""
     _, _, c, h, _ = lift(POLL)
-    assert "io_read(0xD012)" in c and "io_read(0xDC0D)" in c and "0xD418" not in c
+    assert "#define VIC_RASTER 0xD012" in c and "io_read(VIC_RASTER)" in c
+    assert "#define CIA1_ICR 0xDC0D" in c and "io_read(CIA1_ICR)" in c
+    assert "0xD418" not in c and "SID_MODE_VOL" not in c
     got = run_gcc(tmp_path, c, h, 0, 1, [(0xD012, 0xFC), (0xD41B, 0x5A)])
     assert got[0] == [("r", 0xD012), ("r", 0xDC0D), ("r", 0xD41B), ("w", 0xD40F, 0x5A)]
 

@@ -5,7 +5,7 @@
 //! page, which it observes without answering. Its state is fixed-size bitsets and tables
 //! except the edge set, which grows only by new edges.
 
-use crate::smc::{peek, view, V_IO};
+use crate::smc::{ind_ptr, peek, view, zp_ptr, V_IO};
 use crate::sys::Sys;
 use std::collections::HashSet;
 
@@ -101,7 +101,6 @@ fn operands(
     };
     let (b1, w) = (fetched[1], fetched[1] as u16 | (fetched[2] as u16) << 8);
     let word = |p: u8| mem(p as u16) as u16 | (mem(p.wrapping_add(1) as u16) as u16) << 8;
-    let zp = |p: u8| Some([p as u16, p.wrapping_add(1) as u16]);
     match e & 0xF {
         A_ZP => (Some(b1 as u16), None),
         A_ZPX => (Some(b1.wrapping_add(x) as u16), None),
@@ -109,12 +108,12 @@ fn operands(
         A_ABS => (Some(w), None),
         A_ABSX => (Some(w.wrapping_add(x as u16)), None),
         A_ABSY => (Some(w.wrapping_add(y as u16)), None),
-        A_INDX => (Some(word(b1.wrapping_add(x))), zp(b1.wrapping_add(x))),
-        A_INDY => (Some(word(b1).wrapping_add(y as u16)), zp(b1)),
-        A_IND => (
-            None,
-            Some([w, w & 0xFF00 | (w as u8).wrapping_add(1) as u16]),
+        A_INDX => (
+            Some(word(b1.wrapping_add(x))),
+            Some(zp_ptr(b1.wrapping_add(x))),
         ),
+        A_INDY => (Some(word(b1).wrapping_add(y as u16)), Some(zp_ptr(b1))),
+        A_IND => (None, Some(ind_ptr(w))),
         _ => (None, None),
     }
 }

@@ -166,8 +166,8 @@ pub struct Ent {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
     pub run: u64,
-    pub segs: [u64; 7],
-    pub cycles: [u64; 7],
+    pub segs: [u64; ENDS.len()],
+    pub cycles: [u64; ENDS.len()],
     pub insns: u64,
     pub hist: [[u64; 2]; HIST],
     pub conflicts: u64,

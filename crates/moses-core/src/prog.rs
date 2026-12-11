@@ -398,7 +398,8 @@ pub fn run<H: Host>(core: &mut Core, h: &mut H, prog: &Prog) -> Outcome {
     }
 }
 
-fn key(core: &mut Core, row: u8, col: u8, down: bool) {
+/// Hold (`down`) or release the key at PA line `row`, PB line `col`.
+pub fn key(core: &mut Core, row: u8, col: u8, down: bool) {
     let keys = &mut core.s.cia[0].keys[row as usize];
     *keys = *keys & !(1 << col) | (down as u8) << col;
 }

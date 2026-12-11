@@ -2,31 +2,17 @@
 
 from __future__ import annotations
 
-import functools
-import sys
-
 import pytest
 
-from vagrant_moses import machine as vm
 from vagrant_moses import memmap as mm
 from vagrant_moses.machine import Machine, boot_cycle
 
-from asm import assemble
+from asm import place
+from backends import every_backend
 
 pytest.importorskip("jennings")
 
-BACKENDS = ["python"] + ["native"] * vm.NATIVE
-
-
-@pytest.fixture(autouse=True, params=BACKENDS)
-def backend(request, monkeypatch):
-    """Run every test on each machine backend."""
-    monkeypatch.setattr(
-        sys.modules[__name__],
-        "Machine",
-        functools.partial(Machine, backend=request.param),
-    )
-    return request.param
+backend = every_backend()
 
 
 ORG, OUT = 0x1000, 0xC000
@@ -71,8 +57,7 @@ sel: .byte $FE,$FD,$FB,$F7,$EF,$DF,$BF,$7F
 
 
 def _load(machine, src):
-    code, labels = assemble(src, ORG)
-    machine.ram[ORG : ORG + len(code)] = code
+    labels = place(machine.ram, src, ORG)
     return labels
 
 

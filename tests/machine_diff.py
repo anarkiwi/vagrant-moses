@@ -22,7 +22,7 @@ from vagrant_moses.machine import Machine, boot_cycle
 from vagrant_moses.program import Program, R
 from vagrant_moses.sid import PyNativeSid
 
-from asm import assemble
+from asm import IRQ_RETURN, assemble
 
 SOUP, SOUP_LEN, HANDLER, RAM_HANDLER = 0x1000, 0x400, 0x0F00, 0x0F40
 _LENGTH = {
@@ -201,19 +201,13 @@ def program(seed: int):
   CLI
   JMP ${SOUP:04X}
 """
-    handler = """
+    handler = f"""
   LDA $DC0D
   LDA $DD0D
   LDA #$0F
   STA $D019
   INC $D020
-  PLA
-  TAY
-  PLA
-  TAX
-  PLA
-  RTI
-"""
+{IRQ_RETURN}"""
     ram_handler = """
   PHA
   LDA $DC0D

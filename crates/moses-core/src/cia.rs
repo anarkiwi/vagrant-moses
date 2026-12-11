@@ -39,6 +39,16 @@ const CRA: usize = 14;
 const CRB: usize = 15;
 const TAL: usize = 4;
 
+/// Timer `i`'s control register `cr` as its pipeline takes it: Timer B's bit 6 (counting
+/// Timer A underflows) also sets bit 5, so it does not count PHI2.
+fn timer_cr(i: usize, cr: u8) -> u8 {
+    if i == 1 {
+        cr | (cr & 0x40) >> 1
+    } else {
+        cr
+    }
+}
+
 /// One CIA timer: the cycle-exact count/load/one-shot pipeline.
 #[derive(Clone)]
 pub struct Timer {
@@ -460,10 +470,7 @@ impl Cia {
     /// A CPU read of register `addr` (mirrored every 16 bytes).
     pub fn read(&mut self, addr: u16, s: &mut Sched, ln: &mut Lines) -> u8 {
         let addr = (addr & 0x0F) as usize;
-        for i in 0..2 {
-            self.sync(i, s, ln);
-            self.wake(i, s);
-        }
+        self.settle(s, ln);
         match addr {
             PRA => self.port(PRA),
             PRB => self.port_b(),
@@ -495,12 +502,7 @@ impl Cia {
         self.sync(i, s, ln);
         self.regs[CRA + i] = control & 0xEF;
         self.regs[TAL + 2 * i..TAL + 2 * i + 2].copy_from_slice(&latch.to_le_bytes());
-        let cr = if i == 1 {
-            control | (control & 0x40) >> 1
-        } else {
-            control
-        };
-        self.t[i].seed(counter, latch, cr);
+        self.t[i].seed(counter, latch, timer_cr(i, control));
         self.wake(i, s);
     }
 
@@ -522,14 +524,20 @@ impl Cia {
         }
     }
 
-    /// Everything later reads of the non-input registers can depend on, at the CPU's cycle
-    /// ([`Cia::settle`]d first by the caller). `ports` adds the port registers (CIA 2, whose
-    /// ports read as unconnected); TOD, the dead latch copies and the held keys are left out.
-    pub fn canon(&self, s: &Sched, ports: bool, out: &mut Vec<u8>) {
+    /// The canonical register bytes: the ports and directions with `ports`, then the
+    /// serial data and control registers.
+    fn put_regs(&self, ports: bool, out: &mut Vec<u8>) {
         if ports {
             self.regs[PRA..=DDRB].iter().for_each(|v| v.put(out));
         }
         [self.regs[12], self.regs[CRA], self.regs[CRB]].put(out);
+    }
+
+    /// Everything later reads of the non-input registers can depend on, at the CPU's cycle
+    /// ([`Cia::settle`]d first by the caller). `ports` adds the port registers (CIA 2, whose
+    /// ports read as unconnected); TOD, the dead latch copies and the held keys are left out.
+    pub fn canon(&self, s: &Sched, ports: bool, out: &mut Vec<u8>) {
+        self.put_regs(ports, out);
         let now = s.time(PHI2);
         for t in &self.t {
             t.timer.put(out);
@@ -554,10 +562,7 @@ impl Cia {
     /// direction registers), with the schedule's shape: the control registers as written,
     /// both latches and the ICR mask. No counter, phase or pending event.
     pub fn canon_untimed(&self, ports: bool, out: &mut Vec<u8>) {
-        if ports {
-            self.regs[PRA..=DDRB].iter().for_each(|v| v.put(out));
-        }
-        [self.regs[12], self.regs[CRA], self.regs[CRB]].put(out);
+        self.put_regs(ports, out);
         for t in &self.t {
             t.latch.put(out);
         }
@@ -620,17 +625,12 @@ impl Cia {
                 }
             }
             ICR => self.icr_set(data, s, ln),
-            CRA => {
+            CRA | CRB => {
+                let t = &mut self.t[addr - CRA];
                 if data & 1 != 0 && old & 1 == 0 {
-                    self.t[0].pb_toggle = true;
+                    t.pb_toggle = true;
                 }
-                self.t[0].set_control(data);
-            }
-            CRB => {
-                if data & 1 != 0 && old & 1 == 0 {
-                    self.t[1].pb_toggle = true;
-                }
-                self.t[1].set_control(data | (data & 0x40) >> 1);
+                t.set_control(timer_cr(addr - CRA, data));
             }
             _ => {}
         }

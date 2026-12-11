@@ -13,7 +13,7 @@ from vagrant_moses.c64 import poweron_ram
 from vagrant_moses.machine import Machine
 
 import machine_diff
-from asm import assemble
+from asm import assemble, place
 
 pytest.importorskip("jennings")
 pytestmark = pytest.mark.skipif(not vm.NATIVE, reason="vagrant_moses._core not built")
@@ -23,8 +23,7 @@ ORG = 0x1000
 
 def _machine(src, **kwargs):
     machine = Machine(backend="native", **kwargs)
-    code, _ = assemble(src, ORG)
-    machine.ram[ORG : ORG + len(code)] = code
+    place(machine.ram, src, ORG)
     return machine, machine.reset(ORG)
 
 
