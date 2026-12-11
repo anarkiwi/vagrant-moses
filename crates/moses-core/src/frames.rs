@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use crate::calls::{host_write, Records, HALT_CYCLES, HALT_JAM, HALT_RETURN};
 use crate::machine::Core;
 use crate::smc::STOP_NONE;
+use crate::sys::Sys;
 use crate::trace::{PH_CALL, PH_NONE};
 
 /// Interrupt sources by kind: NMI, then the IRQ sources of [`crate::lines`].
@@ -73,6 +74,30 @@ impl Row {
         b[10..14].copy_from_slice(&self.insns.to_le_bytes());
         b[14..18].copy_from_slice(&self.cycles.to_le_bytes());
         b
+    }
+}
+
+/// The distinct entries of the calls or handlers: `(pc, sp)` and `(pc, port dir, port data)`.
+#[derive(Default)]
+pub struct Entries {
+    pub sp: BTreeSet<(u16, u8)>,
+    pub port: BTreeSet<(u16, u8, u8)>,
+}
+
+impl Entries {
+    /// An entry at `pc` with stack pointer `sp`, the port as `s` has it.
+    pub fn note(&mut self, pc: u16, sp: u8, s: &Sys) {
+        self.sp.insert((pc, sp));
+        self.port.insert((pc, s.port_dir, s.port_data));
+    }
+
+    /// `(sp, port)` entries, ascending.
+    #[allow(clippy::type_complexity)]
+    pub fn sorted(&self) -> (Vec<(u16, u8)>, Vec<(u16, u8, u8)>) {
+        (
+            self.sp.iter().copied().collect(),
+            self.port.iter().copied().collect(),
+        )
     }
 }
 
@@ -191,12 +216,7 @@ impl Intr {
     pub fn pop(&mut self, core: &mut Core) -> u16 {
         let (resume, below) = self.unwind(insns(core));
         if let Some(sp) = below {
-            if let Some(tr) = core
-                .s
-                .rec
-                .as_deref_mut()
-                .and_then(|r| r.tracer.as_deref_mut())
-            {
+            if let Some(tr) = core.s.tracer() {
                 tr.cut();
                 tr.sp0 = sp;
             }
@@ -210,12 +230,7 @@ impl Intr {
         host_write(core, at(2), self.sentinel as u8);
         host_write(core, at(3), (self.sentinel >> 8) as u8);
         self.push(insns(core), resume, p.sp);
-        if let Some(tr) = core
-            .s
-            .rec
-            .as_deref_mut()
-            .and_then(|r| r.tracer.as_deref_mut())
-        {
+        if let Some(tr) = core.s.tracer() {
             tr.cut();
             (tr.phase, tr.sp0) = (PH_CALL, p.sp);
         }
@@ -267,10 +282,8 @@ pub struct Frames {
     pub closed: u64,
     /// Whether interrupts are still recorded.
     pub live: bool,
-    /// `(pc, sp)` of each handler entry, the 3-byte interrupt frame pushed.
-    pub entry_sp: BTreeSet<(u16, u8)>,
-    /// `(pc, port dir, port data)` of each handler entry.
-    pub entry_port: BTreeSet<(u16, u8, u8)>,
+    /// The handler entries, `sp` after the 3-byte interrupt frame pushed.
+    pub entry: Entries,
 }
 
 impl Frames {
@@ -285,8 +298,7 @@ impl Frames {
             foreign: 0,
             closed: 0,
             live: true,
-            entry_sp: BTreeSet::new(),
-            entry_port: BTreeSet::new(),
+            entry: Entries::default(),
         }
     }
 
@@ -338,9 +350,7 @@ impl Frames {
         } else {
             self.begin(core, &p);
         }
-        self.entry_sp.insert((p.at, p.sp));
-        self.entry_port
-            .insert((p.at, core.s.port_dir, core.s.port_data));
+        self.entry.note(p.at, p.sp, &core.s);
     }
 
     fn begin(&mut self, core: &mut Core, p: &Pushed) {

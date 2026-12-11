@@ -11,7 +11,7 @@ from vagrant_moses import machine as vm
 from vagrant_moses import memmap as mm
 from vagrant_moses.machine import Machine
 
-from asm import assemble
+from asm import place
 
 pytest.importorskip("jennings")
 
@@ -51,8 +51,7 @@ class Sid:
 def _run(src, cycles=20000, entry_cycle=None, **kwargs):
     sid = Sid()
     machine = Machine(sids={mm.SID_BASE: sid}, **kwargs)
-    code, _ = assemble(src, ORG)
-    machine.ram[ORG : ORG + len(code)] = code
+    place(machine.ram, src, ORG)
     start = machine.reset(ORG, entry_cycle)
     machine.run(start + cycles)
     return machine, sid

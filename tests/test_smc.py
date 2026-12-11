@@ -9,7 +9,7 @@ from vagrant_moses import smc
 from vagrant_moses.machine import Machine, NativeSid
 from vagrant_moses.sid import BUS_TTL, PyNativeSid
 
-from asm import assemble
+from asm import assemble, place
 
 pytest.importorskip("jennings")
 pytestmark = pytest.mark.skipif(not smc.AVAILABLE, reason="no native SMC recorder")
@@ -20,8 +20,7 @@ BUS_TTL_6581 = BUS_TTL["6581"]
 
 def _armed(src, begin=True, image=None, **kwargs):
     m = Machine(backend="native", **kwargs)
-    code, labels = assemble(src, ORG)
-    m.ram[ORG : ORG + len(code)] = code
+    labels = place(m.ram, src, ORG)
     start = m.reset(ORG)
     rec = smc.Recorder(m, bytes(m.ram) if image is None else image)
     if begin:
@@ -324,8 +323,7 @@ def test_the_python_machine_observes_the_same_io():
             sids={mm.SID_BASE: sid("6581", _sid([]))},
             on_io=lambda *a, out=seen: out.append(a),
         )
-        code, labels = assemble(IO_SRC, ORG)
-        m.ram[ORG : ORG + len(code)] = code
+        labels = place(m.ram, IO_SRC, ORG)
         _io_run(m, labels, m.reset(ORG))
         m.io_read(0xDC04)
         assert m[0xD405] == 0

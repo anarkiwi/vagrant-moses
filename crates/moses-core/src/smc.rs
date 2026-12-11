@@ -9,6 +9,7 @@
 
 use crate::calls::Calls;
 use crate::frames::Frames;
+use crate::machine::{IRQ_VECTOR, NMI_VECTOR};
 use crate::sys::{banking, port_read, Sys, IO, RAM};
 use crate::trace::{Scan, Tracer};
 
@@ -111,8 +112,6 @@ const V_ROM: u8 = 1;
 pub(crate) const V_IO: u8 = 2;
 const KVEC: std::ops::Range<u16> = 0x0314..0x031A;
 const IO_WINDOW: std::ops::RangeInclusive<u16> = 0xD000..=0xDFFF;
-const NMI_VECTOR: u16 = 0xFFFA;
-const IRQ_VECTOR: u16 = 0xFFFE;
 /// A decode window holds an instruction's stores and one interrupt entry's pushes.
 const WINDOW: usize = 8;
 const KEYS: usize = 1 << 19;
@@ -169,6 +168,16 @@ impl Event {
             (k & 3) as u8,
         )
     }
+}
+
+/// The bytes of the zero-page pointer at `p`, wrapping in page zero.
+pub(crate) fn zp_ptr(p: u8) -> [u16; 2] {
+    [p as u16, p.wrapping_add(1) as u16]
+}
+
+/// The bytes of the `JMP ($xxxx)` pointer at `w`, wrapping in its page.
+pub(crate) fn ind_ptr(w: u16) -> [u16; 2] {
+    [w, w & 0xFF00 | (w as u8).wrapping_add(1) as u16]
 }
 
 /// What the CPU sees at `addr` under port bits `bits`: RAM, ROM or I/O (`$00`/`$01` are I/O).
@@ -587,11 +596,7 @@ impl Recorder {
         while self.depth > 0 && sp > self.stack[self.depth - 1].1 {
             self.depth -= 1;
         }
-        let top = if self.depth > 0 {
-            self.stack[self.depth - 1].0
-        } else {
-            C_MAIN
-        };
+        let top = self.top();
         let entry = std::mem::take(&mut self.entry);
         if entry != W_NONE {
             let ctx = match entry {
@@ -612,11 +617,7 @@ impl Recorder {
                 self.check(a, peek(s, a), R_HWVEC, pc, false);
             }
         }
-        self.ctx = if self.depth > 0 {
-            self.stack[self.depth - 1].0
-        } else {
-            C_MAIN
-        };
+        self.ctx = self.top();
         let fetched = [0u16, 1, 2].map(|k| peek(s, pc.wrapping_add(k)));
         let op = fetched[0].0;
         let from_rom = fetched[0].1 == V_ROM;
@@ -633,15 +634,9 @@ impl Recorder {
         }
         let b1 = fetched[1].0;
         let ptrs = match d >> 2 & 3 {
-            P_IND => {
-                let w = b1 as u16 | (fetched[2].0 as u16) << 8;
-                Some([w, w & 0xFF00 | (w as u8).wrapping_add(1) as u16])
-            }
-            P_INDY => Some([b1 as u16, b1.wrapping_add(1) as u16]),
-            P_INDX => {
-                let p = b1.wrapping_add(x);
-                Some([p as u16, p.wrapping_add(1) as u16])
-            }
+            P_IND => Some(ind_ptr(u16::from_le_bytes([b1, fetched[2].0]))),
+            P_INDY => Some(zp_ptr(b1)),
+            P_INDX => Some(zp_ptr(b1.wrapping_add(x))),
             _ => None,
         };
         for a in ptrs.into_iter().flatten() {
@@ -666,6 +661,15 @@ impl Recorder {
             bits: s.bits,
         });
         stop
+    }
+
+    /// The innermost context on the stack.
+    fn top(&self) -> u8 {
+        if self.depth > 0 {
+            self.stack[self.depth - 1].0
+        } else {
+            C_MAIN
+        }
     }
 
     fn scan(&mut self, s: &Sys, pc: u16, x: u8, y: u8, t: i64) {

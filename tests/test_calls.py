@@ -10,7 +10,7 @@ from vagrant_moses import memmap as mm
 from vagrant_moses import smc
 from vagrant_moses.machine import Machine, NativeSid
 
-from asm import assemble
+from asm import assemble, place
 
 pytest.importorskip("jennings")
 pytestmark = pytest.mark.skipif(not smc.CALLS, reason="no native call queue")
@@ -49,8 +49,7 @@ def _machine(facts=True):
     m = Machine(
         backend="native", sids={mm.SID_BASE: NativeSid("6581", lambda c, r: 0x40 | r)}
     )
-    code, labels = assemble(SRC, ORG)
-    m.ram[ORG : ORG + len(code)] = code
+    labels = place(m.ram, SRC, ORG)
     rec = smc.Recorder(m, bytes(m.ram))
     tr = smc.Tracer(rec, bytes(TABLE), labels["idle"], WINDOW, facts)
     return m, rec, tr, labels
@@ -209,8 +208,7 @@ def test_a_packed_queue_and_bad_queues():
 
 def test_a_queue_without_a_trace_keeps_no_records():
     m = Machine(backend="native")
-    code, labels = assemble(SRC, ORG)
-    m.ram[ORG : ORG + len(code)] = code
+    labels = place(m.ram, SRC, ORG)
     rec = smc.Recorder(m, bytes(m.ram))
     calls = smc.Calls(rec, [(2, labels["play"], 0)] * 3, labels["idle"])
     m.run(m.reset(labels["idle"]) + 100_000)

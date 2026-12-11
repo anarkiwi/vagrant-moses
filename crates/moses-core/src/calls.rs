@@ -2,9 +2,7 @@
 //! callback per call: each returns to the sentinel, whose trap closes the call's record (when
 //! the trace is armed) and starts the next.
 
-use std::collections::BTreeSet;
-
-use crate::frames::{Event, Intr, Pushed, K_BRK};
+use crate::frames::{Entries, Event, Intr, Pushed, K_BRK};
 use crate::machine::Core;
 use crate::trace::{PH_CALL, PH_NONE};
 
@@ -73,10 +71,8 @@ pub struct Calls {
     ix: Intr,
     cur: u8,
     pub records: Records,
-    /// `(pc, sp)` of each call's entry, the 2-byte return frame pushed.
-    pub entry_sp: BTreeSet<(u16, u8)>,
-    /// `(pc, port dir, port data)` of each call's entry.
-    pub entry_port: BTreeSet<(u16, u8, u8)>,
+    /// The call entries, `sp` after the 2-byte return frame pushed.
+    pub entry: Entries,
 }
 
 impl Calls {
@@ -99,8 +95,7 @@ impl Calls {
             ix: Intr::new(1, sentinel),
             cur: PH_NONE,
             records: Records::default(),
-            entry_sp: BTreeSet::new(),
-            entry_port: BTreeSet::new(),
+            entry: Entries::default(),
         }
     }
 
@@ -139,9 +134,7 @@ impl Calls {
             p.ret = self.ix.pop(core);
         }
         self.ix.nest(core, &p);
-        self.entry_sp.insert((p.at, p.sp));
-        self.entry_port
-            .insert((p.at, core.s.port_dir, core.s.port_data));
+        self.entry.note(p.at, p.sp, &core.s);
     }
 
     /// The sentinel's trap: close the returning call's record and start the next call, or
@@ -162,12 +155,7 @@ impl Calls {
         }
         self.cur = phase;
         let sp0 = core.cpu.sp.wrapping_sub(2);
-        if let Some(tr) = core
-            .s
-            .rec
-            .as_deref_mut()
-            .and_then(|r| r.tracer.as_deref_mut())
-        {
+        if let Some(tr) = core.s.tracer() {
             tr.phase = phase;
             if phase == PH_CALL {
                 tr.sp0 = sp0;
@@ -200,9 +188,7 @@ impl Calls {
         });
         if phase == PH_CALL {
             self.ix.start(now, 0, sp0);
-            self.entry_sp.insert((pc, sp0));
-            self.entry_port
-                .insert((pc, core.s.port_dir, core.s.port_data));
+            self.entry.note(pc, sp0, &core.s);
         }
         true
     }

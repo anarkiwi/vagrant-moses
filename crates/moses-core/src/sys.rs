@@ -12,6 +12,7 @@ use crate::sched::{Sched, E_BADLINE, E_CLEAR_INT, E_EDGE, E_VIC, PHI1};
 use crate::seg::{Segs, END_IO};
 use crate::sid::SidShared;
 use crate::smc::Recorder;
+use crate::trace::Tracer;
 use crate::vic::Vic;
 
 pub const IO: u8 = 255;
@@ -274,13 +275,14 @@ impl Sys {
         );
     }
 
+    /// The SMC recorder's trace, when both are armed.
+    pub fn tracer(&mut self) -> Option<&mut Tracer> {
+        self.rec.as_deref_mut()?.tracer.as_deref_mut()
+    }
+
     /// Hand an I/O access the CPU or a DMA made to the recorder's trace and the host.
     fn observe<H: Host>(&mut self, h: &mut H, addr: u16, value: u8, write: bool) {
-        if let Some(t) = self
-            .rec
-            .as_deref_mut()
-            .and_then(|r| r.tracer.as_deref_mut())
-        {
+        if let Some(t) = self.tracer() {
             t.access(addr, value, write);
         }
         self.flush(h);
@@ -431,7 +433,7 @@ impl Sys {
         let v = if addr > 1 {
             let k = self.map[(addr >> 12) as usize];
             if k == IO {
-                self.seg_cut::<H>();
+                self.seg_cut::<H>(END_IO);
                 if OBS {
                     self.io_read(h, addr)
                 } else {
@@ -443,7 +445,7 @@ impl Sys {
                 self.image(k)[addr as usize]
             }
         } else {
-            self.seg_cut::<H>();
+            self.seg_cut::<H>(END_IO);
             if addr != 0 {
                 port_read(self.port_dir, self.port_data)
             } else {
@@ -458,20 +460,27 @@ impl Sys {
         v
     }
 
+    /// End the open segment for `why` (an `END_*`) when the run feeds the profiler.
     #[inline(always)]
-    fn seg_cut<H: Host>(&mut self) {
+    pub(crate) fn seg_cut<H: Host>(&mut self, why: usize) {
         if H::SEG {
             if let Some(g) = self.seg.as_deref_mut() {
-                g.cut(END_IO);
+                g.cut(why);
             }
         }
+    }
+
+    /// Whether `addr` is in the I/O page as the CPU maps it now.
+    #[inline(always)]
+    fn io_mapped(&self, addr: u16) -> bool {
+        self.io && addr >> 12 == 0xD
     }
 
     /// A CPU write the profiler hashes, cut when it reaches I/O, the port or the REU's
     /// `$FF00` trigger.
     #[inline(always)]
     pub fn seg_write(&mut self, addr: u16, value: u8) {
-        let io = self.io && addr >> 12 == 0xD || addr < 2 || addr == 0xFF00 && self.reu.is_some();
+        let io = self.io_mapped(addr) || addr < 2 || addr == 0xFF00 && self.reu.is_some();
         if let Some(g) = self.seg.as_deref_mut() {
             g.write(addr, value);
             if io {
@@ -483,7 +492,7 @@ impl Sys {
     /// A write as the CPU makes it: I/O writes queue until a write cycle.
     #[inline(always)]
     pub fn wr(&mut self, addr: u16, value: u8) {
-        if self.io && addr >> 12 == 0xD {
+        if self.io_mapped(addr) {
             self.pending.push_back((addr, value));
             return;
         }
@@ -517,7 +526,7 @@ impl<H: Host> Port for BusRef<'_, H> {
     }
 
     fn dma_write(&mut self, addr: u16, value: u8) {
-        if self.s.io && addr >> 12 == 0xD {
+        if self.s.io_mapped(addr) {
             self.s.io_write(self.h, addr, value);
         } else {
             let s = &mut *self.s;
@@ -550,7 +559,7 @@ impl<H: Host> Bus for BusRef<'_, H> {
         if H::SEG {
             s.seg_write(addr, v);
         }
-        if H::EXT && !(s.io && addr >> 12 == 0xD) {
+        if H::EXT && !s.io_mapped(addr) {
             self.h.ext_write(addr, v);
         }
         s.wr(addr, v)

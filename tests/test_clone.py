@@ -15,9 +15,9 @@ pytest.importorskip("jennings")
 
 # pylint: disable=wrong-import-position
 import machine_diff as md
-from asm import assemble
+from asm import IRQ_RETURN, place, timer_irq
+from backends import BACKENDS
 
-BACKENDS = ["python"] + ["native"] * vm.NATIVE
 SID = {"python": PyNativeSid, "native": vm.NativeSid}
 REU_DMA = """
   SEI
@@ -43,7 +43,7 @@ REU_DMA = """
   JMP $0800
 """
 
-TIMER_LOOP = """
+TIMER_LOOP = f"""
   SEI
   LDA #<handler
   STA $0314
@@ -51,31 +51,16 @@ TIMER_LOOP = """
   STA $0315
   LDA #$7F
   STA $DC0D
-  LDA #$00
-  STA $DC04
-  LDA #$10
-  STA $DC05
-  LDA #$81
-  STA $DC0D
-  LDA #$11
-  STA $DC0E
-  CLI
+{timer_irq(0x1000)}  CLI
 loop: INC $C000
   JMP loop
 handler: LDA $DC0D
   INC $D020
-  PLA
-  TAY
-  PLA
-  TAX
-  PLA
-  RTI
-"""
+{IRQ_RETURN}"""
 
 
 def _load(m, source):
-    code, _ = assemble(source, 0x0800)
-    m.ram[0x0800 : 0x0800 + len(code)] = bytes(code)
+    place(m.ram, source, 0x0800)
     return m.reset(0x0800)
 
 

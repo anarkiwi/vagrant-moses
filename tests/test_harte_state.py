@@ -11,13 +11,13 @@ import pytest
 pytest.importorskip("jennings")
 
 import harte  # pylint: disable=wrong-import-position
+from backends import BACKENDS  # pylint: disable=wrong-import-position
 from vagrant_moses import machine as vm  # pylint: disable=wrong-import-position
 
 START = 1000
 FLAGS = 0xCF
 # ANE and LXA take a chip-dependent constant.
 MAGIC = frozenset((0x8B, 0xAB))
-BACKENDS = ["python"] + (["native"] if vm.NATIVE else [])
 
 
 def _cached(op):

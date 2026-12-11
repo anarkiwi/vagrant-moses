@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from device_proxy import Proxy, Scheduling
+
 from vagrant_moses.psid import driven, reference
 
 #: Players whose tunes a survey found reading I/O, by players.tsv name.
@@ -21,12 +23,12 @@ PLAYERS = ("MoN/FutureComposer", "Master_Composer", "Soundmonitor", "CyberTracke
 Access = Tuple[int, int, int, bool]
 
 
-class Logged:
-    """A jennings Python device over a capsule instance, logging each access it is asked."""
+class Logged(Proxy):
+    """A :class:`Proxy` logging each access it is asked."""
 
     def __init__(self, inst, parts, log: List[Access]):
-        self.inst, self.parts, self.log = inst, parts, log
-        self.writes_memory = inst.device.writes_memory
+        super().__init__(inst, parts)
+        self.log = log
 
     # pylint: disable=missing-function-docstring
     def read(self, addr, t, flags):
@@ -38,43 +40,12 @@ class Logged:
         self.log.append((t, addr, v, True))
         self.inst.write(addr, v, t, flags)
 
-    def ready(self, t):
-        return self.inst.ready(t)
-
-    def busy(self, t):
-        return self.inst.busy(t)
-
-    def steal_bound(self, n):
-        return self.inst.device.steal_bound(n)
-
-    def enter(self, t):
-        self.inst.enter(t)
-
-    def leave(self, t, mem):
-        self.inst.leave(t, mem)
-
-    def canon(self, part, t):
-        return self.inst.canon(part, t)
-
-    def save(self):
-        return self.inst.save()
-
-    def load(self, state):
-        self.inst.load(state)
-
     def clone(self):
         return type(self)(self.inst.clone(), self.parts, self.log)
 
 
-class LoggedScheduled(Logged):
+class LoggedScheduled(Scheduling, Logged):
     """:class:`Logged` over a capsule whose ``next_entry`` schedules the calls."""
-
-    # pylint: disable=missing-function-docstring
-    def next_entry(self, t):
-        return self.inst.next_entry(t)
-
-    def entry_regs(self, t):
-        return bytes(self.inst.entry_regs(t))
 
 
 def play_accesses(log, run, driver: range, calls: int) -> List[Access]:
@@ -93,21 +64,9 @@ def _proofs(dev, capsule, run, play, got):
     # pylint: disable=import-outside-toplevel
     from jennings.devices.mpu6502 import MPU
     from jennings.machine import Machine as JMachine
-    from jennings.machine import Part
     from jennings.memory import NativeMemory
 
-    parts = [
-        Part(
-            p.ranges,
-            p.canon_len,
-            inputs=p.inputs,
-            steals=p.steals,
-            controls=p.controls,
-            banks=p.banks,
-            schedules=p.schedules,
-        )
-        for p in dev.parts
-    ]
+    parts = dev.jennings_parts()
     entries = run["entries"]
     period = tuple(b - a for a, b in zip(entries, entries[1:]))
     a, x, y, sp, p = run["regs"]

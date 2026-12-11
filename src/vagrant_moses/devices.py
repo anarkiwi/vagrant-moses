@@ -153,6 +153,26 @@ class Device:
         """A clone of the template."""
         return Instance(self, self.ops.clone(self._dev.ctx))
 
+    def jennings_parts(self) -> list:
+        """:attr:`parts` as ``jennings.machine.Part``, for a jennings Python device."""
+        from jennings.machine import (
+            Part as JPart,
+        )  # pylint: disable=import-outside-toplevel
+
+        return [
+            JPart(
+                p.ranges,
+                p.canon_len,
+                inputs=p.inputs,
+                deps=p.deps,
+                steals=p.steals,
+                controls=p.controls,
+                banks=p.banks,
+                schedules=p.schedules,
+            )
+            for p in self.parts
+        ]
+
     def part_at(self, addr: int) -> int:
         """The index of the part answering ``addr``, or -1."""
         for k, part in enumerate(self.parts):

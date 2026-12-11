@@ -14,7 +14,8 @@ from vagrant_moses import memmap as mm
 from vagrant_moses.machine import Machine
 from vagrant_moses.sid import BUS_TTL, PyNativeSid
 
-from asm import assemble
+from asm import place
+from backends import BACKENDS
 
 pytest.importorskip("jennings")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
@@ -22,7 +23,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
 import thread_machines  # pylint: disable=wrong-import-position
 
 CLASSES = [PyNativeSid] + [vm.NativeSid] * vm.NATIVE
-BACKENDS = ["python"] + ["native"] * vm.NATIVE
 ORG = 0x1000
 
 
@@ -134,8 +134,7 @@ done: JMP done
 
 def _run(backend, dev):
     machine = Machine(sids={mm.SID_BASE: dev}, backend=backend)
-    code, _ = assemble(PROGRAM, ORG)
-    machine.ram[ORG : ORG + len(code)] = code
+    place(machine.ram, PROGRAM, ORG)
     machine.run(machine.reset(ORG) + 4000 + 256 * 1281 * 2)
     return bytes(machine.ram[0xC000:0xC005])
 
@@ -196,8 +195,7 @@ def test_the_sid_is_refused_to_other_threads_while_the_machine_runs():
 
     sid = vm.NativeSid("6581", on_read)
     machine = Machine(sids={mm.SID_BASE: sid}, backend="native")
-    code, _ = assemble("  STA $D400\n  LDA $D419\nl: JMP l\n", ORG)
-    machine.ram[ORG : ORG + len(code)] = code
+    place(machine.ram, "  STA $D400\n  LDA $D419\nl: JMP l\n", ORG)
     machine.run(machine.reset(ORG) + 100)
     assert isinstance(seen[0], RuntimeError) and seen[1] == [(seen[1][0][0], 0, 0)]
     assert sid.drain_writes() == []

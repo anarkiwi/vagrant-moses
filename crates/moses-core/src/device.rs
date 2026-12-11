@@ -25,6 +25,20 @@ pub const CONTROLS: [u16; 11] = [
     0x11, 0x15, 0x17, 0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F,
 ];
 
+/// The CIA answering `addr`, if one does.
+fn cia_at(addr: u16) -> Option<usize> {
+    match addr >> 8 {
+        0xDC => Some(0),
+        0xDD => Some(1),
+        _ => None,
+    }
+}
+
+/// [`Seen::steady`]'s bit for CIA `cia`'s control register `r` (`$0E` or `$0F`).
+fn steady_bit(cia: usize, r: u16) -> u8 {
+    1 << (2 * cia + (r & 1) as usize)
+}
+
 fn is_control(addr: u16) -> bool {
     (0xD000..0xD400).contains(&addr) && CONTROLS.contains(&(addr & 0x3F))
 }
@@ -89,6 +103,19 @@ pub struct HostOp {
 pub struct HostCode {
     pub reads: Vec<bool>,
     pub ops: Vec<HostOp>,
+}
+
+impl Act {
+    /// The value a read-modify-write of `v` writes last (`v` for a read or a write).
+    fn modify(self, v: u8) -> u8 {
+        match self {
+            Act::Inc => v.wrapping_add(1),
+            Act::Dec => v.wrapping_sub(1),
+            Act::Asl => v << 1,
+            Act::Lsr => v >> 1,
+            Act::Read | Act::Write(_) => v,
+        }
+    }
 }
 
 impl HostOp {
@@ -185,14 +212,13 @@ impl Seen {
     /// CIA; a control register write is steady only from and to continuous mode (`old`
     /// `None`, unknown, is not).
     fn wrote(&mut self, addr: u16, value: u8, old: Option<u8>) {
-        if !matches!(addr >> 8, 0xDC | 0xDD) {
+        let Some(cia) = cia_at(addr) else {
             return;
-        }
-        let cia = (addr >> 8 == 0xDD) as usize;
+        };
         match addr & 0x0F {
             0x0D if value & 0x80 != 0 => self.armed[cia] |= value & 0x7F != 0,
             r @ (0x0E | 0x0F) => {
-                let bit = 1 << (2 * cia + (r & 1) as usize);
+                let bit = steady_bit(cia, r);
                 let steady = value & 8 == 0 && old.is_some_and(|o| o & 8 == 0);
                 self.steady = self.steady & !bit | if steady { bit } else { 0 };
             }
@@ -331,6 +357,40 @@ struct Stop<'a, const EXT: bool> {
     seen: Vec<u16>,
 }
 
+impl<'a, const EXT: bool> Stop<'a, EXT> {
+    /// A stop at `play` for a run from `ret`, its RAM `mem`'s when [`Host::EXT`].
+    fn new(play: u16, ret: u16, quiet: &'a [u16], mem: Option<&'a mut dyn ProofMem>) -> Self {
+        Stop {
+            play,
+            hit: None,
+            quiet,
+            pc: ret,
+            timed: false,
+            reads: Vec::new(),
+            wrote: Seen {
+                steady: 0xFF,
+                ..Seen::default()
+            },
+            events: 0,
+            interrupts: 0,
+            mem,
+            seen: if EXT { vec![0; 0x10000] } else { Vec::new() },
+        }
+    }
+
+    /// Run `core` to the stop or `limit`: the stop's hit, whether the run was timed, the
+    /// timed registers read and the writes seen.
+    #[allow(clippy::type_complexity)]
+    fn run(
+        mut self,
+        core: &mut Core,
+        limit: i64,
+    ) -> (Option<(i64, [u8; 4])>, bool, Vec<u16>, Seen) {
+        core.run(&mut self, limit);
+        (self.hit, self.timed, self.reads, self.wrote)
+    }
+}
+
 impl<const EXT: bool> Host for Stop<'_, EXT> {
     const EXT: bool = EXT;
     fn sid_read(&mut self, _dev: usize, _cycle: i64, _reg: u8) -> u8 {
@@ -446,12 +506,11 @@ impl C64 {
             entered: 0,
         };
         dev.seen.armed = [0, 1].map(|i| dev.s.cia[i].icr_mask() != 0);
-        for (bit, (cia, r)) in [(0, 0x0E), (0, 0x0F), (1, 0x0E), (1, 0x0F)]
-            .iter()
-            .enumerate()
-        {
-            if dev.s.cia[*cia].regs[*r] & 8 == 0 {
-                dev.seen.steady |= 1 << bit;
+        for cia in 0..2 {
+            for r in [0x0E, 0x0F] {
+                if dev.s.cia[cia].regs[r as usize] & 8 == 0 {
+                    dev.seen.steady |= steady_bit(cia, r);
+                }
             }
         }
         dev.tidy();
@@ -545,52 +604,17 @@ impl C64 {
         std::mem::swap(&mut self.s, &mut d.core.s);
         let (a, x, y, sp, p) = d.regs;
         d.core.resume(d.ret, c, (a, x, y, sp.wrapping_add(2), p));
-        let hit = match mem {
-            None => {
-                let mut host = Stop::<false> {
-                    play: d.play,
-                    hit: None,
-                    quiet: &d.quiet,
-                    pc: d.ret,
-                    timed: false,
-                    reads: Vec::new(),
-                    wrote: Seen {
-                        steady: 0xFF,
-                        ..Seen::default()
-                    },
-                    events: 0,
-                    interrupts: 0,
-                    mem: None,
-                    seen: Vec::new(),
-                };
-                d.core.run(&mut host, c + DRIVE_LIMIT);
-                (host.hit, host.timed, host.reads, host.wrote)
-            }
+        let (play, ret, limit) = (d.play, d.ret, c + DRIVE_LIMIT);
+        let Driver { core, quiet, .. } = &mut *d;
+        let (hit, timed, reads, seen) = match mem {
+            None => Stop::<false>::new(play, ret, quiet, None).run(core, limit),
             Some(m) => {
-                let s = &mut d.core.s;
+                let s = &mut core.s;
                 (s.port_dir, s.port_data) = (m.read(0), m.read(1));
                 s.remap();
-                let mut host = Stop::<true> {
-                    play: d.play,
-                    hit: None,
-                    quiet: &d.quiet,
-                    pc: d.ret,
-                    timed: false,
-                    reads: Vec::new(),
-                    wrote: Seen {
-                        steady: 0xFF,
-                        ..Seen::default()
-                    },
-                    events: 0,
-                    interrupts: 0,
-                    mem: Some(m),
-                    seen: vec![0; 0x10000],
-                };
-                d.core.run(&mut host, c + DRIVE_LIMIT);
-                (host.hit, host.timed, host.reads, host.wrote)
+                Stop::<true>::new(play, ret, quiet, Some(m)).run(core, limit)
             }
         };
-        let (hit, timed, reads, seen) = hit;
         self.seen.timed |= timed;
         self.seen.armed = [0, 1].map(|i| self.seen.armed[i] | seen.armed[i]);
         self.seen.steady &= seen.steady;
@@ -651,8 +675,7 @@ impl C64 {
     }
 
     pub fn write_at(&mut self, addr: u16, value: u8, t: u64) {
-        let old = matches!(addr >> 8, 0xDC | 0xDD)
-            .then(|| self.s.cia[(addr >> 8 == 0xDD) as usize].regs[(addr & 0x0F) as usize]);
+        let old = cia_at(addr).map(|cia| self.s.cia[cia].regs[(addr & 0x0F) as usize]);
         self.seen.wrote(addr, value, old);
         self.advance(self.cycle(t));
         self.s.io_put(&mut NoHost, addr, value);
@@ -769,20 +792,16 @@ impl C64 {
     fn host(&mut self, ops: &[HostOp], t: u64) {
         for op in ops {
             let at = (t as i64 + op.dt).max(0) as u64;
-            let rmw = |f: fn(u8) -> u8, d: &mut C64| {
-                let v = d.read_at(op.addr, at);
-                d.write_at(op.addr, v, at + 1);
-                d.write_at(op.addr, f(v), at + 2);
-            };
             match op.act {
                 Act::Read => {
                     self.read_at(op.addr, at);
                 }
                 Act::Write(v) => self.write_at(op.addr, v, at),
-                Act::Inc => rmw(|v| v.wrapping_add(1), self),
-                Act::Dec => rmw(|v| v.wrapping_sub(1), self),
-                Act::Asl => rmw(|v| v << 1, self),
-                Act::Lsr => rmw(|v| v >> 1, self),
+                act => {
+                    let v = self.read_at(op.addr, at);
+                    self.write_at(op.addr, v, at + 1);
+                    self.write_at(op.addr, act.modify(v), at + 2);
+                }
             }
         }
     }
@@ -837,13 +856,7 @@ impl C64 {
                     Act::Write(v) => self.write_at(op.addr, v, at),
                     act => {
                         let v = self.read_at(op.addr, at);
-                        let new = match act {
-                            Act::Inc => v.wrapping_add(1),
-                            Act::Dec => v.wrapping_sub(1),
-                            Act::Asl => v << 1,
-                            _ => v >> 1,
-                        };
-                        writes = vec![(op.addr, new), (op.addr, v)];
+                        writes = vec![(op.addr, act.modify(v)), (op.addr, v)];
                     }
                 }
             } else if !read {
@@ -862,14 +875,13 @@ impl C64 {
         if !timed(addr) {
             return false;
         }
-        if !matches!(addr >> 8, 0xDC | 0xDD) {
+        let Some(cia) = cia_at(addr) else {
             return true;
-        }
-        let cia = (addr >> 8 == 0xDD) as usize;
+        };
         let regs = &self.s.cia[cia].regs;
         match addr & 0x0F {
             0x01 => (regs[0x0E] | regs[0x0F]) & 0x02 != 0,
-            r @ (0x0E | 0x0F) => self.seen.steady & 1 << (2 * cia + (r & 1) as usize) == 0,
+            r @ (0x0E | 0x0F) => self.seen.steady & steady_bit(cia, r) == 0,
             _ => true,
         }
     }
@@ -877,8 +889,11 @@ impl C64 {
     /// A [`timed`] register's value reached the program: the chip answering `addr` is seen.
     pub fn observe(&mut self, addr: u16) {
         self.seen.timed = true;
+        if let Some(cia) = cia_at(addr) {
+            self.seen.cia[cia] = true;
+            return;
+        }
         match addr >> 8 {
-            0xDC | 0xDD => self.seen.cia[(addr >> 8 == 0xDD) as usize] = true,
             0xD0..=0xD3 | 0xD8..=0xDB => {}
             _ => {
                 let k = self.specs.iter().find_map(|p| match p.kind {

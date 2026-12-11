@@ -13,7 +13,7 @@ from vagrant_moses.cpu import flat_mpu
 from vagrant_moses.machine import Machine
 from vagrant_moses.sid import PyNativeSid, ResidChip, sid_addresses, sid_at
 
-from asm import assemble
+from asm import assemble, place
 
 pytest.importorskip("pylibresidfp")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
@@ -232,9 +232,8 @@ def test_flat_mpu_reads_the_sids(cls):
 @native
 def test_machine_clone_carries_the_chip():
     pytest.importorskip("jennings")
-    code, _ = assemble(_PROGRAM, 0x1000)
     machine = Machine(sids=_three_sids(vm.NativeSid))
-    machine.ram[0x1000 : 0x1000 + len(code)] = code
+    place(machine.ram, _PROGRAM, 0x1000)
     start = machine.reset(0x1000)
     machine.run(start + 2000)
     fork = machine.clone()

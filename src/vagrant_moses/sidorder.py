@@ -18,6 +18,8 @@ from itertools import combinations, permutations
 
 import numpy as np
 
+from . import memmap as mm
+
 REGS = 25
 GATE, TEST = 0x01, 0x08
 SAW = 0x20
@@ -25,7 +27,7 @@ RATE = 8000.0
 POWER_ON = bytes.fromhex(
     "ff7f7f000000000001000000000000000000000000000000000000000200000002000000010001aa0000000000"
 )
-PAL_CLOCK = 985248
+PAL_CLOCK = mm.PAL.clock_hz
 WRAP = 0x7FFF
 PICK = {
     "ctrl": (4, -1),

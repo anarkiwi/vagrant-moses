@@ -8,7 +8,7 @@ import pytest
 from vagrant_moses import smc
 from vagrant_moses.machine import Machine
 
-from asm import assemble
+from asm import place
 
 pytest.importorskip("jennings")
 pytestmark = pytest.mark.skipif(not smc.FRAMES, reason="no native frames")
@@ -149,13 +149,11 @@ irq:   LDA $DC0D
 idle:  JMP idle
 """
 )
-BRANCHES = {0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0}
 
 
 def _machine(src, frames=True, budget=None):
     m = Machine(backend="native")
-    code, labels = assemble(src, ORG)
-    m.ram[ORG : ORG + len(code)] = code
+    labels = place(m.ram, src, ORG)
     for vec, name in ((0xFFFE, "irq"), (0xFFFA, "nmi")):
         if name in labels:
             m.ram[vec], m.ram[vec + 1] = labels[name] & 0xFF, labels[name] >> 8

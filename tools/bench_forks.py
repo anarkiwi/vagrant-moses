@@ -14,8 +14,7 @@ import time
 
 from tqdm import tqdm
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, "..", "tests")]
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tests"))
 
 # pylint: disable=wrong-import-position
 from bench_machine import HANDLER, IRQ, ORG, SOURCE, TABLE
@@ -23,7 +22,7 @@ from vagrant_moses import Machine, Program, R, run_forks
 from vagrant_moses import memmap as mm
 from vagrant_moses.machine import NATIVE, boot_cycle
 
-from asm import assemble
+from asm import place
 
 
 def base_machine(backend: str, source: str = SOURCE):
@@ -31,8 +30,7 @@ def base_machine(backend: str, source: str = SOURCE):
     with its events cleared."""
     machine = Machine(backend=backend)
     for org, src in ((ORG, source), (IRQ, HANDLER)):
-        code, _ = assemble(src, org)
-        machine.ram[org : org + len(code)] = code
+        place(machine.ram, src, org)
     machine.ram[TABLE : TABLE + 256] = bytes(range(256))
     start = machine.reset(ORG, boot_cycle(False))
     machine.run(start + mm.PAL.clock_hz // 10)

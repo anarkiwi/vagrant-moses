@@ -45,3 +45,22 @@ def assemble(src: str, org: int):
     lines = [line.split(";")[0] for line in src.splitlines()]
     _, labels = _pass(lines, org, {})
     return _pass(lines, org, labels)
+
+
+def place(ram, src: str, org: int):
+    """Assemble ``src`` at ``org`` into ``ram`` (a machine's or a bytearray); its labels."""
+    code, labels = assemble(src, org)
+    ram[org : org + len(code)] = code
+    return labels
+
+
+def timer_irq(latch: int) -> str:
+    """Start CIA 1 timer A continuous from ``latch`` with its interrupt enabled."""
+    return (
+        f"  LDA #${latch & 0xFF:02X}\n  STA $DC04\n  LDA #${latch >> 8:02X}\n  STA $DC05\n"
+        "  LDA #$81\n  STA $DC0D\n  LDA #$11\n  STA $DC0E\n"
+    )
+
+
+#: A KERNAL-vectored handler's exit: restore Y, X and A, then return.
+IRQ_RETURN = "  PLA\n  TAY\n  PLA\n  TAX\n  PLA\n  RTI\n"
