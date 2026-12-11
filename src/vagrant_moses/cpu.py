@@ -18,6 +18,8 @@ from .sid import sid_addresses, sid_at
 _PAGE = 0x1000
 _BANKED_PAGES = (0xA, 0xB, 0xD, 0xE, 0xF)
 _PORT = (mm.CPU_DDR, mm.CPU_PORT)
+#: The I/O block the native core maps as I/O while the port banks it in.
+IO_WINDOW = (mm.IO_BASE, mm.IO_LAST + 1)
 
 
 class NativeBus(Bus):
@@ -52,7 +54,7 @@ class NativeBus(Bus):
             image = self.pages[n]
             rom = image is not None and image is not ram
             native.set_page(n, self._page(n, image) if rom else None)
-        native.io = self.io
+        native.io = IO_WINDOW if self.io else None
 
     def _page(self, n: int, image) -> bytes:
         key = (id(image), n)
@@ -180,7 +182,9 @@ def flat_mpu(
         except ValueError:
             core = NativeMemory(ram)
         mem = NativeBus(core, roms)
-        core.raster_model(ntsc)
+        core.raster_model(
+            mm.VIC_RASTER, mm.VIC_CONTROL_1, 7, timing.cycles_per_line, timing.lines
+        )
         mpu = MPU(memory=core)
         if sids:
             wire_sids(mpu, mem, sids)

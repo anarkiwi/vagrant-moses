@@ -1,7 +1,8 @@
 """Hardware register names per device model, as pure data, and an address lookup.
 
 Each :class:`Device` lists single registers, per-voice groups and mirror windows.
-Names carry the device prefix (``SID_``, ``VIC_``, ``CIA1_``, ``CIA2_``) so they never clash.
+Names carry the device prefix (``SID_``, ``VIC_``, ``CIA1_``, ``CIA2_``) so they never clash;
+:data:`DRIVES` names each disk drive's VIAs, CIA, WD1770 and DOS job queue the same way.
 """
 
 from __future__ import annotations
@@ -89,20 +90,59 @@ VIC = Device(
 )
 
 
-def _cia(number: int, base: int) -> Device:
-    prefix = f"CIA{number}_"
-    names = "PRA PRB DDRA DDRB TALO TAHI TBLO TBHI TOD10 TODSEC TODMIN TODHR SDR ICR CRA CRB"
+CIA_NAMES = (
+    "PRA PRB DDRA DDRB TALO TAHI TBLO TBHI TOD10 TODSEC TODMIN TODHR SDR ICR CRA CRB"
+)
+VIA_NAMES = "PB PA DDRB DDRA T1CL T1CH T1LL T1LH T2CL T2CH SR ACR PCR IFR IER PANH"
+WD1770_NAMES = "STATUS TRACK SECTOR DATA"
+
+
+def _chip(name: str, base: int, names: str, last: int | None = None) -> Device:
+    """Device ``name`` with registers ``names`` from ``base``, repeating through ``last``
+    (default: the registers once)."""
+    n = len(names.split())
     return Device(
-        prefix.rstrip("_"),
-        _entries(base, " ".join(prefix + n for n in names.split())),
+        name,
+        _entries(base, " ".join(f"{name}_{r}" for r in names.split())),
         (),
-        (Mirror(base, base + 0xFF, base, mm.CIA_STRIDE),),
+        (Mirror(base, base + n - 1 if last is None else last, base, n),),
     )
 
 
-CIA1, CIA2 = _cia(1, mm.CIA1_BASE), _cia(2, mm.CIA2_BASE)
+CIA1 = _chip("CIA1", mm.CIA1_BASE, CIA_NAMES, mm.CIA1_BASE + 0xFF)
+CIA2 = _chip("CIA2", mm.CIA2_BASE, CIA_NAMES, mm.CIA2_BASE + 0xFF)
 
 DEVICES = {d.name: d for d in (SID, VIC, CIA1, CIA2)}
+
+#: The DOS job queue in drive RAM: job codes ``JOB0-5``, their ``TRACKk``/``SECTORk``
+#: pairs and the five buffers ``BUF0-4`` a job works on.
+DOS = Device(
+    "DOS",
+    _entries(0, " ".join(f"JOB{k}" for k in range(6)))
+    + _entries(6, " ".join(f"TRACK{k} SECTOR{k}" for k in range(6)))
+    + tuple(Entry(0x300 + 0x100 * k, f"BUF{k}", 0x100) for k in range(5)),
+    (),
+    (Mirror(0, 0x11, 0, 0x12), Mirror(0x300, 0x7FF, 0x300, 0x500)),
+)
+
+#: ``{model: devices}`` of each Commodore disk drive: the 1541's VIAs (repeating every
+#: 16 bytes through their 1 KiB windows), the 1571's VIAs, WD1770 and CIA, the 1581's CIA
+#: and WD1770, and the DOS job queue of the 1541 and 1571.
+DRIVES = {
+    "1541": (
+        _chip("VIA1", 0x1800, VIA_NAMES, 0x1BFF),
+        _chip("VIA2", 0x1C00, VIA_NAMES, 0x1FFF),
+        DOS,
+    ),
+    "1571": (
+        _chip("VIA1", 0x1800, VIA_NAMES, 0x1BFF),
+        _chip("VIA2", 0x1C00, VIA_NAMES, 0x1FFF),
+        _chip("WD", 0x2000, WD1770_NAMES),
+        _chip("CIA", 0x4000, CIA_NAMES),
+        DOS,
+    ),
+    "1581": (_chip("CIA", 0x4000, CIA_NAMES), _chip("WD", 0x6000, WD1770_NAMES)),
+}
 
 
 def device_names(device: Device) -> list[str]:
@@ -130,14 +170,29 @@ def _resolve(device: Device, canon: int) -> Register | None:
     return None
 
 
-def lookup(addr: int) -> Register | None:
+def lookup(addr: int, drive: str | None = None) -> Register | None:
     """The named register ``addr`` decodes to, mirrors resolved; None if unnamed.
 
     ``lookup(0xD5E4)`` is ``Register("SID_V_CTRL", 0, 0xD404)``, the canonical
-    address being the unmirrored register.
+    address being the unmirrored register. ``drive`` (a key of :data:`DRIVES`) looks
+    ``addr`` up in that drive's address space instead of the C64's.
     """
-    for device in DEVICES.values():
+    for device in DEVICES.values() if drive is None else DRIVES[drive]:
         canon = _canonical(device, addr)
         if canon is not None:
             return _resolve(device, canon)
     return None
+
+
+def symbols(drive: str | None = None) -> dict[str, int]:
+    """``{name: address}`` of every register the C64 (or ``drive``) names; a grouped
+    register as ``NAMEk`` per item ``k``."""
+    devices = DEVICES.values() if drive is None else DRIVES[drive]
+    out = {e.name: e.addr for d in devices for e in d.entries}
+    for d in devices:
+        for g in d.groups:
+            for k in range(g.count):
+                out |= {
+                    f"{f}{k}": g.base + k * g.stride + i for i, f in enumerate(g.fields)
+                }
+    return out

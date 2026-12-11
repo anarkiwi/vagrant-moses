@@ -120,3 +120,77 @@ def test_cia_order_matches_memmap():
         assert by_addr[memmap.TB_HI] == "TBHI"
         assert by_addr[memmap.TOD_HR] == "TODHR"
         assert by_addr[memmap.CRB] == "CRB"
+
+
+#: Each drive's register files: (prefix, base, names, last address of its window).
+DRIVE_CHIPS = {
+    "1541": [("VIA1_", 0x1800, regnames.VIA_NAMES, 0x1BFF)]
+    + [("VIA2_", 0x1C00, regnames.VIA_NAMES, 0x1FFF)],
+    "1571": [("VIA1_", 0x1800, regnames.VIA_NAMES, 0x1BFF)]
+    + [
+        ("VIA2_", 0x1C00, regnames.VIA_NAMES, 0x1FFF),
+        ("WD_", 0x2000, "STATUS TRACK SECTOR DATA", 0x2003),
+    ]
+    + [("CIA_", 0x4000, regnames.CIA_NAMES, 0x400F)],
+    "1581": [("CIA_", 0x4000, regnames.CIA_NAMES, 0x400F)]
+    + [("WD_", 0x6000, "STATUS TRACK SECTOR DATA", 0x6003)],
+}
+
+
+@pytest.mark.parametrize("drive", sorted(DRIVE_CHIPS))
+def test_drive_chips_name_every_address_of_their_window(drive):
+    for prefix, base, names, last in DRIVE_CHIPS[drive]:
+        names = names.split()
+        assert len(names) == 4 or len(names) == 16
+        for addr in range(base - 1, last + 2):
+            got = lookup(addr, drive)
+            if base <= addr <= last:
+                canon = base + (addr - base) % len(names)
+                assert got == regnames.Register(
+                    prefix + names[canon - base], None, canon
+                )
+            elif got is not None:
+                assert not got.name.startswith(prefix), hex(addr)
+
+
+def test_drive_via_register_order():
+    assert lookup(0x1C00, "1541") == regnames.Register("VIA2_PB", None, 0x1C00)
+    assert lookup(0x1C0D, "1541").name == "VIA2_IFR"
+    assert lookup(0x1C1E, "1541") == regnames.Register("VIA2_IER", None, 0x1C0E)
+    assert lookup(0x180F, "1571").name == "VIA1_PANH"
+    assert lookup(0x400D, "1581").name == "CIA_ICR"
+    assert lookup(0x1800, "1581") is None and lookup(0x2000, "1541") is None
+
+
+@pytest.mark.parametrize("drive", ["1541", "1571"])
+def test_dos_job_queue(drive):
+    for k in range(6):
+        assert lookup(k, drive) == regnames.Register(f"JOB{k}", None, k)
+        assert lookup(6 + 2 * k, drive).name == f"TRACK{k}"
+        assert lookup(7 + 2 * k, drive).name == f"SECTOR{k}"
+    assert lookup(0x12, drive) is None
+    for k in range(5):
+        for off in (0, 0x80, 0xFF):
+            base = 0x300 + 0x100 * k
+            assert lookup(base + off, drive) == regnames.Register(f"BUF{k}", None, base)
+    assert lookup(0x2FF, drive) is None and lookup(0x800, drive) is None
+    assert lookup(0, "1581") is None
+
+
+def test_symbols():
+    c64 = regnames.symbols()
+    assert c64["VIC_EXTCOL"] == 0xD020 and c64["CIA2_ICR"] == 0xDD0D
+    assert c64["SID_V_CTRL0"] == 0xD404 and c64["SID_V_CTRL2"] == 0xD412
+    assert len(c64) == len(all_registers())
+    assert all(lookup(a).canonical == a for a in c64.values())
+    drive = regnames.symbols("1571")
+    assert (
+        drive["WD_DATA"] == 0x2003
+        and drive["CIA_CRB"] == 0x400F
+        and drive["BUF4"] == 0x700
+    )
+    assert drive["SECTOR5"] == 0x11 and drive["VIA2_PANH"] == 0x1C0F
+    assert all(lookup(a, "1571").name == n for n, a in drive.items())
+    assert set(regnames.symbols("1581")) == {
+        "CIA_" + n for n in regnames.CIA_NAMES.split()
+    } | {"WD_" + n for n in regnames.WD1770_NAMES.split()}

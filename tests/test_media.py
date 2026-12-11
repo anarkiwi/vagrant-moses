@@ -14,7 +14,7 @@ import zipfile
 import pytest
 
 from mediagen import LOCKED_PRG, PRG, SEQ, build_disk, build_t64
-from vagrant_moses import cli
+from vagrant_moses import cli, media
 from vagrant_moses.media import (
     GEOMETRIES,
     GEOMETRY_BY_SIZE,
@@ -257,3 +257,19 @@ def test_cli(tmp_path, capsys):
     (src / "bad.d64").write_bytes(b"short")
     assert cli.main(["media", "extract", str(src), "-o", str(tmp_path / "o2")]) == 1
     assert "ERROR bad.d64" in capsys.readouterr().err
+
+
+def test_charsets():
+    assert media.decode_text(b"HELLO, World 1!", "ascii") == "HELLO, World 1!"
+    assert media.decode_text(b"HELLO, World 1!") == "hello, wORLD 1!"
+    assert media.decode_text(b"\xc8\xc9\x00\x7f\xa0") == "HI..."
+    assert (
+        media.decode_text(bytes([8, 9, 0x20, 0x30, 0x00, 0x88, 0x49, 0x60]), "screen")
+        == "hi 0@hI."
+    )
+    for name, chars in media.CHARSETS.items():
+        assert len(chars) == 256, name
+        assert set(chars) <= {chr(c) for c in range(0x20, 0x7F)}, name
+    assert media.SCREEN[:0x80] == media.SCREEN[0x80:]
+    with pytest.raises(KeyError):
+        media.decode_text(b"", "ebcdic")
