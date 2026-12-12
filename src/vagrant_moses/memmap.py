@@ -45,6 +45,11 @@ CIA2_TIMER_A_LO, CIA2_TIMER_A_HI = CIA2_BASE + TA_LO, CIA2_BASE + TA_HI
 CIA2_TIMER_B_LO, CIA2_TIMER_B_HI = CIA2_BASE + TB_LO, CIA2_BASE + TB_HI
 CIA2_ICR, CIA2_CRA, CIA2_CRB = CIA2_BASE + ICR, CIA2_BASE + CRA, CIA2_BASE + CRB
 
+# --- KERNAL and BASIC RAM -------------------------------------------------------
+TXTTAB, VARTAB, ARYTAB, STREND = 0x2B, 0x2D, 0x2F, 0x31  # BASIC program pointers
+SAL, EAL = 0xAC, 0xAE  # KERNAL LOAD/SAVE start and end pointers
+PALNTS = 0x02A6  # KERNAL video standard flag: 1 PAL, 0 NTSC
+
 # --- interrupt vectors --------------------------------------------------------
 RAM_IRQ_VECTOR_LO, RAM_IRQ_VECTOR_HI = 0x0314, 0x0315  # CINV
 RAM_BRK_VECTOR_LO, RAM_BRK_VECTOR_HI = 0x0316, 0x0317  # CBINV
