@@ -24,7 +24,6 @@ from pebble import ProcessPool
 from pysidtracker.errors import SidError
 from pysidtracker.header import parse_sid_header
 from pysidtracker.image import SidImage
-from pysidtracker.oracle import PAL_FLAG
 from pysidtracker.poweron import ram_pattern
 from tqdm import tqdm
 
@@ -50,7 +49,7 @@ def sidfile(data):
     if not tune.load:
         return None
     img = ram_pattern()
-    img[PAL_FLAG] = int(not h.is_ntsc)
+    img[mm.PALNTS] = int(not h.is_ntsc)
     img[tune.load : tune.end] = tune.image
     return (
         h.magic.decode(),
