@@ -14,6 +14,7 @@ from deity_informant import NATIVE, trace, wholeprog  # noqa: E402
 from deity_informant.smc import oracle  # noqa: E402
 
 from vagrant_moses import machine as vm  # noqa: E402
+from vagrant_moses import memmap as mm  # noqa: E402
 from vagrant_moses.bus import port_read  # noqa: E402
 from vagrant_moses.c64 import poweron_ram, psid_iomap  # noqa: E402
 from vagrant_moses.lift import host as c64  # noqa: E402
@@ -351,8 +352,9 @@ def test_basic_boot_runs_the_program_with_the_song(real, song, ntsc):
     img[0x0801 : 0x0801 + len(prog)] = prog
     boot = c64.boot(img, 0x0801, 0x0801 + len(prog), 0, song, ntsc, "BASIC", roms=real)
     end = (0x0801 + len(prog)).to_bytes(2, "little")
-    assert boot.image[0x2B:0x2D] == b"\x01\x08" and boot.image[0x2D:0x2F] == end
-    assert boot.image[0x02A6] == (not ntsc) and boot.init == (0xBF55, song - 1)
+    assert boot.image[mm.TXTTAB : mm.VARTAB] == b"\x01\x08"
+    assert boot.image[mm.VARTAB : mm.ARYTAB] == end
+    assert boot.image[mm.PALNTS] == (not ntsc) and boot.init == (0xBF55, song - 1)
     assert boot.roms[0xA000] != real[0xA000] and real[0xA000] == c64.real_roms()[0xA000]
     o = MachineOracle(boot.image, ntsc=ntsc, roms=boot.roms, backend="python")
     o.run([], frames=5, **boot.run_kw())
@@ -468,12 +470,12 @@ def test_psid_boot_environment():
     img[0xFFF0:] = b"\xaa" * 16
     boot = c64.boot(img, 0xFFF0, 0x10000, 0xFFF0, 3, ntsc=True, kind="PSID", cia=False)
     assert (
-        boot.image[0x2D:0x33] == bytes(6)
-        and boot.image[0xAC:0xB0] == b"\xf0\xff\x00\x00"
+        boot.image[mm.VARTAB : mm.STREND + 2] == bytes(6)
+        and boot.image[mm.SAL : mm.EAL + 2] == b"\xf0\xff\x00\x00"
     )
     assert (
         boot.image[0x0200:0x0210] == bytes(16)
-        and boot.image[0x02A6] == 0
+        and boot.image[mm.PALNTS] == 0
         and not boot.roms
     )
     assert (

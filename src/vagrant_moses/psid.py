@@ -348,7 +348,7 @@ def psid_boot_image(kind, load, end, init, ntsc=False, image=None, sentinel=None
             raise RomFetchError("poweron: unavailable (offline, not cached)")
         for addr, data in runs:
             img[addr : addr + len(data)] = data
-    img[_need("pysidtracker.oracle").PAL_FLAG] = 0 if ntsc else 1
+    img[mm.PALNTS] = 0 if ntsc else 1
     vectors = {"BASIC": (), "RSID": (PSID_IRQ_EXIT,)}.get(
         kind, (PSID_IRQ_EXIT, PSID_JAM, PSID_JAM)
     )

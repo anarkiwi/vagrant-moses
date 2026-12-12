@@ -27,7 +27,6 @@ from vagrant_moses import memmap as mm  # noqa: E402
 from vagrant_moses.machine import Machine  # noqa: E402
 
 SENTINEL = 0xCFF0
-PAL_FLAG = 0x02A6
 #: A booted-KERNAL stand-in: runs across zero page, the stack, the vectors and a tune.
 RUNS = [(0x0002, b"\x11\x22\x33"), (0x0100, bytes(range(64))), (0x0300, b"\xa5" * 0x60)]
 RUNS += [(0x1010, b"\x5a\x5b"), (0xA000, b"\xee" * 16)]
@@ -166,9 +165,11 @@ def test_boot_image_defaults_to_poweron_ram():
     ram = c64.poweron_ram()
     assert got[:0x3FF] != ram[:0x3FF]
     assert got[0x0400:] == ram[0x0400:]
-    assert got[PAL_FLAG] == 0
+    assert got[mm.PALNTS] == 0
     assert c64.read_vector(got, c64.NMI_VEC[0]) == psid.PSID_JAM
-    assert [c64.read_vector(got, a) for a in (0x2D, 0x2F, 0x31, 0xAE)] == [0x1000] * 4
+    assert [
+        c64.read_vector(got, a) for a in (mm.VARTAB, mm.ARYTAB, mm.STREND, mm.EAL)
+    ] == [0x1000] * 4
 
 
 def test_unknown_kind_is_refused():
@@ -182,7 +183,7 @@ def test_rsid_offline_raises(monkeypatch):
     monkeypatch.setattr(psid, "poweron_writes", lambda: None)
     with pytest.raises(roms.RomFetchError):
         psid.psid_boot_image("RSID", 0x1000, 0x1010, 0x1000)
-    assert psid.psid_boot_image("PSID", 0x1000, 0x1010, 0x1000)[PAL_FLAG] == 1
+    assert psid.psid_boot_image("PSID", 0x1000, 0x1010, 0x1000)[mm.PALNTS] == 1
 
 
 @pytest.mark.roms
