@@ -26,17 +26,17 @@ vagrant-moses = "vagrant_moses.cli:main"
 [project.optional-dependencies]
 cli = ["tqdm>=4"]
 # flat_mpu steps jennings' native 6510; the Python Machine and KernalHost cloudchaymber's P-Code one.
-cpu = ["jennings>=0.38.0", "cloudchaymber>=0.3.0"]
+cpu = ["jennings>=0.38.1", "cloudchaymber>=0.3.0"]
 # vagrant_moses.sidorder judges envelopes with libresidfp.
 sidorder = ["numpy>=1.23", "pylibresidfp>=0.6.1", "tqdm"]
 # vagrant_moses.psid: a PSID under sidplayfp's driver (pysidtracker) as jennings' proofs see it.
-psid = ["jennings>=0.38.0", "pysidtracker>=0.65.0"]
+psid = ["jennings>=0.38.1", "pysidtracker>=0.65.0"]
 # vagrant_moses.cgen lifts C64 programs to C with deity-informant.
 cgen = ["deity-informant>=0.77.0"]
 # vagrant_moses.lift: the C64 host, machine description and oracle of deity-informant's lifter.
 lift = [
     "deity-informant>=0.77.0",
-    "jennings>=0.38.0",
+    "jennings>=0.38.1",
     "cloudchaymber>=0.3.0",
     "numpy>=1.23",
     "pylibresidfp>=0.6.1",
@@ -45,7 +45,7 @@ lift = [
 ]
 dev = [
     "tqdm>=4",
-    "jennings>=0.38.0",
+    "jennings>=0.38.1",
     "cloudchaymber>=0.3.0",
     "numpy>=1.23",
     "pylibresidfp>=0.6.1",
