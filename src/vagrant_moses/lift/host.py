@@ -19,7 +19,7 @@ import numpy as np
 import pylibresidfp
 import zstandard
 from deity_informant import wholeprog
-from deity_informant.lifter import unpack_status
+from cloudchaymber.isa import unpack_status
 from deity_informant.records import HALTS as _HALTS
 from deity_informant.records import NESTED as _NESTED
 from deity_informant.records import PHASES as _PHASES
