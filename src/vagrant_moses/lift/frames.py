@@ -11,7 +11,7 @@ from functools import cached_property
 
 import numpy as np
 from deity_informant import wholeprog
-from deity_informant.lifter import unpack_status
+from cloudchaymber.isa import unpack_status
 from deity_informant.records import START as _START
 
 from . import host as c64

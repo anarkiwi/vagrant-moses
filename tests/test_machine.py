@@ -119,7 +119,7 @@ def _vector(name, vec=mm.RAM_IRQ_VECTOR_LO):
 
 
 def test_every_opcode_takes_its_documented_cycles():
-    from deity_informant import CYCLETIME, EXTRACYCLES
+    from jennings.devices.mpu6502 import MPU
     from jennings.opcodes import OPCODES
 
     for op in range(256):
@@ -130,10 +130,10 @@ def test_every_opcode_takes_its_documented_cycles():
         fetch = next(i for i, k in enumerate(ents) if k in vm.FETCHES or k == BR)
         base = 1 + fetch - (X2 in ents)
         if kind == "branch":
-            assert (base, EXTRACYCLES[op]) == (2, 2)
+            assert (base, MPU.extracycles[op]) == (2, 2)
         else:
-            assert base == CYCLETIME[op], hex(op)
-            assert (X2 in ents) == bool(EXTRACYCLES[op]), hex(op)
+            assert base == MPU.cycletime[op], hex(op)
+            assert (X2 in ents) == bool(MPU.extracycles[op]), hex(op)
         assert 0 <= exec_at < len(ents) or OPCODES[op][0] in ("BRK", "ANE")
 
 
