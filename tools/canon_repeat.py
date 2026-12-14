@@ -39,6 +39,7 @@ class Recorder(Scheduling, Proxy):
 def _orbit(psid: bytes, calls: int, mask: Optional[int]):
     """``(end, states, seen)`` of the closure with part ``mask``'s bytes held constant."""
     # pylint: disable=import-outside-toplevel
+    from awhbitahl.native import mpu_of
     from jennings.machine import Machine
 
     from vagrant_moses.devices import Device
@@ -50,7 +51,7 @@ def _orbit(psid: bytes, calls: int, mask: Optional[int]):
     rec = Recorder(dev.instance(), dev.jennings_parts(), seen, mask)
     wrapped = Machine([rec], machine.period, machine.entry)
     mpu = states[0]
-    end, n, _, _ = mpu.orbit(
+    end, n, _, _ = mpu_of(mpu).orbit(
         play, mpu.a, 2_000_000, calls, volatile=wrapped.volatile(), machine=wrapped
     )
     return end, int(n), seen

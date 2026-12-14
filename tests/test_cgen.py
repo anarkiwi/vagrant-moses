@@ -398,7 +398,7 @@ def mos_build(name, c, h):
         ).returncode
     ):
         pytest.skip("needs Docker and the llvm-mos image")
-    from jennings.coverage.elf import (
+    from awhbitahl.coverage.elf import (
         load_elf,
     )  # pylint: disable=import-outside-toplevel
 

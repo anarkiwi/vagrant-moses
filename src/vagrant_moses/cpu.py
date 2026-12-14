@@ -2,9 +2,8 @@
 
 :func:`flat_mpu` is the cheap alternative to the cycle-exact
 :class:`~vagrant_moses.machine.Machine`: a banked :class:`~vagrant_moses.bus.Bus`
-whose VIC raster reads follow the cycle counter, so raster spin loops exit. On a
-jennings wheel it runs on the native core (``jennings.memory.NATIVE``); otherwise,
-or with ``native=False``, on the pure-Python engine.
+whose VIC raster reads follow the cycle counter, so raster spin loops exit. It runs on
+jennings' native core.
 """
 
 from __future__ import annotations
@@ -154,55 +153,38 @@ def flat_mpu(
     ``mem._subject`` is the :class:`Bus` (``bits``, ``io``, ``ram``).
     ``$D011``/``$D012`` read the beam at the cycle counter on a PAL or NTSC frame.
 
-    Both engines present an instruction's data accesses only, without the NMOS dummy ones.
+    It presents an instruction's data accesses only, without the NMOS dummy ones.
 
-    ``native`` selects the engine: ``None`` follows ``jennings.memory.NATIVE``,
-    ``False`` forces the pure-Python one and ``True`` requires the native core.
-    ``ram`` is the live RAM on both engines: the native core runs directly on it,
-    without copying, when it is a writable contiguous address-space buffer (a ``bytearray``).
-    Any other buffer (``bytes``, another length) is copied in once and the native
-    memory owns the RAM afterwards: reach it through ``mem[...]`` or ``mem.ram``.
+    ``native`` may be None or True: the core is jennings' native one, and ``False`` (the
+    pure-Python engine jennings no longer has) raises :class:`ValueError`. ``ram`` is the
+    live RAM: the core runs directly on it, without copying, when it is a writable
+    contiguous address-space buffer (a ``bytearray``). Any other buffer (``bytes``, another
+    length) is copied in once and the native memory owns the RAM afterwards: reach it
+    through ``mem[...]`` or ``mem.ram``.
     """
+    if native is False:
+        raise ValueError(
+            "flat_mpu runs on jennings' native core only; for a Python reference use "
+            "Machine(backend='python'), for the native machine Machine(backend='native')"
+        )
     try:
         # pylint: disable=import-outside-toplevel
         from jennings.devices.mpu6502 import MPU
-        from jennings.memory import NATIVE, NativeMemory, ObservableMemory
+        from jennings.memory import NativeMemory
     except ImportError as exc:
         raise ImportError(
             "flat_mpu runs on jennings: pip install vagrant-moses[cpu]"
         ) from exc
-    if native and not NATIVE:
-        raise ImportError("jennings was installed without its native core")
-    if native is None:
-        native = NATIVE
     timing = mm.video(ntsc)
-    if native:
-        try:
-            core = NativeMemory(ram, share=True)
-        except ValueError:
-            core = NativeMemory(ram)
-        mem = NativeBus(core, roms)
-        core.raster_model(
-            mm.VIC_RASTER, mm.VIC_CONTROL_1, 7, timing.cycles_per_line, timing.lines
-        )
-        mpu = MPU(memory=core)
-        if sids:
-            wire_sids(mpu, mem, sids)
-        return mpu, mem
-    bus = Bus(ram, roms)
-    mem = ObservableMemory(subject=bus)
-    mpu = MPU(memory=mem)
-    mpu.bus_dummies = False
-
-    def raster(addr):
-        if not bus.io:
-            return None
-        line = mpu.processorCycles // timing.cycles_per_line % timing.lines
-        if addr == mm.VIC_RASTER:
-            return line & 0xFF
-        return ram[mm.VIC_CONTROL_1] & 0x7F | (line >> 8) << 7
-
-    mem.subscribe_to_read((mm.VIC_CONTROL_1, mm.VIC_RASTER), raster)
+    try:
+        core = NativeMemory(ram, share=True)
+    except ValueError:
+        core = NativeMemory(ram)
+    mem = NativeBus(core, roms)
+    core.raster_model(
+        mm.VIC_RASTER, mm.VIC_CONTROL_1, 7, timing.cycles_per_line, timing.lines
+    )
+    mpu = MPU(memory=core)
     if sids:
         wire_sids(mpu, mem, sids)
     return mpu, mem

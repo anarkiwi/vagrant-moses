@@ -1,10 +1,13 @@
-"""The native core against the Python engine on the same program."""
+"""The native core against cloudchaymber's P-Code MPU on the same banked bus and program."""
 
 from __future__ import annotations
 
 import pytest
+from cloudchaymber.vm import PcodeMPU
+from jennings.memory import ObservableMemory
 
 from vagrant_moses import memmap as mm
+from vagrant_moses.bus import Bus
 from vagrant_moses.cpu import flat_mpu, run_to_rts
 
 from asm import assemble
@@ -51,12 +54,37 @@ sub:   INC $2011
 """
 
 
+def _reference(ram):
+    """``(mpu, mem)``: the P-Code MPU over ``ram`` behind a :class:`Bus`, its raster reads
+    following the cycle counter as :func:`flat_mpu`'s do, without dummy bus accesses."""
+    bus = Bus(ram, None)
+    mem = ObservableMemory(subject=bus)
+    mpu = PcodeMPU(memory=mem)
+    mpu.bus_dummies = False
+    timing = mm.PAL
+
+    def raster(addr):
+        if not bus.io:
+            return None
+        line = mpu.processorCycles // timing.cycles_per_line % timing.lines
+        if addr == mm.VIC_RASTER:
+            return line & 0xFF
+        return ram[mm.VIC_CONTROL_1] & 0x7F | (line >> 8) << 7
+
+    mem.subscribe_to_read((mm.VIC_CONTROL_1, mm.VIC_RASTER), raster)
+    return mpu, mem
+
+
+def _mpu(ram, native):
+    return flat_mpu(ram) if native else _reference(ram)
+
+
 def _run(native):
     code, _ = assemble(PROGRAM, CODE)
     ram = bytearray(0x10000)
     ram[0], ram[1] = mm.DDR_DEFAULT, mm.BANK_DEFAULT
     ram[CODE : CODE + len(code)] = code
-    mpu, mem = flat_mpu(ram, native=native)
+    mpu, mem = _mpu(ram, native)
     ram = mem._subject.ram
     ram[0x01FF], ram[0x01FE], mpu.sp = 0x00, 0x00, 0xFD
     log = []
@@ -114,7 +142,7 @@ def test_run_to_rts_matches_step_loop():
         ram = bytearray(0x10000)
         ram[0], ram[1] = mm.DDR_DEFAULT, mm.BANK_DEFAULT
         ram[CODE : CODE + len(code)] = code
-        mpu, mem = flat_mpu(ram, native=native)
+        mpu, mem = _mpu(ram, native)
         run_to_rts(mpu, mem, CODE, 0, 10000)
         results.append(
             (

@@ -63,6 +63,7 @@ def _proofs(dev, capsule, run, play, got):
     calls are those the reference ran, at the entries the device schedules."""
     # pylint: disable=import-outside-toplevel
     from jennings.devices.mpu6502 import MPU
+    from awhbitahl.native import mpu_of
     from jennings.machine import Machine as JMachine
     from jennings.memory import NativeMemory
 
@@ -76,7 +77,7 @@ def _proofs(dev, capsule, run, play, got):
         mpu = MPU(memory=NativeMemory(bytes(run["ram"])))
         mpu.x, mpu.y, mpu.sp, mpu.p = x, y, sp, p
         machine = JMachine([device], period, entry=entries[0])
-        end, states, acc, edges = mpu.orbit(
+        end, states, acc, edges = mpu_of(mpu).orbit(
             play,
             a,
             2_000_000,

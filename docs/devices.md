@@ -295,7 +295,7 @@ machine's (needs pysidtracker and jennings with devices).
    (`driver`): the CPU runs sidplayfp's driver between calls and schedules each entry,
    with its registers. `tools/schedule_check.py` checks both, call by call, against the
    reference run.
-3. jennings' `NativeMPU.orbit` runs the calls from play's first state. It does so twice:
+3. awhbitahl's orbit (`awhbitahl.native.mpu_of(mpu).orbit`) runs the calls from play's first state. It does so twice:
    with the device behind a logging Python wrapper, and with the capsule directly.
 4. Every access the proof makes to the device must equal play's on the machine, cycle and
    value, and the two proofs must agree.

@@ -109,7 +109,8 @@ class KernalHost:
         self.ram = ram
         if mpu is None:
             try:
-                from jennings.devices.mpu6502 import MPU
+                # pylint: disable-next=import-outside-toplevel
+                from cloudchaymber.vm import PcodeMPU as MPU
             except ImportError as exc:
                 raise ImportError(
                     "KernalHost needs a 6510 core: pip install vagrant-moses[cpu]"

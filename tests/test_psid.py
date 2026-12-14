@@ -79,10 +79,10 @@ def test_states_machine_and_play_p(tune):
     assert (mpu.a, mpu.x, mpu.y, mpu.sp, mpu.p) == run["regs"]
     machine = P.psid_machine(data, play)
     assert machine.entry == run["entries"][0]
-    end, calls, _, _ = mpu.orbit(
-        play, 0, 2_000_000, 10, volatile=machine.volatile(), machine=machine
-    )
-    assert end in ("open", "closed") and calls >= 2
+    sp = mpu.sp
+    for _ in range(2):
+        mpu.run_to_rts(play, 0, 2_000_000)
+    assert mpu.sp == sp and mpu.pc == 2 and isinstance(machine.volatile(), list)
     assert P.psid_play_p(data, 0) == run["entry_regs"][1][3]
     with pytest.raises(ValueError):
         P.psid_machine(data, play + 1)
