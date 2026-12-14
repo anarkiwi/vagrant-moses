@@ -1,4 +1,4 @@
-"""Bench ``flat_mpu`` + ``run_to_rts``: Python engine vs native core, in Mcycles/s.
+"""Bench ``flat_mpu`` + ``run_to_rts`` on jennings' native core, in Mcycles/s.
 
 The routine is a playroutine shape: spin on ``$D012`` until a raster line, update
 SID registers, return. It is called back to back until the cycle budget is spent.
@@ -38,16 +38,15 @@ mix:   LDA $2000,X
 """
 
 
-def bench(native: bool, budget: int) -> float:
+def bench(budget: int) -> float:
     """Mcycles/s running :data:`PLAY` repeatedly for ``budget`` cycles."""
     code, _ = assemble(PLAY, CODE)
     ram = bytearray(0x10000)
     ram[mm.CPU_DDR], ram[mm.CPU_PORT] = mm.DDR_DEFAULT, mm.BANK_DEFAULT
     ram[CODE : CODE + len(code)] = code
-    mpu, mem = flat_mpu(ram, native=native)
-    name = "native" if native else "python"
+    mpu, mem = flat_mpu(ram)
     start = time.perf_counter()
-    with tqdm(total=budget, desc=name, unit="cyc", unit_scale=True) as bar:
+    with tqdm(total=budget, desc="native", unit="cyc", unit_scale=True) as bar:
         while mpu.processorCycles < budget:
             before = mpu.processorCycles
             run_to_rts(mpu, mem, CODE, 0, mm.PAL.cycles_per_frame * 2)
@@ -56,12 +55,11 @@ def bench(native: bool, budget: int) -> float:
 
 
 def main() -> None:
-    """Run both backends and print Mcycles/s and the speed-up."""
+    """Print the native core's Mcycles/s."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cycles", type=int, default=20_000_000)
     args = ap.parse_args()
-    py, nat = bench(False, args.cycles), bench(True, args.cycles)
-    print(f"python {py:.2f} Mcycles/s  native {nat:.2f} Mcycles/s  x{nat / py:.0f}")
+    print(f"native {bench(args.cycles):.2f} Mcycles/s")
 
 
 if __name__ == "__main__":

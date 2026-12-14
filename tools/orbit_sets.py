@@ -2,7 +2,7 @@
 """Each PSID's plain orbit on ``vagrant_moses.psid``'s machine: its end and access/edge sets.
 
 ``orbit_sets.py LIST OUT [--limit N] [--jobs N]`` writes per path the end, the calls, and the
-SHA-256 of the access and edge bitmaps ``NativeMPU.orbit`` gives, so two builds' runs compare
+SHA-256 of the access and edge bitmaps ``awhbitahl.native.MPU.orbit`` gives, so two builds' runs compare
 set for set (``--compare A B`` lists the paths whose sets differ).
 """
 
@@ -23,6 +23,7 @@ def sets(path: str, limit: int) -> dict:
     """One path's record."""
     # pylint: disable=import-outside-toplevel
     from vagrant_moses.psid import psid_machine, psid_states
+    from awhbitahl.native import mpu_of
 
     rec: dict = {"path": path}
     try:
@@ -30,7 +31,7 @@ def sets(path: str, limit: int) -> dict:
         play, states = psid_states(psid)
         machine = psid_machine(psid, play)
         mpu = states[0]
-        end, calls, acc, edges = mpu.orbit(
+        end, calls, acc, edges = mpu_of(mpu).orbit(
             play, mpu.a, MAX_CYCLES, limit, volatile=machine.volatile(), machine=machine
         )
         rec.update(end=end, calls=int(calls))

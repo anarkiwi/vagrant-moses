@@ -355,11 +355,11 @@ def test_sys_addr_missing(mem):
         sys_addr(mem)
 
 
-def test_missing_jennings(monkeypatch, tmp_path):
+def test_missing_cpu(monkeypatch, tmp_path):
     real = builtins.__import__
 
     def fake(name, *args, **kwargs):
-        if name.startswith("jennings"):
+        if name.startswith("cloudchaymber"):
             raise ImportError(name)
         return real(name, *args, **kwargs)
 
@@ -369,9 +369,9 @@ def test_missing_jennings(monkeypatch, tmp_path):
 
 
 def test_injected_mpu_runs_on_the_host_bus(tmp_path):
-    from jennings.devices.mpu6502 import MPU  # pylint: disable=import-outside-toplevel
+    from cloudchaymber.vm import PcodeMPU  # pylint: disable=import-outside-toplevel
 
-    mpu = MPU()
+    mpu = PcodeMPU()
     host = KernalHost(tmp_path, mpu=mpu)
     mpu.memory = host.bus
     run(host, lda(0x2A) + jsr("CHROUT"))

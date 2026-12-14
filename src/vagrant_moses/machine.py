@@ -1,7 +1,8 @@
 """A cycle-exact C64: a 6510 on the :class:`~vagrant_moses.bus.Bus` with the VIC-II and two CIAs.
 
 :class:`Machine` mirrors libsidplayfp's ``MOS6510`` cycle tables, RDY stalls and
-interrupt delay over jennings (the ``cpu`` extra). SID chips are pluggable devices;
+interrupt delay; its Python reference steps cloudchaymber's P-Code MPU on its own bus (the
+``cpu`` extra). SID chips are pluggable devices;
 every interrupt raise, entry and RTI is reported to ``on_event``.
 """
 
@@ -84,20 +85,18 @@ _PREFIX = {
 }
 
 
-def _jennings():
+def _cpu():
+    """The Python machine's CPU, cloudchaymber's P-Code MPU on this machine's own bus, and
+    jennings' opcode tables."""
     try:
-        from jennings.devices.mpu6502 import (
-            MPU,
-        )  # pylint: disable=import-outside-toplevel
-        from jennings.opcodes import (
-            MEM_MODES,
-            OPCODES,
-        )  # pylint: disable=import-outside-toplevel
+        # pylint: disable=import-outside-toplevel
+        from cloudchaymber.vm import PcodeMPU
+        from jennings.opcodes import MEM_MODES, OPCODES
     except ImportError as exc:
         raise ImportError(
             "the cycle-exact machine runs on jennings: pip install vagrant-moses[cpu]"
         ) from exc
-    return MPU, MEM_MODES, OPCODES
+    return PcodeMPU, MEM_MODES, OPCODES
 
 
 def opcode_layout(op: int) -> Tuple[Tuple[int, ...], int, str]:
@@ -107,7 +106,7 @@ def opcode_layout(op: int) -> Tuple[Tuple[int, ...], int, str]:
     the kind is ``"rmw"``, ``"absx"``/``"absy"``/``"indy"`` (page-cross skip),
     ``"branch"`` or ``""``.
     """
-    _, mem_modes, opcodes = _jennings()
+    _, mem_modes, opcodes = _cpu()
     mn, mode = opcodes[op]
     if mn == "JAM":
         return (HALT,), -1, ""
@@ -143,7 +142,7 @@ def opcode_layout(op: int) -> Tuple[Tuple[int, ...], int, str]:
 
 
 def _layouts():
-    opcodes = _jennings()[2]
+    opcodes = _cpu()[2]
     out = []
     for op in range(256):
         ents, exec_at, kind = opcode_layout(op)
@@ -292,7 +291,7 @@ class Machine(Bus):
             raise ImportError("vagrant_moses._core is not built")
         if cls is not Machine or backend == "python" or not NATIVE:
             return super().__new__(cls)
-        _jennings()
+        _cpu()
         lines, cycles_per_line = mm.video(ntsc).geometry
         return _core.Machine(
             ntsc,
@@ -320,7 +319,7 @@ class Machine(Bus):
         on_io: Optional[Callable[[int, int, bool], None]] = None,
     ):
         del backend
-        mpu_cls = _jennings()[0]
+        mpu_cls = _cpu()[0]
         if Machine.LAYOUTS is None:
             Machine.LAYOUTS = _layouts()
         super().__init__(roms=roms)
