@@ -46,6 +46,7 @@ lift = [
 dev = [
     "tqdm>=4",
     "jennings>=0.38.1",
+    "awhbitahl>=0.1.0",
     "cloudchaymber>=0.3.0",
     "numpy>=1.23",
     "pylibresidfp>=0.6.1",
