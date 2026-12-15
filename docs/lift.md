@@ -48,7 +48,7 @@ present.
 | --- | --- |
 | `bank_map(roms=None)` | the lift's bank map from the PLA, ROM-less or `real_roms()` |
 | `boot(image, load, end, init, song, ntsc, kind, cia, roms)` | `Boot`: a tune's RAM, registers and driver I/O as sidplayfp leaves them for init |
-| `machine_facts(image, calls, init, ports, max_cycles, roms)` | `Facts` of the calls as the machine runs them |
+| `machine_facts(image, calls, init, ports, max_cycles, roms)` | `awhbitahl.trace.Facts` of the calls as the machine runs them |
 | `machine_session(...)` / `machine_record(...)` | the machine's init and call records: halt, registers, I/O log, RAM |
 | `check(prog, image, reg, records, port, max_cycles, accs, ret)` | the first difference of a lift's calls from the records (`mismatch`), else None |
 | `lift_check(image, entry, fact_calls, calls, init, ports, max_cycles, roms)` | `LiftCheck`: facts, lift and its check in one |

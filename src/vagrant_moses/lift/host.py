@@ -1,7 +1,7 @@
 """The C64 host of deity-informant's bank-aware whole-program lifting, over the native machine.
 
 :func:`bank_map` describes the 6510 port and PLA configurations for the native lifter;
-:func:`machine_facts` records a run's :class:`~deity_informant.trace.Facts` with banks and
+:func:`machine_facts` records a run's :class:`~awhbitahl.trace.Facts` with banks and
 entry ports; :func:`machine_session` records each call's halt, registers, I/O log and RAM;
 :func:`check` and :func:`lift_check` check a lift against them (docs/lift.md).
 """
@@ -25,7 +25,7 @@ from deity_informant.records import NESTED as _NESTED
 from deity_informant.records import PHASES as _PHASES
 from deity_informant.smc.classify import expected_reads, expected_writes
 from deity_informant.smc.oracle import writer_of
-from deity_informant.trace import Facts
+from awhbitahl.trace import Facts
 from jennings.opcodes import MEM_MODES, OPCODES
 
 from .. import machine as vm
@@ -706,7 +706,7 @@ class _Host(MachineOracle):
         return self.snaps if self.records is None else list(self.records.snaps())
 
     def facts(self):
-        """The calls' :class:`~deity_informant.trace.Facts`."""
+        """The calls' :class:`~awhbitahl.trace.Facts`."""
         entry = {
             "entry_sp": {a: sorted(v) for a, v in self.entry_sp.items()},
             "entry_port": {a: sorted(map(list, v)) for a, v in self.entry_port.items()},
@@ -749,7 +749,7 @@ class _Host(MachineOracle):
 
 
 def machine_facts(image, calls, init=(), ports=None, max_cycles=2_000_000, roms=None):
-    """:class:`~deity_informant.trace.Facts` of ``calls`` (``[(pc, a)]``, after ``init``)
+    """:class:`~awhbitahl.trace.Facts` of ``calls`` (``[(pc, a)]``, after ``init``)
     over ``image`` (the whole address space) on the native machine; ``ports`` as
     ``MachineOracle.run``.
     ``banks`` holds effective port bits (:func:`bank_map` configuration indices)."""
