@@ -10,7 +10,8 @@ import pytest
 pytest.importorskip("deity_informant")
 
 # pylint: disable=wrong-import-position
-from deity_informant import NATIVE, trace, wholeprog  # noqa: E402
+from awhbitahl import trace  # noqa: E402
+from deity_informant import NATIVE, wholeprog  # noqa: E402
 from deity_informant.smc import oracle  # noqa: E402
 
 from vagrant_moses import machine as vm  # noqa: E402
