@@ -14,9 +14,6 @@ from pathlib import Path
 from . import memmap as mm
 from .c64 import poweron_ram
 
-#: The I/O window ``[lo, hi)``: its writes are kept in order and none of it is data.
-VOLATILE = ((mm.IO_BASE, mm.IO_LAST + 1),)
-
 #: Unmirrored registers whose read changes device state: the VIC-II collision registers
 #: (cleared, with their IRQ sources), each CIA's ICR (flags cleared, IRQ released) and TOD
 #: tenths and hours (release and set the TOD read latch), and CIA 2's port B (pulses PC2
@@ -104,7 +101,7 @@ def translate_c64(  # pylint: disable=too-many-arguments
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (64 KiB) loaded at ``loaded``
     (``[lo, hi)``): ``init`` gets the song in ``song_reg``, ``play`` ``A = 0``; the I/O
-    model is :data:`VOLATILE` and :data:`SENSITIVE` and the ``.c`` ends with :data:`HOST`;
+    model is :data:`vagrant_moses.memmap.VOLATILE` and :data:`SENSITIVE` and the ``.c`` ends with :data:`HOST`;
     the host links :data:`TRAP` beside it; device reads come from
     :data:`vagrant_moses.lift.devices.MODEL`.
     """
@@ -121,7 +118,7 @@ def translate_c64(  # pylint: disable=too-many-arguments
     c, h, info = cgen.translate(
         image,
         entries,
-        VOLATILE,
+        mm.VOLATILE,
         SENSITIVE,
         loaded=tuple(loaded),
         header=header,

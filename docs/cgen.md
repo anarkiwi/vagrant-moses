@@ -27,7 +27,7 @@ subtunes) are the caller's concern: it passes the image and the entry points.
 
 | | Addresses | Meaning |
 |---|---|---|
-| `VOLATILE` | `$D000-$DFFF` | every write is `io_write`, kept in order; no I/O byte is a data region |
+| `memmap.VOLATILE` | `$D000-$DFFF` | every write is `io_write`, kept in order; no I/O byte is a data region |
 | `SENSITIVE` | the I/O addresses whose read changes device state | reads kept as `io_read`, in order, even when the value is unused |
 
 A read whose value is unused is observable only through a side effect. `SENSITIVE_REGISTERS`
@@ -54,7 +54,7 @@ unused, and kept as `io_read` in order when it is used: a raster poll or a SID m
 
 ## `translate_c64(image, init, play, *, loaded, song_reg="a", header="cgen.h", prefix=None)`
 
-Calls `deity_informant.cgen.translate` with `VOLATILE` and `SENSITIVE`, the C64 device
+Calls `deity_informant.cgen.translate` with `memmap.VOLATILE` and `SENSITIVE`, the C64 device
 model `lift.devices.MODEL` as `devices` ([lift](lift.md)) and the entries
 `cgen_init` (`init`) and `cgen_play` (`play`), and returns its `(c_text, h_text, info)` with
 `HOST` appended to the `.c`. `loaded` is the program's `[lo, hi)`. `song_reg` names the

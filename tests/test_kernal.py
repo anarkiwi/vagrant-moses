@@ -7,6 +7,7 @@ import pytest
 from vagrant_moses import memmap as mm
 from vagrant_moses.kernal import (
     JUMP_TABLE,
+    SERVICED,
     ST,
     KernalHost,
     KernalHostError,
@@ -376,3 +377,9 @@ def test_injected_mpu_runs_on_the_host_bus(tmp_path):
     mpu.memory = host.bus
     run(host, lda(0x2A) + jsr("CHROUT"))
     assert host.mpu is mpu and host.output == b"*"
+
+
+def test_host_services_only_the_named_calls(tmp_path):
+    host = KernalHost(tmp_path)
+    assert sorted(host.calls) == sorted(JUMP_TABLE[n] for n in SERVICED)
+    assert set(SERVICED) < set(JUMP_TABLE)

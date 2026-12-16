@@ -102,6 +102,166 @@ KERNAL_VECTORS = (
     ),
 )
 
+#: ``{address: name}`` of documented KERNAL ROM routines, by the labels of Commodore's
+#: source: each jump-table entry's body (``kernal.JUMP_TABLE`` names the entries, and a body
+#: may share its entry's name), the bodies the RAM vectors start at, and the reset and
+#: interrupt entries.
+KERNAL_ROUTINES = {
+    0xE500: "IOBASE",
+    0xE505: "SCRORG",
+    0xE50A: "PLOT",
+    0xEA31: "KEY",
+    0xEA87: "SCNKEY",
+    0xED09: "TALK",
+    0xED0C: "LISTN",
+    0xEDB9: "SECND",
+    0xEDC7: "TKSA",
+    0xEDDD: "CIOUT",
+    0xEDEF: "UNTLK",
+    0xEDFE: "UNLSN",
+    0xEE13: "ACPTR",
+    0xF13E: "NGETIN",
+    0xF157: "NBASIN",
+    0xF1CA: "NBSOUT",
+    0xF20E: "NCHKIN",
+    0xF250: "NCKOUT",
+    0xF291: "NCLOSE",
+    0xF32F: "NCLALL",
+    0xF333: "NCLRCH",
+    0xF34A: "NOPEN",
+    0xF49E: "LOADSP",
+    0xF4A5: "NLOAD",
+    0xF5DD: "SAVESP",
+    0xF5ED: "NSAVE",
+    0xF69B: "UDTIM",
+    0xF6DD: "RDTIM",
+    0xF6E4: "SETTIM",
+    0xF6ED: "NSTOP",
+    0xFCE2: "START",
+    0xFD15: "RESTOR",
+    0xFD1A: "VECTOR",
+    0xFD50: "RAMTAS",
+    0xFDA3: "IOINIT",
+    0xFDF9: "SETNAM",
+    0xFE00: "SETLFS",
+    0xFE07: "READSS",
+    0xFE18: "SETMSG",
+    0xFE21: "SETTMO",
+    0xFE25: "MEMTOP",
+    0xFE34: "MEMBOT",
+    0xFE43: "NMI",
+    0xFE47: "NNMI",
+    0xFE66: "TIMB",
+    0xFF48: "PULS",
+    0xFF5B: "PCINT",
+}
+
+#: ``{address: name}`` of documented BASIC ROM routines (``$A000-$BFFF`` and the BASIC code
+#: at ``$E000-$E4D2``), by the labels of Commodore's source. Names may repeat those of
+#: :data:`KERNAL_ROUTINES`; a consumer needing unique labels qualifies them by ROM.
+BASIC_ROUTINES = {
+    0xA437: "ERROR",
+    0xA474: "READY",
+    0xA480: "MAIN",
+    0xA483: "NMAIN",
+    0xA533: "LNKPRG",
+    0xA560: "INLIN",
+    0xA579: "CRUNCH",
+    0xA57C: "NCRNCH",
+    0xA613: "FNDLIN",
+    0xA68E: "STXPT",
+    0xA71A: "NQPLOP",
+    0xA7AE: "NEWSTT",
+    0xA7E4: "NGONE",
+    0xAB1E: "STROUT",
+    0xAD8A: "FRMNUM",
+    0xAD9E: "FRMEVL",
+    0xAE86: "NEVAL",
+    0xAEFD: "CHKCOM",
+    0xAF08: "SNERR",
+    0xB1BF: "AYINT",
+    0xB391: "GIVAYF",
+    0xB79E: "GETBYT",
+    0xB7EB: "GETNUM",
+    0xB7F7: "GETADR",
+    0xB850: "FSUB",
+    0xB867: "FADD",
+    0xBA28: "FMULT",
+    0xBB0F: "FDIVT",
+    0xBBA2: "MOVFM",
+    0xBBD4: "MOVMF",
+    0xBC9B: "QINT",
+    0xBCF3: "FIN",
+    0xBDCD: "LINPRT",
+    0xBDDD: "FOUT",
+    0xE38B: "NERROX",
+    0xE394: "INIT",
+    0xE3BF: "INITCZ",
+    0xE453: "INITV",
+}
+
+#: ``{keyword: address}`` of the BASIC statement and function handlers the ROM's dispatch
+#: tables (``$A00C``, ``$A052``) give; ``USR`` jumps through RAM (``memmap.RAM_VECTORS``).
+BASIC_KEYWORDS = {
+    "END": 0xA831,
+    "FOR": 0xA742,
+    "NEXT": 0xAD1E,
+    "DATA": 0xA8F8,
+    "INPUT#": 0xABA5,
+    "INPUT": 0xABBF,
+    "DIM": 0xB081,
+    "READ": 0xAC06,
+    "LET": 0xA9A5,
+    "GOTO": 0xA8A0,
+    "RUN": 0xA871,
+    "IF": 0xA928,
+    "RESTORE": 0xA81D,
+    "GOSUB": 0xA883,
+    "RETURN": 0xA8D2,
+    "REM": 0xA93B,
+    "STOP": 0xA82F,
+    "ON": 0xA94B,
+    "WAIT": 0xB82D,
+    "LOAD": 0xE168,
+    "SAVE": 0xE156,
+    "VERIFY": 0xE165,
+    "DEF": 0xB3B3,
+    "POKE": 0xB824,
+    "PRINT#": 0xAA80,
+    "PRINT": 0xAAA0,
+    "CONT": 0xA857,
+    "LIST": 0xA69C,
+    "CLR": 0xA65E,
+    "CMD": 0xAA86,
+    "SYS": 0xE12A,
+    "OPEN": 0xE1BE,
+    "CLOSE": 0xE1C7,
+    "GET": 0xAB7B,
+    "NEW": 0xA642,
+    "SGN": 0xBC39,
+    "INT": 0xBCCC,
+    "ABS": 0xBC58,
+    "FRE": 0xB37D,
+    "POS": 0xB39E,
+    "SQR": 0xBF71,
+    "RND": 0xE097,
+    "LOG": 0xB9EA,
+    "EXP": 0xBFED,
+    "COS": 0xE264,
+    "SIN": 0xE26B,
+    "TAN": 0xE2B4,
+    "ATN": 0xE30E,
+    "PEEK": 0xB80D,
+    "LEN": 0xB77C,
+    "STR$": 0xB465,
+    "VAL": 0xB7AD,
+    "ASC": 0xB78B,
+    "CHR$": 0xB6EC,
+    "LEFT$": 0xB700,
+    "RIGHT$": 0xB72C,
+    "MID$": 0xB737,
+}
+
 _SAVE, _RESTORE = b"\x48\x8a\x48\x98\x48", b"\x68\xa8\x68\xaa\x68"
 _STUB = (
     (0xEA31, b"\x4c\x7e\xea"),  # JMP $EA7E
@@ -214,17 +374,34 @@ def fetch_rom(
     return dest
 
 
+#: Where an installed VICE keeps its C64 ROMs (distribution packages may leave them out).
+VICE_DIRS = (
+    "/usr/share/vice/C64",
+    "/usr/lib/vice/C64",
+    "/usr/local/share/vice/C64",
+    "/usr/local/lib/vice/C64",
+    "~/.local/share/vice/C64",
+)
+
+
+def local_rom_dirs(local_env: str = "C64_ROMS") -> List[Path]:
+    """The directories searched for ROMs before the cache and the network: ``$C64_ROMS``
+    (``os.pathsep``-separated), then :data:`VICE_DIRS`."""
+    local = os.environ.get(local_env, "")
+    dirs = [Path(d) for d in local.split(os.pathsep) if d]
+    return dirs + [Path(d).expanduser() for d in VICE_DIRS]
+
+
 def resolve_rom(name: str, *, cache_dir=None, local_env: str = "C64_ROMS"):
     """Path to the ``name`` ROM, or ``None`` when it is genuinely unavailable.
 
-    Checks the local directory ``$C64_ROMS`` (the VICE filename or the plain
-    name), then the cache, then the mirror.
+    Checks :func:`local_rom_dirs` (the VICE filename or the plain name, SHA-256 verified),
+    then the cache, then the mirror.
     """
     spec = _spec(name)
-    local = os.environ.get(local_env)
-    if local:
-        for cand in (Path(local) / spec.filename, Path(local) / name):
-            if cand.exists() and _verified(spec, cand.read_bytes()):
+    for d in local_rom_dirs(local_env):
+        for cand in (d / spec.filename, d / name):
+            if cand.is_file() and _verified(spec, cand.read_bytes()):
                 return cand
     try:
         return fetch_rom(name, cache_dir=cache_dir)
@@ -311,21 +488,26 @@ def poweron_writes(**kwargs) -> Optional[List[Tuple[int, bytes]]]:
 __all__ = [
     "ASSETS",
     "BASIC_BOOT",
+    "BASIC_KEYWORDS",
+    "BASIC_ROUTINES",
     "BASIC_RUN",
     "DEFAULT_ROMS",
     "DEFAULT_ROM_MIRROR",
     "KERNAL_BOOT",
     "KERNAL_CALLS",
+    "KERNAL_ROUTINES",
     "KERNAL_VECTORS",
     "ROMS",
     "Rom",
     "RomFetchError",
+    "VICE_DIRS",
     "apply_roms",
     "decode_poweron",
     "default_rom_cache",
     "fetch_rom",
     "kernal_stub",
     "load_roms",
+    "local_rom_dirs",
     "poweron_writes",
     "resolve_rom",
     "rom_image",

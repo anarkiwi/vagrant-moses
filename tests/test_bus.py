@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 
+import numpy as np
 import pytest
 
 from vagrant_moses import c64
@@ -253,3 +254,28 @@ def test_flat_mpu_needs_the_cpu_extra(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", no_jennings)
     with pytest.raises(ImportError, match=r"vagrant-moses\[cpu\]"):
         flat_mpu(bytearray(0x10000))
+
+
+IO_PORTS = {0b101, 0b110, 0b111}
+ROM_REGION = {BASIC: mm.BASIC, CHARGEN: mm.CHARGEN, KERNAL: mm.KERNAL}
+
+
+@pytest.mark.parametrize("port", range(8))
+@pytest.mark.parametrize("high", [0x00, 0x30])
+def test_region_of_every_address_follows_the_banking_table(port, high):
+    want = np.full(0x10000, mm.RAM, np.uint8)
+    for lo, hi in C64_ROMS[port]:
+        want[lo:hi] = ROM_REGION[(lo, hi)]
+    if port in IO_PORTS:
+        want[0xD000:0xE000] = mm.IO
+    got = mm.region(np.arange(0x10000), port | high)
+    assert got.dtype == np.uint8 and np.array_equal(got, want)
+    assert mm.region(0x1D000, port) == want[0xD000]
+    assert mm.REGIONS[mm.region(0xE000)] == "kernal"
+
+
+def test_vectors_are_named_data():
+    assert mm.RAM_VECTORS["CINV"] == mm.RAM_IRQ_VECTOR_LO == 0x0314
+    assert mm.RAM_VECTORS["NMINV"] == mm.RAM_NMI_VECTOR_LO
+    assert mm.CPU_VECTORS == {"NMI": 0xFFFA, "RESET": 0xFFFC, "IRQ": 0xFFFE}
+    assert len(set(mm.RAM_VECTORS.values())) == len(mm.RAM_VECTORS)

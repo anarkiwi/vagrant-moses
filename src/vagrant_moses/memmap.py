@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import numpy as np
+
 # --- 6510 CPU port ----------------------------------------------------------
 CPU_DDR, CPU_PORT = 0x0000, 0x0001
 DDR_DEFAULT, BANK_DEFAULT = 0x2F, 0x37  # BASIC + KERNAL + I/O in, CHARGEN out
@@ -22,6 +24,9 @@ COLOUR_RAM, COLOUR_LAST = 0xD800, 0xDBFF  # 4-bit nybbles
 CIA1_BASE, CIA1_LAST, CIA_STRIDE = 0xDC00, 0xDC0F, 0x10  # mirrored every $10
 CIA2_BASE, CIA2_LAST = 0xDD00, 0xDD0F
 IO1_BASE, IO2_BASE = 0xDE00, 0xDF00  # expansion-port I/O pages
+#: The I/O window ``[lo, hi)``: its accesses are device accesses, kept in order, and none
+#: of it is data.
+VOLATILE = ((IO_BASE, IO_LAST + 1),)
 SCREEN_RAM = 0x0400  # KERNAL default text screen
 
 # --- VIC-II registers ---------------------------------------------------------
@@ -55,6 +60,37 @@ RAM_IRQ_VECTOR_LO, RAM_IRQ_VECTOR_HI = 0x0314, 0x0315  # CINV
 RAM_BRK_VECTOR_LO, RAM_BRK_VECTOR_HI = 0x0316, 0x0317  # CBINV
 RAM_NMI_VECTOR_LO, RAM_NMI_VECTOR_HI = 0x0318, 0x0319  # NMINV
 CPU_NMI_VECTOR, CPU_RESET_VECTOR, CPU_IRQ_VECTOR = 0xFFFA, 0xFFFC, 0xFFFE
+
+#: ``{name: low byte address}`` of the BASIC and KERNAL RAM vectors at ``$0300-$0333``, by
+#: their Commodore names. ``USRADD`` is the operand of the ``JMP`` at ``$0310``.
+RAM_VECTORS = {
+    "IERROR": 0x0300,
+    "IMAIN": 0x0302,
+    "ICRNCH": 0x0304,
+    "IQPLOP": 0x0306,
+    "IGONE": 0x0308,
+    "IEVAL": 0x030A,
+    "USRADD": 0x0311,
+    "CINV": RAM_IRQ_VECTOR_LO,
+    "CBINV": RAM_BRK_VECTOR_LO,
+    "NMINV": RAM_NMI_VECTOR_LO,
+    "IOPEN": 0x031A,
+    "ICLOSE": 0x031C,
+    "ICHKIN": 0x031E,
+    "ICKOUT": 0x0320,
+    "ICLRCH": 0x0322,
+    "IBASIN": 0x0324,
+    "IBSOUT": 0x0326,
+    "ISTOP": 0x0328,
+    "IGETIN": 0x032A,
+    "ICLALL": 0x032C,
+    "USRCMD": 0x032E,
+    "ILOAD": 0x0330,
+    "ISAVE": 0x0332,
+}
+
+#: ``{name: low byte address}`` of the 6510's hardware vectors.
+CPU_VECTORS = {"NMI": CPU_NMI_VECTOR, "RESET": CPU_RESET_VECTOR, "IRQ": CPU_IRQ_VECTOR}
 VECTORS = (
     RAM_IRQ_VECTOR_LO,
     RAM_IRQ_VECTOR_HI,
@@ -111,6 +147,34 @@ def banking(bits: int):
 
 
 ROM_RANGES = ((BASIC_BASE, 0xC000), (CHARGEN_BASE, 0xE000), (KERNAL_BASE, 0x10000))
+
+
+#: Region names by the codes :func:`region` returns.
+REGIONS = ("ram", "basic", "kernal", "chargen", "io")
+RAM, BASIC, KERNAL, CHARGEN, IO = range(len(REGIONS))
+
+
+def _pages(port: int) -> np.ndarray:
+    """uint8 [16]: the region code of each 4 KiB page under ``port``."""
+    basic, kernal, chargen, io = banking(port)
+    out = np.full(16, RAM, np.uint8)
+    if basic:
+        out[0xA:0xC] = BASIC
+    if kernal:
+        out[0xE:0x10] = KERNAL
+    out[0xD] = IO if io else CHARGEN if chargen else RAM
+    return out
+
+
+_PAGES = np.stack([_pages(bits) for bits in range(8)])
+
+
+def region(addr, port: int = BANK_DEFAULT):
+    """The region code (an index of :data:`REGIONS`) a CPU read of ``addr`` reaches with
+    ``$01`` holding ``port``: uint8, of ``addr``'s shape, ``addr`` a scalar or an array of
+    addresses. A write to a ROM region reaches the RAM under it."""
+    a = np.asarray(addr, np.int64)
+    return _PAGES[port & 7][(a & 0xFFFF) >> 12]
 
 
 def rom_ranges(port: int) -> list[tuple[int, int]]:
