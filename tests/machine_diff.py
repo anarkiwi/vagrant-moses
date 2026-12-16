@@ -14,7 +14,7 @@ import random
 from array import array
 from typing import NamedTuple, Optional
 
-from jennings.opcodes import OPCODES
+from cloudchaymber.isa import OPCODES
 
 from vagrant_moses import memmap as mm
 from vagrant_moses import machine as vm

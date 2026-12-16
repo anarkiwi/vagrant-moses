@@ -19,14 +19,13 @@ import numpy as np
 import pylibresidfp
 import zstandard
 from deity_informant import wholeprog
-from cloudchaymber.isa import unpack_status
+from cloudchaymber.isa import MEM_MODES, OPCODES, unpack_status
 from deity_informant.records import HALTS as _HALTS
 from deity_informant.records import NESTED as _NESTED
 from deity_informant.records import PHASES as _PHASES
 from deity_informant.smc.classify import expected_reads, expected_writes
 from deity_informant.smc.oracle import writer_of
 from awhbitahl.trace import Facts
-from jennings.opcodes import MEM_MODES, OPCODES
 
 from .. import machine as vm
 from .. import memmap as mm

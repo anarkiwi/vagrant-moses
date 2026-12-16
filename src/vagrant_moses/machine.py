@@ -87,14 +87,14 @@ _PREFIX = {
 
 def _cpu():
     """The Python machine's CPU, cloudchaymber's P-Code MPU on this machine's own bus, and
-    jennings' opcode tables."""
+    cloudchaymber's opcode tables."""
     try:
         # pylint: disable=import-outside-toplevel
+        from cloudchaymber.isa import MEM_MODES, OPCODES
         from cloudchaymber.vm import PcodeMPU
-        from jennings.opcodes import MEM_MODES, OPCODES
     except ImportError as exc:
         raise ImportError(
-            "the cycle-exact machine runs on jennings: pip install vagrant-moses[cpu]"
+            "the cycle-exact machine runs on cloudchaymber: pip install vagrant-moses[cpu]"
         ) from exc
     return PcodeMPU, MEM_MODES, OPCODES
 

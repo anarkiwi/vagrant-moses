@@ -17,9 +17,9 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+from cloudchaymber.isa import MEM_MODES, OPCODES
 from deity_informant.smc.classify import expected_reads, expected_writes
 from deity_informant.smc.oracle import writer_of
-from jennings.opcodes import MEM_MODES, OPCODES
 from pebble import ProcessPool
 from pysidtracker.errors import SidError
 from pysidtracker.header import parse_sid_header

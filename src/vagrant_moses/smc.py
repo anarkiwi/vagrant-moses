@@ -70,8 +70,8 @@ class Event(NamedTuple):
 @lru_cache(maxsize=None)
 def opcode_table() -> bytes:
     """Per opcode: length (bits 0-1), pointer form (bits 2-3: ``ind``, ``indy``, ``indx``)
-    and return pull (bits 4-5: ``RTS``, ``RTI``), from jennings' opcode table."""
-    from jennings.opcodes import (  # pylint: disable=import-outside-toplevel
+    and return pull (bits 4-5: ``RTS``, ``RTI``), from cloudchaymber's opcode table."""
+    from cloudchaymber.isa import (  # pylint: disable=import-outside-toplevel
         MODE_LEN,
         OPCODES,
     )
