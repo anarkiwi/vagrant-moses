@@ -119,8 +119,8 @@ def _vector(name, vec=mm.RAM_IRQ_VECTOR_LO):
 
 
 def test_every_opcode_takes_its_documented_cycles():
+    from cloudchaymber.isa import OPCODES
     from jennings.devices.mpu6502 import MPU
-    from jennings.opcodes import OPCODES
 
     for op in range(256):
         ents, exec_at, kind = opcode_layout(op)
@@ -431,12 +431,12 @@ def test_events_reach_a_custom_sink():
 def test_the_cpu_extra_is_required(monkeypatch):
     real = builtins.__import__
 
-    def no_jennings(name, *args, **kwargs):
-        if name.startswith("jennings"):
+    def no_cloudchaymber(name, *args, **kwargs):
+        if name.startswith("cloudchaymber"):
             raise ImportError(name)
         return real(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", no_jennings)
+    monkeypatch.setattr(builtins, "__import__", no_cloudchaymber)
     with pytest.raises(ImportError, match=r"vagrant-moses\[cpu\]"):
         Machine()
 

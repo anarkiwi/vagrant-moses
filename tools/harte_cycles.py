@@ -17,7 +17,7 @@ from tqdm import tqdm
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tests"))
 
 import harte  # pylint: disable=wrong-import-position
-from jennings.opcodes import OPCODES  # pylint: disable=wrong-import-position
+from cloudchaymber.isa import OPCODES  # pylint: disable=wrong-import-position
 
 
 def _one(args):

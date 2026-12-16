@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-from jennings.opcodes import OPCODES
+from cloudchaymber.isa import OPCODES
 
 from vagrant_moses.machine import Machine
 
