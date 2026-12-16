@@ -18,7 +18,26 @@ from .bus import Bus
 SYS_TOKEN = 0x9E
 ST = 0x90
 
+#: ``{name: address}`` of all 39 KERNAL jump-table entries, ``$FF81-$FFF3``.
 JUMP_TABLE: Dict[str, int] = {
+    "CINT": 0xFF81,
+    "IOINIT": 0xFF84,
+    "RAMTAS": 0xFF87,
+    "RESTOR": 0xFF8A,
+    "VECTOR": 0xFF8D,
+    "SETMSG": 0xFF90,
+    "SECOND": 0xFF93,
+    "TKSA": 0xFF96,
+    "MEMTOP": 0xFF99,
+    "MEMBOT": 0xFF9C,
+    "SCNKEY": 0xFF9F,
+    "SETTMO": 0xFFA2,
+    "ACPTR": 0xFFA5,
+    "CIOUT": 0xFFA8,
+    "UNTLK": 0xFFAB,
+    "UNLSN": 0xFFAE,
+    "LISTEN": 0xFFB1,
+    "TALK": 0xFFB4,
     "READST": 0xFFB7,
     "SETLFS": 0xFFBA,
     "SETNAM": 0xFFBD,
@@ -31,9 +50,34 @@ JUMP_TABLE: Dict[str, int] = {
     "CHROUT": 0xFFD2,
     "LOAD": 0xFFD5,
     "SAVE": 0xFFD8,
+    "SETTIM": 0xFFDB,
+    "RDTIM": 0xFFDE,
+    "STOP": 0xFFE1,
     "GETIN": 0xFFE4,
     "CLALL": 0xFFE7,
+    "UDTIM": 0xFFEA,
+    "SCREEN": 0xFFED,
+    "PLOT": 0xFFF0,
+    "IOBASE": 0xFFF3,
 }
+
+#: The jump-table entries :class:`KernalHost` services in Python.
+SERVICED = (
+    "READST",
+    "SETLFS",
+    "SETNAM",
+    "OPEN",
+    "CLOSE",
+    "CHKIN",
+    "CHKOUT",
+    "CLRCHN",
+    "CHRIN",
+    "CHROUT",
+    "LOAD",
+    "SAVE",
+    "GETIN",
+    "CLALL",
+)
 
 FILE_OPEN, FILE_NOT_OPEN, FILE_NOT_FOUND = 2, 3, 4
 NOT_INPUT_FILE, NOT_OUTPUT_FILE, MISSING_FILE_NAME = 6, 7, 8
@@ -125,7 +169,7 @@ class KernalHost:
         self.chan_in: Optional[int] = None
         self.chan_out: Optional[int] = None
         self.calls: Dict[int, Callable[[], None]] = {
-            addr: getattr(self, "_" + name.lower()) for name, addr in JUMP_TABLE.items()
+            JUMP_TABLE[name]: getattr(self, "_" + name.lower()) for name in SERVICED
         }
 
     def tap_key(self, petscii: int) -> "KernalHost":
@@ -367,6 +411,7 @@ class KernalHost:
 
 __all__ = [
     "JUMP_TABLE",
+    "SERVICED",
     "ST",
     "SYS_TOKEN",
     "KernalHost",

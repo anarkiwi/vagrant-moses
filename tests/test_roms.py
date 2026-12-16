@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import urllib.error
+from pathlib import Path
 
 import pytest
 
+from vagrant_moses import memmap as mm
 from vagrant_moses import roms
+from vagrant_moses.kernal import JUMP_TABLE
 from vagrant_moses.roms import (
+    BASIC_KEYWORDS,
+    BASIC_ROUTINES,
+    KERNAL_CALLS,
+    KERNAL_ROUTINES,
+    KERNAL_VECTORS,
     ROMS,
     RomFetchError,
     apply_roms,
@@ -31,6 +40,7 @@ FAKE = {
 def _no_env(monkeypatch):
     for var in ("C64_ROMS", "C64_ROM_MIRROR", "VAGRANT_MOSES_ROMCACHE"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(roms, "VICE_DIRS", ())
 
 
 def _offline(url, **_kw):
@@ -240,3 +250,83 @@ def test_real_roms_fetch_verify_and_map(tmp_path):
     for addr, data in roms.poweron_writes(cache_dir=tmp_path):
         ram[addr : addr + len(data)] = data
     assert ram[0x314:0x334] == roms.KERNAL_VECTORS[0][1]
+
+
+def test_resolve_rom_finds_an_installed_vice_offline(served, monkeypatch, tmp_path):
+    vice = tmp_path / "share" / "vice" / "C64"
+    vice.mkdir(parents=True)
+    (vice / ROMS["basic"].filename).write_bytes(FAKE["basic"])
+    (vice / ROMS["kernal"].filename).write_bytes(bytes(ROMS["kernal"].size))
+    monkeypatch.setattr(roms, "VICE_DIRS", (str(vice),))
+    monkeypatch.setattr(roms, "_download", _offline)
+    assert (
+        resolve_rom("basic", cache_dir=tmp_path / "cache")
+        == vice / "basic-901226-01.bin"
+    )
+    assert resolve_rom("kernal", cache_dir=tmp_path / "cache") is None
+    assert not served
+
+
+def test_local_rom_dirs_order(monkeypatch, tmp_path):
+    monkeypatch.setattr(roms, "VICE_DIRS", ("~/vice",))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("C64_ROMS", "/a" + os.pathsep + "/b")
+    assert roms.local_rom_dirs() == [Path("/a"), Path("/b"), tmp_path / "vice"]
+
+
+def _word(mem, a):
+    return mem[a] | mem[a + 1] << 8
+
+
+@pytest.fixture(name="mem")
+def fixture_mem(real):
+    out = bytearray(0x10000)
+    for base, data in real.items():
+        out[base : base + len(data)] = data
+    return out
+
+
+def test_kernal_routines_are_the_jump_table_and_vector_targets(mem):
+    for i, (name, entry) in enumerate(JUMP_TABLE.items()):
+        assert entry == 0xFF81 + 3 * i
+        if mem[entry] == 0x4C:
+            body = _word(mem, entry + 1)
+        else:
+            assert mem[entry] == 0x6C
+            vec = _word(mem, entry + 1)
+            assert vec in mm.RAM_VECTORS.values()
+            body = _word(KERNAL_VECTORS[0][1], vec - mm.RAM_IRQ_VECTOR_LO)
+        assert body in KERNAL_ROUTINES, name
+        assert (entry, body) == KERNAL_CALLS[2 * i : 2 * i + 2]
+    for vec in range(0, len(KERNAL_VECTORS[0][1]), 2):
+        assert _word(KERNAL_VECTORS[0][1], vec) in KERNAL_ROUTINES
+    for name, at in mm.CPU_VECTORS.items():
+        assert KERNAL_ROUTINES[_word(mem, at)] in ("NMI", "START", "PULS"), name
+    assert len(JUMP_TABLE) == 39 and len(set(JUMP_TABLE.values())) == 39
+
+
+def test_basic_keywords_are_the_dispatch_tables(mem):
+    stmts = [_word(mem, 0xA00C + 2 * k) + 1 for k in range(35)]
+    funcs = [_word(mem, 0xA052 + 2 * k) for k in range(23)]
+    assert set(BASIC_KEYWORDS.values()) == {
+        a for a in stmts + funcs if a >= mm.BASIC_BASE
+    }
+    words, cur = [], b""
+    for byte in mem[0xA09E:0xA19E]:
+        cur += bytes((byte & 0x7F,))
+        if byte & 0x80:
+            words.append(cur.decode("ascii"))
+            cur = b""
+    by_addr = dict(zip(stmts, words[:35])) | dict(zip(funcs, words[52:75]))
+    assert {by_addr[a]: a for a in BASIC_KEYWORDS.values()} == BASIC_KEYWORDS
+
+
+def test_basic_routines_include_the_vectored_bodies(mem):
+    for k, lo in enumerate(("IERROR", "IMAIN", "ICRNCH", "IQPLOP", "IGONE", "IEVAL")):
+        assert mm.RAM_VECTORS[lo] == 0x0300 + 2 * k
+        assert _word(mem, 0xE447 + 2 * k) in BASIC_ROUTINES
+    assert BASIC_ROUTINES[_word(mem, 0xA000)] == "INIT"
+    assert all(
+        mm.BASIC_BASE <= a < 0xC000 or 0xE000 <= a < 0xE4D3 for a in BASIC_ROUTINES
+    )
+    assert all(0xE4D3 <= a for a in KERNAL_ROUTINES)

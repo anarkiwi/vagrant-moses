@@ -210,7 +210,8 @@ def writes(calls):
 
 def test_volatile_window():
     """The whole I/O page is volatile."""
-    assert cgen.VOLATILE == ((0xD000, 0xE000),)
+    assert mm.VOLATILE == ((0xD000, 0xE000),)
+    assert not hasattr(cgen, "VOLATILE")
 
 
 @pytest.mark.parametrize(
