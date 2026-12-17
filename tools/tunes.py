@@ -21,8 +21,8 @@ from cloudchaymber.isa import MEM_MODES, OPCODES
 from deity_informant.smc.classify import expected_reads, expected_writes
 from deity_informant.smc.oracle import writer_of
 from pebble import ProcessPool
+from pypsid import SidFormatError, parse_sid_header
 from pysidtracker.errors import SidError
-from pysidtracker.header import parse_sid_header
 from pysidtracker.image import SidImage
 from pysidtracker.poweron import ram_pattern
 from tqdm import tqdm
@@ -66,7 +66,7 @@ def song_row(data, song):
     """
     try:
         h = parse_sid_header(data)
-    except SidError:
+    except SidFormatError:
         return None
     kind = h.magic.decode()
     tune = sidfile(data)

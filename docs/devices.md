@@ -189,7 +189,7 @@ raster compare) stays in the unseen bytes, so equal states have the same interru
 A call's own cycles are the same from `a` and `b`, but while `timed` is clear its stolen
 cycles may differ, which matters only to a `cycles` end. So the device takes the least
 `max_cycles` of the proofs it is to be exact under (`Machine.device(max_cycles=)`;
-`vagrant_moses.psid` uses `MAX_CYCLES`, `flow_survey`'s). A call that enters on `T` and
+`pysidtracker.psid` uses `MAX_CYCLES`, `flow_survey`'s). A call that enters on `T` and
 returns on `R` ran at most `R - T` cycles of its own, and each read cycle waits less than a
 line for RDY, so from any equal state it takes under `(R - T) * cycles_per_line`. When that
 reaches `max_cycles`, `leave` sets `timed`. Every call between two matching unseen states is
@@ -303,31 +303,10 @@ machine's (needs pysidtracker and jennings with devices).
 `--survey g10k.jsonl --players players.tsv --per N` samples tunes of each player a survey
 found reading I/O, and of the other oscillator 3 and envelope 3 readers.
 
-`vagrant_moses.psid` (the `psid` extra) gives a PSID's state and machine for jennings:
-`flow_survey --states vagrant_moses.psid:psid_states --machine vagrant_moses.psid:psid_machine`.
-Both run the PSID's first song under the driver as in step 1 to its second entry, and share
-that run. `psid_states` gives a `NativeMPU` with the RAM and registers at play's first entry
-(the stack pointer keeps play's frame clear of the driver's); `psid_machine` gives the device
-of step 2, whose `next_entry` schedules every call and whose `entry_regs` gives each call's
-registers. `psid_play_p(psid, song)` gives the P the driver enters play with, for a lift's
-`CGEN_PLAY_P`. `reference` and `driven` are the run of step 1 and the device of step 2.
-`driver_span(image)` is where pysidtracker places sidplayfp's driver: the start of the page
-sidplayfp reserves for it (the PSID v2 header's relocation page, else the first page clear of
-the tune and BASIC ROM), which the tune is not to use. The driver is 197 bytes on every
-layout, so `driver_free(image)`, the rest of that page, is 59 bytes neither the driver nor
-the tune writes, room for an entry stub. `psid_entry_regs(psid, song, calls=3000)` gives the
-A, X, Y and P the driver enters play with, checked equal at each of the first `calls` entries
-(a `ValueError` names the values where they vary); `entry_run` is that run. An entry is a
-fetch at play reached by the driver's `JSR play` (`driver_call`); the tune's own calls or
-jumps to play (from init, or within play) are not entries, here and in `reference`.
-`tools/entry_regs_survey.py` checks it over a list of PSIDs' first songs, and whether the
-driver's page changed over the calls. It refuses a song whose driver entries differ, such as
-one whose play lets the driver's IRQ in while it runs, so the nested call enters with play's
-X, Y and P (`MUSICIANS/T/Turner_Steve/Magnetron.sid`, once in 3000 calls). Such a song needs
-a proof that takes each register as one of the values it enters with rather than a constant.
-It also refuses one whose driver stops calling play, such as a play that never returns
-(`GAMES/S-Z/West.sid` after 1235 calls, `GAMES/S-Z/Wizards_Lair.sid` after 2857). That needs
-the song's end found, and the proof limited to the calls before it.
+pysidtracker's `psid` module gives a PSID's state and machine for jennings
+(`flow_survey --states pysidtracker.psid:psid_states --machine pysidtracker.psid:psid_machine`):
+the run of step 1, the device of step 2, the driver's entry registers and its page
+(pysidtracker docs/psid.md).
 `driver_quiet(image)` gives the driver's quiet instructions (`DEC $D019` and the
 `LDA $DC0D` before `PLA` at `irqret`), checked against the driver's code, which `driven`
 passes as `quiet`. `tools/canon_repeat.py` runs a tune's closure recording each part's bytes

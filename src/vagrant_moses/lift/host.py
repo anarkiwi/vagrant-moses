@@ -26,12 +26,12 @@ from deity_informant.records import PHASES as _PHASES
 from deity_informant.smc.classify import expected_reads, expected_writes
 from deity_informant.smc.oracle import writer_of
 from awhbitahl.trace import Facts
+from pysidtracker.psid import psid_boot_image, psid_driver_tail
 
 from .. import machine as vm
 from .. import memmap as mm
 from ..bus import banking, port_read
 from ..c64 import poweron_ram, psid_iomap
-from ..psid import psid_boot_image, psid_driver_tail
 from ..roms import BASIC_RUN, load_roms, rom_less
 from ..smc import ENTRY_FIELDS, EVENT_FIELDS, FRAMES, SOURCES, STOPS
 from ..smc import TRACE as _TRACE

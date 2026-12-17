@@ -20,7 +20,7 @@ import numpy as np
 
 from . import memmap as mm
 
-REGS = 25
+REGS = mm.SID_REGS
 GATE, TEST = 0x01, 0x08
 SAW = 0x20
 RATE = 8000.0

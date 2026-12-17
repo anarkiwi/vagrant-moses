@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Which device parts keep a PSID's proof from closing, and which canonical bytes vary.
 
-Runs the closure on ``vagrant_moses.psid.psid_machine`` recording every part's canonical
+Runs the closure on ``pysidtracker.psid.psid_machine`` recording every part's canonical
 bytes at each entry, then again with each relevant part's bytes held constant in turn.
 """
 
@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Sequence
 
 from device_proxy import Proxy, Scheduling
 
-from vagrant_moses.psid import psid_machine, psid_states
+from pysidtracker.psid import psid_machine, psid_states
 
 
 class Recorder(Scheduling, Proxy):

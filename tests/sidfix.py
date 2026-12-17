@@ -1,6 +1,6 @@
 """Synthetic SID tunes the lift tools' tests run (pysidtracker writes the files)."""
 
-from pysidtracker.header import write_psid
+from pypsid import write_psid
 
 # play stores $01 twice
 BANKED = bytes.fromhex("60" "a9358501a9378501" "8d00d460")
