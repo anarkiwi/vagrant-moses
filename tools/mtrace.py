@@ -12,8 +12,7 @@ import sys
 from pathlib import Path
 
 from deity_informant import wholeprog
-from jennings.devices.mpu6502 import MPU
-from jennings.disassembler import Disassembler
+from dejennings import insn_text
 from pysidtracker.pathfuzz import first_true
 
 from vagrant_moses.lift import host as c64
@@ -95,13 +94,12 @@ def main(argv=None):
         print("no departure within the machine's steps")
         return 0
     lo, steps, ref, mem = d
-    dis = Disassembler(MPU(memory=bytearray(mem)))
     for i in range(max(0, lo - 4), min(len(steps), lo + 2)):
         st, o = steps[i], ref(i)
         print(
             i, "machine pc %04x a%02x x%02x y%02x s%02x p%02x bits%d" % (*st[:6], st[7]),
             "| reference pc %04x a%02x x%02x y%02x s%02x" % (o["pc"], *o["reg"][:4]),
-            dis.instruction_at(st[0])[1],
+            insn_text(mem, st[0], upper=True)[1],
         )  # fmt: skip
     return 1
 
