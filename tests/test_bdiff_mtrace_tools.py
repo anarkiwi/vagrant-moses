@@ -59,4 +59,4 @@ def test_mtrace_departure(tune, capsys, monkeypatch):
     line = next(
         x for x in capsys.readouterr().out.splitlines() if x.startswith(f"{lo} ")
     )
-    assert "machine pc 1008" in line and line.endswith("BNE $100d")
+    assert "machine pc 1008" in line and line.endswith("BNE $100D")
