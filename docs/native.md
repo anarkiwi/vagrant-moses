@@ -164,6 +164,8 @@ appended, also those before a fault. The trap, decode and port hooks and `arm_at
 aside while the program runs and restored after; `on_event` and `on_io` keep being called.
 A SID callback's exception ends the program and is raised. `run_program` is refused while the
 machine runs or the SMC recorder is armed.
+Inputs scheduled with `schedule_inputs` ([c64.md](c64.md#joysticks-restore-and-the-input-schedule))
+apply at their cycles during the program's runs, beside its own `KEY` ops.
 
 ## Batched forks
 

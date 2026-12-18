@@ -147,6 +147,12 @@ class Vic:
         self.set_ba(not (self.bad_line and _FETCH_CYCLE <= cycle < _BA_END))
         sched.schedule(self.event, 0, PHI1)
 
+    def beam_origin(self) -> int:
+        """The beam's offset into a frame at cycle 0, extrapolated back from its state."""
+        line = 0 if self.vblanking else self.raster_y
+        at = line * self.cycles_per_line + self.line_cycle
+        return (at - self.raster_clk) % (self.max_rasters * self.cycles_per_line)
+
     def _edge(self) -> None:
         old, self.raster_cond = self.raster_cond, self.raster_y == self._compare()
         if self.raster_cond and not old:

@@ -8,6 +8,7 @@ use jennings_core::{AddrSet, Cpu};
 
 use crate::cia::Cia;
 use crate::frames::{K_BRK, K_NONE};
+use crate::inputs::{Input, Inputs};
 use crate::lines::{self, Lines, MAX};
 use crate::reu::Reu;
 use crate::sched::{Sched, PHI2};
@@ -177,6 +178,7 @@ impl Core {
             rmw: false,
             rec: None,
             seg: None,
+            inputs: Inputs::default(),
         };
         s.remap();
         let mut layouts = cfg.layouts;
@@ -668,6 +670,31 @@ impl Core {
         }
     }
 
+    /// Apply `input` at the start of cycle `t`, before the chips clock it.
+    pub fn input(&mut self, input: Input, t: i64) {
+        let s = &mut self.s;
+        match input {
+            Input::Key { row, col, down } => {
+                let keys = &mut s.cia[0].keys[row as usize & 7];
+                *keys = *keys & !(1 << (col & 7)) | (down as u8) << (col & 7);
+            }
+            Input::Joy { port, bits } => s.cia[0].joy[(port == 2) as usize] = bits & 0x1F,
+            Input::Restore(down) => {
+                s.ln.cc = self.base + self.idx;
+                s.ln.set_restore(down, t);
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn inputs_due<H: Host>(&mut self, t: i64) {
+        self.s.seg_cut::<H>(END_EVENT);
+        while let Some(input) = self.s.inputs.pop_due(t) {
+            self.input(input, t);
+        }
+    }
+
     /// Run the CPU and the chips up to cycle `limit`.
     pub fn run<H: Host>(&mut self, h: &mut H, limit: i64) {
         if self.s.seg.is_some() {
@@ -685,6 +712,9 @@ impl Core {
             self.parked = false;
         }
         while t < limit && !self.jammed && !self.stop && !h.failed() {
+            if t >= self.s.inputs.next {
+                self.inputs_due::<H>(t);
+            }
             let t2 = t << 1;
             if self.s.sched.next <= t2 {
                 self.s.ln.cc = self.base + self.idx;

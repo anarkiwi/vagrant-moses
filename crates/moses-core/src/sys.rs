@@ -6,6 +6,7 @@ use std::sync::Arc;
 use jennings_core::Bus;
 
 use crate::cia::Cia;
+use crate::inputs::Inputs;
 use crate::lines::{Lines, REU};
 use crate::reu::{Port, Reu};
 use crate::sched::{Sched, E_BADLINE, E_CLEAR_INT, E_EDGE, E_VIC, PHI1};
@@ -133,6 +134,8 @@ pub struct Sys {
     pub rec: Option<Box<Recorder>>,
     /// The segment profiler, when armed.
     pub seg: Option<Box<Segs>>,
+    /// Inputs the run loop applies at their cycles.
+    pub inputs: Inputs,
 }
 
 impl Sys {
@@ -166,6 +169,7 @@ impl Sys {
             rmw,
             rec,
             seg,
+            inputs,
         } = self;
         if rec.is_some() {
             return None;
@@ -215,6 +219,7 @@ impl Sys {
             rmw: *rmw,
             rec: None,
             seg: seg.as_ref().map(|g| Box::new(g.spawn())),
+            inputs: inputs.clone(),
         })
     }
 
