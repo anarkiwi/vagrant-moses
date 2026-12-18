@@ -79,6 +79,45 @@ class Disk:
         }
 
 
+#: :class:`MfmTrack` flag bits: an address mark byte (``$A1``/``$C2`` with a missing clock)
+#: and a byte that reads at random.
+MARK, WEAK = 1, 2
+
+
+@dataclass
+class MfmTrack:
+    """An MFM track's bytes from the index, and a :data:`MARK`/:data:`WEAK` flag per byte."""
+
+    data: np.ndarray
+    flags: Optional[np.ndarray] = None
+
+    def __post_init__(self):
+        self.data = np.ascontiguousarray(np.asarray(self.data, np.uint8))
+        if self.flags is None:
+            self.flags = np.zeros(len(self.data), np.uint8)
+        self.flags = np.ascontiguousarray(np.asarray(self.flags, np.uint8))
+        if len(self.flags) != len(self.data):
+            raise ValueError("flags must match the data in length")
+
+
+@dataclass
+class MfmDisk:
+    """A double-density disk: tracks by ``(cylinder, head)``, the spindle speed, the index
+    pulse's share of a turn, the seed of weak bytes, and the write protect tab."""
+
+    tracks: Dict[Tuple[int, int], MfmTrack] = field(default_factory=dict)
+    rpm: float = 300.0
+    index_fraction: float = 0.02
+    seed: int = 0
+    write_protect: bool = False
+
+    def __post_init__(self):
+        self.tracks = {
+            (int(c), int(h)): t if isinstance(t, MfmTrack) else MfmTrack(*t)
+            for (c, h), t in self.tracks.items()
+        }
+
+
 def _disk_args(disk: Disk) -> list:
     return [
         (s, h, t.cells.tobytes(), b"" if t.weak is None else t.weak.tobytes())
@@ -291,6 +330,10 @@ for _reg in ("pc", "a", "x", "y", "sp", "p"):
     setattr(Drive, _reg, _register(_reg))
 
 __all__ = [
+    "MARK",
+    "MfmDisk",
+    "MfmTrack",
+    "WEAK",
     "attach",
     "disk_of",
     "ACCESS_DTYPE",
