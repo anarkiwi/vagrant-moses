@@ -717,13 +717,22 @@ class Machine(Bus):
         if self._running:
             raise RuntimeError("the machine is already running")
         self.stop = False
-        if self.t < limit:
-            self._parked = False
         self._obs, self._running = self.on_io, True
         try:
+            if self.t < limit:
+                self._parked = False
+                if self.moved():
+                    self._decode()
             self._run(limit)
         finally:
             self._obs, self._running = None, False
+
+    def moved(self) -> bool:
+        """Whether the host moved ``mpu.pc`` since the CPU stopped at a decode: the next run
+        decodes again there first."""
+        return (
+            self.ents is not BRK_ENTRIES and self.idx == 0 and self.mpu.pc != self.op_pc
+        )
 
     def touch(self, addr: int) -> int:
         """A throw-away CPU read of ``addr``: a bus access with the chips' side effects."""

@@ -633,7 +633,7 @@ impl Core {
                     (lines::EV_BRK_ENTRY, smc::W_BRK, K_BRK)
                 };
                 if let Some(r) = self.s.rec.as_deref_mut() {
-                    r.entry = writer;
+                    (r.entry, r.entry_kind) = (writer, ikind);
                 }
                 self.s.ln.emit(t + 1, name);
                 self.ikind = ikind;
@@ -677,12 +677,20 @@ impl Core {
         }
     }
 
+    /// Whether the host moved `pc` since the CPU stopped at a decode.
+    pub fn moved(&self) -> bool {
+        self.layout != BRK_LAYOUT && self.idx == 0 && self.cpu.pc != self.op_pc
+    }
+
     fn cycles<H: Host>(&mut self, h: &mut H, limit: i64) {
         self.stop = false;
         let mut t = self.t;
         let start = t;
         if t < limit {
             self.parked = false;
+            if self.moved() {
+                self.decode(h);
+            }
         }
         while t < limit && !self.jammed && !self.stop && !h.failed() {
             let t2 = t << 1;

@@ -377,8 +377,10 @@ def _interpret(machine, program: Program, code, watch: _Watch):
         elif name == "RUN":
             _, target, kind, v, here = op
             n = val(kind, v)
-            parked = machine._parked and (  # pylint: disable=protected-access
-                target is None or machine.mpu.pc in target
+            parked = (
+                machine._parked  # pylint: disable=protected-access
+                and not machine.moved()
+                and (target is None or machine.mpu.pc in target)
             )
             if n == 0 or here and parked:
                 continue

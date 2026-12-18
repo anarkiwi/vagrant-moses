@@ -116,8 +116,9 @@ const IO_WINDOW: std::ops::RangeInclusive<u16> = 0xD000..=0xDFFF;
 const WINDOW: usize = 8;
 const KEYS: usize = 1 << 19;
 
-/// The last writer of a byte, or of the port's bank bits.
-#[derive(Clone, Copy, Default)]
+/// The last writer of a byte, or of the port's bank bits: `t` the cycle the writing
+/// instruction was decoded on (a push: the handler's first decode; DMA: the write's cycle).
+#[derive(Clone, Copy)]
 struct Owner {
     call: i32,
     pc: u16,
@@ -125,6 +126,21 @@ struct Owner {
     op: u8,
     ctx: u8,
     under_rom: bool,
+    t: i64,
+}
+
+impl Default for Owner {
+    fn default() -> Self {
+        Owner {
+            call: 0,
+            pc: 0,
+            kind: W_NONE,
+            op: 0,
+            ctx: C_MAIN,
+            under_rom: false,
+            t: -1,
+        }
+    }
 }
 
 const RESET: Owner = Owner {
@@ -134,6 +150,7 @@ const RESET: Owner = Owner {
     op: 0,
     ctx: C_MAIN,
     under_rom: false,
+    t: -1,
 };
 
 #[derive(Clone, Copy)]
@@ -143,6 +160,37 @@ struct Prev {
     x: u8,
     sp: u8,
     bits: i32,
+    t: i64,
+}
+
+/// A byte's last writer as the host reads it: `(kind, pc, opcode, cycle)`, `W_NONE` and cycle
+/// -1 when nothing wrote it since the recorder was armed.
+pub type Writer = (u8, u16, u8, i64);
+
+/// A logged write: `(cycle, addr, pc, value, old, opcode, kind)`.
+pub type Write = (i64, u16, u16, u8, u8, u8, u8);
+
+/// A bounded log of the writes to `lo..=hi`, the latest `limit` kept.
+pub struct WatchLog {
+    lo: u16,
+    hi: u16,
+    limit: usize,
+    pub log: std::collections::VecDeque<Write>,
+    pub dropped: u64,
+}
+
+impl WatchLog {
+    fn push(&mut self, w: Write) {
+        if self.limit == 0 {
+            self.dropped += 1;
+            return;
+        }
+        if self.log.len() == self.limit {
+            self.log.pop_front();
+            self.dropped += 1;
+        }
+        self.log.push_back(w);
+    }
 }
 
 /// One deduplicated event: its key and the index (call, or frame once a frame clock is set)
@@ -240,6 +288,10 @@ pub struct Recorder {
     nwin: usize,
     /// The writer kind of the interrupt entry whose pushes the window holds.
     pub entry: u8,
+    /// That entry's kind (`frames::K_*`), for the trace's handler entries.
+    pub entry_kind: u8,
+    /// The write logs of the watched ranges.
+    pub watches: Vec<WatchLog>,
     dirty: bool,
     seen: Box<[u64]>,
     pub events: Vec<Event>,
@@ -294,6 +346,8 @@ impl Recorder {
             win: [(0, 0, false); WINDOW],
             nwin: 0,
             entry: W_NONE,
+            entry_kind: 0,
+            watches: Vec::new(),
             dirty: false,
             seen: vec![0; KEYS / 64].into_boxed_slice(),
             events: Vec::new(),
@@ -423,18 +477,59 @@ impl Recorder {
         }
     }
 
-    /// A DMA write of `addr` from `old` to `value` under port bits `bits`.
-    pub fn dma(&mut self, addr: u16, old: u8, value: u8, bits: i32) {
+    /// A DMA write of `addr` from `old` to `value` under port bits `bits` on cycle `t`.
+    pub fn dma(&mut self, addr: u16, old: u8, value: u8, bits: i32, t: i64) {
+        let pc = self.prev.map_or(0, |p| p.pc);
+        self.watched((t, addr, pc, value, old, 0, W_DMA));
         if old != value {
             self.owners[addr as usize] = Owner {
                 call: self.call,
-                pc: self.prev.map_or(0, |p| p.pc),
+                pc,
                 kind: W_DMA,
                 op: 0,
                 ctx: self.ctx,
                 under_rom: view(bits, addr) == V_ROM,
+                t,
             };
             self.dirty = true;
+        }
+    }
+
+    /// Log a write to the ranges watching its address.
+    #[inline(always)]
+    fn watched(&mut self, w: Write) {
+        for log in &mut self.watches {
+            if (log.lo..=log.hi).contains(&w.1) {
+                log.push(w);
+            }
+        }
+    }
+
+    /// Log the writes to `lo..=hi` from now, the latest `limit` kept; its index.
+    pub fn watch(&mut self, lo: u16, hi: u16, limit: usize) -> usize {
+        self.watches.push(WatchLog {
+            lo,
+            hi,
+            limit,
+            log: Default::default(),
+            dropped: 0,
+        });
+        self.watches.len() - 1
+    }
+
+    /// The last writer of `addr`, the pending instruction's writes attributed first.
+    pub fn writer(&self, addr: u16) -> Writer {
+        let o = &self.owners[addr as usize];
+        match o.kind {
+            W_HOST => (W_HOST, 0, 0, -1),
+            k => (k, o.pc, o.op, o.t),
+        }
+    }
+
+    /// Attribute the writes made since the last decode now, as the next decode would.
+    pub fn settle(&mut self, s: &Sys, t: i64) {
+        if let Some(p) = self.prev {
+            self.attribute(s, p, t);
         }
     }
 
@@ -528,28 +623,32 @@ impl Recorder {
         }
     }
 
-    /// Give the window's changed bytes to the instruction `p` (or the entry that pushed them).
-    fn attribute(&mut self, s: &Sys, p: Prev) {
+    /// Give the window's changed bytes to the instruction `p` (or the entry that pushed them,
+    /// whose handler is decoded at `t`).
+    fn attribute(&mut self, s: &Sys, p: Prev, t: i64) {
         for i in 0..std::mem::take(&mut self.nwin) {
             let (addr, old, push) = self.win[i];
-            if s.ram[addr as usize] == old {
+            let value = s.ram[addr as usize];
+            let kind = if !push { W_CPU } else { self.entry };
+            let (op, when) = if kind == W_CPU { (p.op, p.t) } else { (0, t) };
+            if !self.watches.is_empty() {
+                self.watched((when, addr, p.pc, value, old, op, kind));
+            }
+            if value == old {
                 continue;
             }
-            let kind = if !push {
-                W_CPU
-            } else if self.entry != W_NONE {
-                self.entry
-            } else {
+            if kind == W_NONE {
                 self.unclass(U_UNATTRIBUTED, addr, 0, p.pc);
                 continue;
-            };
+            }
             self.owners[addr as usize] = Owner {
                 call: self.call,
                 pc: p.pc,
                 kind,
-                op: if kind == W_CPU { p.op } else { 0 },
+                op,
                 ctx: self.ctx,
                 under_rom: view(p.bits, addr) == V_ROM,
+                t: when,
             };
         }
     }
@@ -579,7 +678,7 @@ impl Recorder {
                 self.scan(s, pc, x, y, t);
                 return stop;
             }
-            self.attribute(s, p);
+            self.attribute(s, p, t);
             if self.bits >= 0 && s.bits != self.bits {
                 self.port = Owner {
                     call: self.call,
@@ -588,6 +687,7 @@ impl Recorder {
                     op: p.op,
                     ctx: self.ctx,
                     under_rom: false,
+                    t: p.t,
                 };
             }
         }
@@ -599,6 +699,9 @@ impl Recorder {
         let top = self.top();
         let entry = std::mem::take(&mut self.entry);
         if entry != W_NONE {
+            if let Some(tr) = self.tracer.as_deref_mut() {
+                tr.enter(pc, self.entry_kind);
+            }
             let ctx = match entry {
                 W_IRQ => C_IRQ,
                 W_NMI => C_NMI,
@@ -659,6 +762,7 @@ impl Recorder {
             x,
             sp,
             bits: s.bits,
+            t,
         });
         stop
     }
@@ -681,10 +785,10 @@ impl Recorder {
 
     /// Attribute the last instruction's writes once the run is over; pushes of an entry
     /// whose handler was never decoded stay unattributed.
-    pub fn finish(&mut self, s: &Sys) {
+    pub fn finish(&mut self, s: &Sys, t: i64) {
         self.entry = W_NONE;
         if let Some(p) = self.prev {
-            self.attribute(s, p);
+            self.attribute(s, p, t);
         }
         if let Some(tr) = self.tracer.as_deref_mut() {
             tr.finish(s);
@@ -719,6 +823,7 @@ mod tests {
             op: 0x8D,
             ctx: C_MAIN,
             under_rom: false,
+            t: 0,
         };
         r.emit(o, R_OPERAND, 0x1000, M_FLAT);
         r.emit(o, R_OPERAND, 0x1000, M_FLAT);
@@ -782,6 +887,20 @@ mod tests {
         assert_eq!(r.breach(0x1000, 0), STOP_SONG_INSNS);
         r.end_unit(520);
         assert_eq!(r.breach(0x1000, 1 << 40), STOP_NONE);
+    }
+
+    #[test]
+    fn a_watch_keeps_the_latest_writes_in_its_range() {
+        let mut r = Recorder::new(Box::new([0; 0x10000]), [0; 256], false);
+        let (w, none) = (r.watch(0x10, 0x11, 2), r.watch(0x10, 0x10, 0));
+        for (t, addr) in [(1, 0x10), (2, 0x12), (3, 0x11), (4, 0x10)] {
+            r.watched((t, addr, 0x1000, 1, 0, 0x8D, W_CPU));
+        }
+        let got: Vec<_> = r.watches[w].log.iter().map(|x| (x.0, x.1)).collect();
+        assert_eq!(got, [(3, 0x11), (4, 0x10)]);
+        assert_eq!((r.watches[w].dropped, r.watches[none].dropped), (1, 2));
+        assert!(r.watches[none].log.is_empty());
+        assert_eq!(r.writer(0x10), (W_NONE, 0, 0, -1));
     }
 
     #[test]

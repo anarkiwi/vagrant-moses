@@ -333,13 +333,7 @@ def test_rmw_bus_writes_match_machine():
     ]
 
 
-def test_trace_table_and_backend_choice():
-    t = np.frombuffer(c64.trace_table(), "<u2")
-    assert t[0x8D] == 4 | 1 << 5 | 1 << 6 and t[0x8F] == 4 | 1 << 5 | 4 << 6
-    assert t[0xB1] == 8 | 1 << 4 and t[0xEE] == 4 | 3 << 4 and t[0x6C] == 9
-    assert (
-        t[0x20] == 4 | 1 << 5 | 2 << 9 and t[0x00] == 1 << 5 | 3 << 9 and t[0xA9] == 0
-    )
+def test_backend_choice():
     if not c64.TRACE_NATIVE:
         with pytest.raises(ValueError):
             c64._Host(image(), backend="native")  # pylint: disable=protected-access

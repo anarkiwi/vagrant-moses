@@ -17,7 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from cloudchaymber.isa import MEM_MODES, OPCODES
+from cloudchaymber.isa import OPCODES
 from deity_informant.smc.classify import expected_reads, expected_writes
 from deity_informant.smc.oracle import writer_of
 from pebble import ProcessPool
@@ -31,7 +31,7 @@ from vagrant_moses import memmap as mm
 from vagrant_moses.lift import host
 from vagrant_moses.lift.machine import view
 from vagrant_moses.lift.oracle import _ENTRY, MachineOracle, _frames, _Mem
-from vagrant_moses.smc import Scan
+from vagrant_moses.smc import Scan, trace_table
 
 HVSC = "/scratch/datasets/hvsc/C64Music"
 CLOCKS = ("unknown", "PAL", "NTSC", "PAL/NTSC")
@@ -131,19 +131,6 @@ def irq_boot(row, data):
                      row["clock"] == "NTSC", kind, bool(row["speed"]), roms)  # fmt: skip
 
 
-@lru_cache(maxsize=None)
-def scan_table():
-    """:class:`vagrant_moses.smc.Scan`'s opcode table: the address form, a read and a CPU
-    store of it, as :meth:`IrqScan._decode` derives them."""
-    t = np.zeros(256, "<u2")
-    for op in range(256):
-        (mn, mode), w = OPCODES[op], writer_of(op)
-        store = w is not None and w[0] == "cpu"
-        read = mode in MEM_MODES and mn not in ("JSR", "JMP") and not store
-        t[op] = host.FORMS.get(mode, 0) | read << 4 | store << 5
-    return t.tobytes()
-
-
 def _vector(bits, kernal_vector, hw_vector):
     return {
         "path": "kernal" if mm.banking(bits)[1] else "hardware",
@@ -166,7 +153,7 @@ class IrqScan(MachineOracle):
         self.counting = False
         self.main = Counter()
         self.cpf, self.t0 = mm.video(ntsc).cycles_per_frame, None
-        self.sc = Scan(self.rec, scan_table(), self.sentinel) if self.native else None
+        self.sc = Scan(self.rec, trace_table(), self.sentinel) if self.native else None
 
     def _frames_phase(self, index_frames):
         if self.native:

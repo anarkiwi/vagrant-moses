@@ -17,6 +17,9 @@ from .bus import Bus
 
 SYS_TOKEN = 0x9E
 ST = 0x90
+#: The screen editor's keyboard wait (Commodore's ``LOOP3``, ``LDA NDX``): where a booted C64
+#: idles at BASIC's ``READY.`` prompt until a key is in the buffer.
+READY = 0xE5CD
 
 #: ``{name: address}`` of all 39 KERNAL jump-table entries, ``$FF81-$FFF3``.
 JUMP_TABLE: Dict[str, int] = {
@@ -411,6 +414,7 @@ class KernalHost:
 
 __all__ = [
     "JUMP_TABLE",
+    "READY",
     "SERVICED",
     "ST",
     "SYS_TOKEN",

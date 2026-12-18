@@ -296,7 +296,7 @@ pub fn run<H: Host>(core: &mut Core, h: &mut H, prog: &Prog) -> Outcome {
                 here,
             } => {
                 let n = val(*n, &reg);
-                if n == 0 || *here && core.parked && target.contains(core.cpu.pc) {
+                if n == 0 || *here && core.parked && !core.moved() && target.contains(core.cpu.pc) {
                     continue;
                 }
                 core.watch = watch.clone();

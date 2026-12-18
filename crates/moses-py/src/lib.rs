@@ -401,6 +401,18 @@ impl Machine {
             .ok_or_else(|| PyRuntimeError::new_err("the SMC recorder is not armed"))
     }
 
+    /// The recorder, with the writes made since the last decode attributed.
+    fn settled<'a>(&self, core: &'a mut Core) -> PyResult<&'a mut Recorder> {
+        let t = core.t;
+        let mut r = core
+            .s
+            .rec
+            .take()
+            .ok_or_else(|| PyRuntimeError::new_err("the SMC recorder is not armed"))?;
+        r.settle(&core.s, t);
+        Ok(core.s.rec.insert(r))
+    }
+
     fn scan<'a>(&self, core: &'a mut Core) -> PyResult<&'a mut Scan> {
         self.rec(core)?
             .scan
@@ -641,6 +653,12 @@ impl Machine {
     #[getter]
     fn jammed(&self) -> PyResult<bool> {
         Ok(self.core()?.jammed)
+    }
+
+    /// Whether the host moved `mpu.pc` since the CPU stopped at a decode: the next run decodes
+    /// again there first.
+    fn moved(&self) -> PyResult<bool> {
+        Ok(self.core()?.moved())
     }
 
     #[getter]
@@ -1256,7 +1274,7 @@ impl Machine {
     fn smc_finish(&self) -> PyResult<()> {
         let core = self.core()?;
         if let Some(mut r) = core.s.rec.take() {
-            r.finish(&core.s);
+            r.finish(&core.s, core.t);
             core.s.rec = Some(r);
         }
         Ok(())
@@ -1317,10 +1335,54 @@ impl Machine {
         Ok((r.unclassified, sample))
     }
 
+    /// The last writer of each byte of `lo..=hi`: `WRITER` rows (`docs/native.md`), the
+    /// writes made since the last decode attributed first.
+    fn smc_writers<'py>(&self, py: Python<'py>, lo: u16, hi: u16) -> PyResult<Bound<'py, PyBytes>> {
+        let r = self.settled(self.core()?)?;
+        let mut out = Vec::with_capacity((hi.saturating_sub(lo) as usize + 1) * 12);
+        for a in lo..=hi {
+            let (kind, pc, op, t) = r.writer(a);
+            out.extend(t.to_le_bytes());
+            out.extend(pc.to_le_bytes());
+            out.extend([op, kind]);
+        }
+        Ok(PyBytes::new(py, &out))
+    }
+
+    /// Log the writes to `lo..=hi` from now, the latest `limit` kept; the log's index.
+    fn smc_watch(&self, lo: u16, hi: u16, limit: usize) -> PyResult<usize> {
+        if lo > hi {
+            return Err(PyValueError::new_err("the watched range is empty"));
+        }
+        Ok(self.rec(self.core()?)?.watch(lo, hi, limit))
+    }
+
+    /// Watch log `i`'s writes as `WRITE` rows, emptied, and how many were dropped so far.
+    fn smc_watch_take<'py>(
+        &self,
+        py: Python<'py>,
+        i: usize,
+    ) -> PyResult<(Bound<'py, PyBytes>, u64)> {
+        let w = self
+            .settled(self.core()?)?
+            .watches
+            .get_mut(i)
+            .ok_or_else(|| PyValueError::new_err("no such watch"))?;
+        let mut out = Vec::with_capacity(w.log.len() * 16);
+        for (t, addr, pc, value, old, op, kind) in w.log.drain(..) {
+            out.extend(t.to_le_bytes());
+            out.extend(addr.to_le_bytes());
+            out.extend(pc.to_le_bytes());
+            out.extend([value, old, op, kind]);
+        }
+        Ok((PyBytes::new(py, &out), w.dropped))
+    }
+
     /// Arm the recorder's trace: per-opcode `table` (256 little-endian `u16`), calls returning
     /// to `sentinel`, the I/O accesses at `lo..hi` logged, RAM changes from now; `facts`
-    /// false keeps only the records.
-    #[pyo3(signature = (table, sentinel, lo, hi, facts=true))]
+    /// false keeps only the records; `cycles` keeps each logged access's cycle.
+    #[pyo3(signature = (table, sentinel, lo, hi, facts=true, cycles=false))]
+    #[allow(clippy::too_many_arguments)]
     fn smc_trace(
         &self,
         table: &Bound<'_, PyAny>,
@@ -1328,11 +1390,12 @@ impl Machine {
         lo: u16,
         hi: u32,
         facts: bool,
+        cycles: bool,
     ) -> PyResult<()> {
         let t = table16(table)?;
         let core = self.core()?;
         let mut tr = Tracer::new(t, sentinel, lo, hi, &core.s.ram);
-        tr.facts = facts;
+        (tr.facts, tr.cycles) = (facts, cycles);
         self.rec(core)?.tracer = Some(Box::new(tr));
         Ok(())
     }
@@ -1367,14 +1430,16 @@ impl Machine {
         Ok(())
     }
 
-    /// Close the phase: `(log, idx, vals)`, the window's I/O accesses `(addr, value, write)` in order
-    /// and the RAM changed since the previous record (`idx` little-endian `u16`).
+    /// Close the phase: `(log, idx, vals, cycles)`, the window's I/O accesses `(addr, value,
+    /// write)` in order, the RAM changed since the previous record (`idx` little-endian `u16`)
+    /// and the accesses' cycles (little-endian `u64`; empty unless the trace keeps them).
     #[allow(clippy::type_complexity)]
     fn smc_trace_snap<'py>(
         &self,
         py: Python<'py>,
     ) -> PyResult<(
         Vec<(u16, u8, bool)>,
+        Bound<'py, PyBytes>,
         Bound<'py, PyBytes>,
         Bound<'py, PyBytes>,
     )> {
@@ -1387,10 +1452,12 @@ impl Machine {
             r.log,
             PyBytes::new(py, &le16(&r.idx)),
             PyBytes::new(py, &r.vals),
+            PyBytes::new(py, &le64(&r.cycles)),
         ))
     }
 
-    /// `(starts, edges, writes, page1, heights, banks)` of the calls, ascending.
+    /// `(starts, edges, writes, page1, heights, banks, fetches, accesses, entries)` of the
+    /// calls, ascending.
     #[allow(clippy::type_complexity)]
     fn smc_trace_facts(
         &self,
@@ -1401,6 +1468,9 @@ impl Machine {
         Vec<(u16, u16, u16)>,
         Vec<(u16, Vec<i16>)>,
         Vec<(u16, Vec<u8>)>,
+        Vec<(u16, Vec<u8>)>,
+        Vec<(u16, bool, Vec<u16>)>,
+        Vec<(u16, Vec<u8>)>,
     )> {
         let Facts {
             starts,
@@ -1409,12 +1479,17 @@ impl Machine {
             page1,
             heights,
             banks,
+            fetches,
+            accesses,
+            entries,
         } = self.tracer(self.core()?)?.facts();
         let edges = edges
             .iter()
             .map(|&e| ((e >> 16) as u16, e as u16))
             .collect();
-        Ok((starts, edges, writes, page1, heights, banks))
+        Ok((
+            starts, edges, writes, page1, heights, banks, fetches, accesses, entries,
+        ))
     }
 
     /// Arm the native call queue: `queue` holds 4 bytes per call, `(phase, pc lo, pc hi, a)`
@@ -1793,14 +1868,18 @@ fn le16(v: &[u16]) -> Vec<u8> {
     v.iter().flat_map(|i| i.to_le_bytes()).collect()
 }
 
-/// `Records` as the little-endian bytes `smc_calls_records` returns.
+fn le64(v: &[u64]) -> Vec<u8> {
+    v.iter().flat_map(|i| i.to_le_bytes()).collect()
+}
+
+/// `Records` as the little-endian bytes `smc_calls_records` returns, then the logged
+/// accesses' cycles.
 fn packed<'py>(py: Python<'py>, r: &Records) -> Vec<Bound<'py, PyBytes>> {
     let log: Vec<u8> = r
         .log
         .iter()
         .flat_map(|&(a, v, w)| [a as u8, (a >> 8) as u8, v, w as u8])
         .collect();
-    let le64 = |v: &[u64]| -> Vec<u8> { v.iter().flat_map(|i| i.to_le_bytes()).collect() };
     let meta: Vec<u8> = r.meta.concat();
     [
         &r.origin[..],
@@ -1810,6 +1889,7 @@ fn packed<'py>(py: Python<'py>, r: &Records) -> Vec<Bound<'py, PyBytes>> {
         &le16(&r.idx),
         &r.vals,
         &le64(&r.delta_end),
+        &le64(&r.cycles),
     ]
     .iter()
     .map(|b| PyBytes::new(py, b))

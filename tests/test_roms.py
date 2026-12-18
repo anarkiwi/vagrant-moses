@@ -11,7 +11,10 @@ import pytest
 
 from vagrant_moses import memmap as mm
 from vagrant_moses import roms
+from vagrant_moses import kernal
 from vagrant_moses.kernal import JUMP_TABLE
+from vagrant_moses.machine import Machine
+from vagrant_moses.program import Program
 from vagrant_moses.roms import (
     BASIC_KEYWORDS,
     BASIC_ROUTINES,
@@ -25,6 +28,7 @@ from vagrant_moses.roms import (
     default_rom_cache,
     fetch_rom,
     kernal_stub,
+    load_roms,
     resolve_rom,
     rom_image,
     rom_less,
@@ -250,6 +254,18 @@ def test_real_roms_fetch_verify_and_map(tmp_path):
     for addr, data in roms.poweron_writes(cache_dir=tmp_path):
         ram[addr : addr + len(data)] = data
     assert ram[0x314:0x334] == roms.KERNAL_VECTORS[0][1]
+
+
+@pytest.mark.roms
+def test_a_cold_start_idles_at_ready(tmp_path):
+    """The real KERNAL boots to :data:`kernal.READY` (network)."""
+    real = load_roms(("basic", "chargen", "kernal"), cache_dir=tmp_path)
+    m = Machine(roms=real)
+    k = real[0xE000]
+    m.reset(k[0xFFFC - 0xE000] | k[0xFFFD - 0xE000] << 8)
+    out = m.run_program(Program(5_000_000).run_to([kernal.READY]))
+    assert out.status == "halt" and m.mpu.pc == kernal.READY
+    assert k[kernal.READY - 0xE000 : kernal.READY - 0xE000 + 2] == b"\xa5\xc6"
 
 
 def test_resolve_rom_finds_an_installed_vice_offline(served, monkeypatch, tmp_path):
