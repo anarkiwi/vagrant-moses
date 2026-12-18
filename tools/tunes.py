@@ -16,8 +16,6 @@ from concurrent.futures import as_completed
 from functools import lru_cache
 from pathlib import Path
 
-import numpy as np
-from cloudchaymber.isa import OPCODES
 from deity_informant.smc.classify import expected_reads, expected_writes
 from deity_informant.smc.oracle import writer_of
 from pebble import ProcessPool
