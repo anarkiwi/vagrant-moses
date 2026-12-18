@@ -54,7 +54,9 @@ dev = [
     "cloudchaymber>=0.13.0",
     "numpy>=1.23",
     "pylibresidfp>=0.6.1",
-    "deity-informant==0.81.0",
+    # Exact, unlike the lift and cgen extras: a deity-informant release changes the
+    # trap tests' expectations, so each bump is its own reviewed change.
+    "deity-informant==0.82.0",
     "pyelftools",
     "pypsid>=0.1.0",
     "pysidtracker>=0.69.0",
