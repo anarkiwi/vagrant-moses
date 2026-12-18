@@ -204,8 +204,9 @@ struct State {
     armed: Option<bool>,
     /// The wires the drive is on, for their version.
     wires: *const Wires,
-    /// The wires' version at the last full sample and the cycle of the next ATN or SRQ
-    /// change it found: until either moves, a sample finds nothing new.
+    /// The version of the lines it samples (ATN, and SRQ with a CIA) at the last full
+    /// sample and the cycle of the next change it found on them: until either moves, a
+    /// sample finds nothing new.
     quiet: (u64, u64),
     irq: bool,
     next: u64,
@@ -412,7 +413,8 @@ impl State {
         }
         // SAFETY: set with the wire by the bus that owns both.
         let wires = unsafe { self.wires.as_ref() };
-        if wires.is_some_and(|w| w.version() == self.quiet.0 && t < self.quiet.1) {
+        let sampled = 1 << ATN | if self.has_cia() { 1 << SRQ } else { 0 };
+        if wires.is_some_and(|w| w.version_of(sampled) == self.quiet.0 && t < self.quiet.1) {
             self.seen = t;
             return;
         }
@@ -444,7 +446,7 @@ impl State {
         }
         self.seen = t;
         if let Some(w) = wires {
-            let v = w.version();
+            let v = w.version_of(sampled);
             let mut next = self
                 .wire
                 .and_then(|l| l.edge(ATN, t))
@@ -456,7 +458,11 @@ impl State {
                     .map_or(NEVER, |e| e.0);
                 next = next.min(srq);
             }
-            self.quiet = if w.version() == v { (v, next) } else { (0, 0) };
+            self.quiet = if w.version_of(sampled) == v {
+                (v, next)
+            } else {
+                (0, 0)
+            };
         }
     }
 
