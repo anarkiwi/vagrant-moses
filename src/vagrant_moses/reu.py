@@ -116,6 +116,26 @@ class Reu:
         """Registers ``$00-$0A`` as :meth:`peek` reads them."""
         return bytes(self.peek(reg) for reg in range(REGS))
 
+    def seed(self, regs) -> None:
+        """Set registers ``$00-$0A`` (as :attr:`regs` reads them) and their shadows.
+
+        A command with execute and the ``$FF00`` trigger arms; the IRQ line follows
+        status bit 7. Nothing starts and no other bit is raised."""
+        regs = bytes(regs)
+        if len(regs) != REGS:
+            raise ValueError(f"the REU has {REGS} registers")
+        self.status = (
+            regs[0] & (IRQ_PENDING | END_OF_BLOCK | VERIFY_ERROR) | self.preset
+        )
+        self.command = regs[1]
+        self.armed = bool(regs[1] & EXECUTE and not regs[1] & FF00_DISABLED)
+        self.c64 = self.c64_shadow = regs[2] | regs[3] << 8
+        self.base = self.base_shadow = regs[4] | regs[5] << 8
+        self.bank = self.bank_shadow = regs[6] & ~self.bank_unused
+        self.length = self.length_shadow = regs[7] | regs[8] << 8
+        self.int_mask, self.control = regs[9] | 0x1F, regs[10] | 0x3F
+        self._set_line(bool(regs[0] & IRQ_PENDING))
+
     def read(self, addr: int) -> Optional[int]:
         """A CPU read of ``$DF00-$DFFF``; ``None`` while the DMA drives the bus."""
         if self.busy:

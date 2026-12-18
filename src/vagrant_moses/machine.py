@@ -327,7 +327,7 @@ class Machine(Bus):
         self.sched = Scheduler()
         self.vic = Vic(self.sched, ntsc, self._vic_irq, self._set_ba)
         self.cia1 = Cia(self.sched, self._cia_irq, cia_new)
-        self.cia2 = Cia(self.sched, self._cia_nmi, cia_new)
+        self.cia2 = Cia(self.sched, self._cia_nmi, cia_new, nmi=True)
         self.clear_int = Event(self._remove_irq)
         self.sids = dict(sids or {})
         self.events: List[Tuple[int, str]] = []
@@ -376,6 +376,15 @@ class Machine(Bus):
         self.cia1.reset()
         self.cia2.reset()
         self.vic.reset()
+
+    @staticmethod
+    def from_vsf(data, ram, regs, roms=None, sids=None, backend=None):
+        """A machine resumed from VICE snapshot ``data`` (:func:`~vagrant_moses.vsf.machine`):
+        native unless ``backend="python"``, as ``Machine(...)``."""
+        # pylint: disable=too-many-arguments,too-many-positional-arguments
+        from . import vsf  # pylint: disable=import-outside-toplevel
+
+        return vsf.machine(data, ram, regs, roms=roms, sids=sids, backend=backend)
 
     def device(self, offset: int = 0, entry=None, leave=None):
         """The I/O chips as a ``jennings.device.v1`` capsule: the native machine's only."""
@@ -782,6 +791,21 @@ class Machine(Bus):
         self.ents, self.idx, self.base, self.cc = BRK_ENTRIES, 6, 0, 6
         self._parked = False
         return cycle
+
+    def resume(
+        self, pc: int, a: int = 0, x: int = 0, y: int = 0, sp: int = 0xFF, p: int = 0
+    ) -> None:
+        """Fetch the opcode at ``pc`` on the current cycle with these registers, between
+        instructions: the I flag follows ``p`` and a pending interrupt is taken after it.
+        """
+        mpu = self.mpu
+        mpu.a, mpu.x, mpu.y, mpu.sp = a & 0xFF, x & 0xFF, y & 0xFF, sp & 0xFF
+        mpu.p = p & 0xFF
+        self.iflag = bool(p & _IRQ_I)
+        self.target = pc & 0xFFFF
+        self.ents, self.idx, self.base, self.cc = BRK_ENTRIES, 6, 0, 6
+        self.ic = -_MAX if self._check() else _MAX
+        self._parked = self.jammed = self.stop = False
 
     def run_program(self, program):
         """Run driver program ``program`` (:class:`~vagrant_moses.program.Program`) here."""

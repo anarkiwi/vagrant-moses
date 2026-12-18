@@ -161,6 +161,23 @@ impl Vic {
         self.raster_cond = self.raster_y == self.compare();
     }
 
+    /// Set whether this frame has badlines (DEN as latched on the first DMA line), where
+    /// `$D011` as written says otherwise; the current line and BA follow.
+    pub fn seed_bad_lines(&mut self, enabled: bool, s: &mut Sched, ln: &mut Lines) {
+        self.sync(s, ln);
+        self.bad_lines_enabled = enabled;
+        self.bad_line = self.is_bad_line();
+        ln.set_ba(!(self.bad_line && (FETCH_CYCLE..BA_END).contains(&self.line_cycle)));
+    }
+
+    /// Set the `$D019` latch (bits 0-3) as if raised long ago; the IRQ line follows the
+    /// latch and the mask, raised or lowered now.
+    pub fn seed_irq(&mut self, flags: u8, s: &mut Sched, ln: &mut Lines) {
+        self.sync(s, ln);
+        self.irq_flags = self.irq_flags & 0x80 | flags & 0x0F;
+        self.irq_state(s, ln);
+    }
+
     /// Put the beam so the next VIC clock (the next PHI1) is `cycle` of `line`; false if
     /// that is off the raster. Badline state follows `$D011` and BA is set as the line
     /// has it after the previous cycle; sprite DMA is not changed, and the compare

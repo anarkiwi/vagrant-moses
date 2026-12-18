@@ -253,10 +253,18 @@ class InterruptSource:
 
 
 class Cia:
-    """One CIA: two timers, Timer B cascading on A, and the interrupt source."""
+    """One CIA: two timers, Timer B cascading on A, and the interrupt source.
 
-    def __init__(self, sched: Scheduler, interrupt: Callable[[bool], None], new: bool):
-        self.sched = sched
+    ``nmi`` marks an edge-triggered sink (CIA 2's NMI) for :meth:`seed_flags`."""
+
+    def __init__(
+        self,
+        sched: Scheduler,
+        interrupt: Callable[[bool], None],
+        new: bool,
+        nmi: bool = False,
+    ):
+        self.sched, self.nmi = sched, nmi
         self.regs = bytearray(16)
         self.timer_a = Timer(sched, self._underflow_a)
         self.timer_b = Timer(sched, self._underflow_b)
@@ -350,6 +358,30 @@ class Cia:
     def seed_icr(self, mask: int) -> None:
         """Replace the ICR mask without raising or clearing the interrupt now."""
         self.source.icr = mask & 0x7F
+
+    def seed_flags(self, flags: int) -> None:
+        """Set the ICR data (bits 0-4) and the interrupt output (bit 7) as if long settled.
+
+        An asserted IRQ output is raised now; an asserted NMI output counts as taken.
+        Unmasked flags with the output low raise it as a source event at the next PHI1.
+        """
+        src, sched = self.source, self.sched
+        for event in (
+            src.update_idr_event,
+            src.set_irq_event,
+            src.clear_irq_event,
+            src.interrupt_event,
+        ):
+            sched.cancel(event)
+        src.scheduled = False
+        src.idr = src.idr_temp = flags & (0x1F | REQUEST)
+        line = bool(flags & REQUEST)
+        if line != src.asserted:
+            src.asserted = line
+            if not self.nmi:
+                src.interrupt(line)
+        if not line and src.idr & src.icr:
+            src.trigger(0)
 
     def write(self, addr: int, data: int) -> None:
         """A CPU write of ``data`` to register ``addr``."""

@@ -1,0 +1,129 @@
+{
+ "corpus": {
+  "count": 24,
+  "seed": 6526
+ },
+ "emulator": "x64sc",
+ "programs": {
+  "vsf0000": {
+   "colour": "13f2341006237c9fa3e0d8ab",
+   "key": "dfa19fb3697c8f8e8c219f72",
+   "ram": "bdcb9a6b043defb0db319948"
+  },
+  "vsf0001": {
+   "colour": "61cce23b92db74468ff92543",
+   "key": "cba9b755153f730b4ec341d0",
+   "ram": "9a94fb990498e7189b3ac502"
+  },
+  "vsf0002": {
+   "colour": "4d8fc10c7501dfc554b8de22",
+   "key": "40b36d44388e039a83005e8e",
+   "ram": "49fa298b888db1711aa7acb4"
+  },
+  "vsf0003": {
+   "colour": "61cce23b92db74468ff92543",
+   "key": "8b20f1889e29d4a0bdd03045",
+   "ram": "755cd84a0677a5a12f63147c"
+  },
+  "vsf0004": {
+   "colour": "cc0f85e7e2f5ea910cfb51ab",
+   "key": "0d6e2d6eb477433387b2d8a6",
+   "ram": "7fa02732f0a95bc0dbb3affa"
+  },
+  "vsf0005": {
+   "colour": "0e513d695862b4ec61b7f0a8",
+   "key": "6bba2163e83ba1c7c0168f4b",
+   "ram": "3660ce62309ffa44e4733a91"
+  },
+  "vsf0006": {
+   "colour": "160172274fb64bc397f7adfe",
+   "key": "3a00a57ea42128ad61b13263",
+   "ram": "4b4a940bc21808ef73419ab3"
+  },
+  "vsf0007": {
+   "colour": "074fc39594aefe296d18de56",
+   "key": "3bdbe818758ab37077160444",
+   "ram": "535db5d98a0b8571da2241c3"
+  },
+  "vsf0008": {
+   "colour": "b4ed29e43eb235746e969f21",
+   "key": "568bf7455b3eb33e1a87cb88",
+   "ram": "feb173eac4d56d5e506ea75b"
+  },
+  "vsf0009": {
+   "colour": "0f167376925032229edd5406",
+   "key": "5d9d1043c1500e3f58410d16",
+   "ram": "25d554fc72fcb2c462b2010f"
+  },
+  "vsf0010": {
+   "colour": "0f167376925032229edd5406",
+   "key": "3bafc809790e20459209e5bc",
+   "ram": "1739205a8ebbd38f4f2d348e"
+  },
+  "vsf0011": {
+   "colour": "57265711167480818a092e87",
+   "key": "905fc2838a3c33b53caaa1ca",
+   "ram": "97d71f02c5c4fd989c9238ed"
+  },
+  "vsf0012": {
+   "colour": "0f167376925032229edd5406",
+   "key": "008e51d48f80fd0a3e441a09",
+   "ram": "ab624c3aefb56beaa86ebe9a"
+  },
+  "vsf0013": {
+   "colour": "d40f4034f0405b5a4e0f0620",
+   "key": "33c1b6cd69729716895891e6",
+   "ram": "9895e5044cda730e2469a484"
+  },
+  "vsf0014": {
+   "colour": "0f167376925032229edd5406",
+   "key": "be8d09a9e2c3d1bed7c204ff",
+   "ram": "729dbced52962b3410dbbb2f"
+  },
+  "vsf0015": {
+   "colour": "d40f4034f0405b5a4e0f0620",
+   "key": "dd459bcd619f8251bf87e992",
+   "ram": "f1cdb7c6178fabef0698041d"
+  },
+  "vsf0016": {
+   "colour": "012b576245c209c56ccc6128",
+   "key": "333692fb07b678cfb9a544e3",
+   "ram": "f025089a1a50137b4255919b"
+  },
+  "vsf0017": {
+   "colour": "57265711167480818a092e87",
+   "key": "51e16cb8e4f7be5e3f16f911",
+   "ram": "1a714fcd14d6e7f3167364cb"
+  },
+  "vsf0018": {
+   "colour": "a419c9a9f93d15f739da6473",
+   "key": "80a775de9b83f9088a71eeb2",
+   "ram": "75b9f55a05b144d5241d07f5"
+  },
+  "vsf0019": {
+   "colour": "a419c9a9f93d15f739da6473",
+   "key": "c6108e6558ae387f484b2cf2",
+   "ram": "a1675a99f439c0d4b960bce8"
+  },
+  "vsf0020": {
+   "colour": "13f2341006237c9fa3e0d8ab",
+   "key": "49a8b632537806941162356d",
+   "ram": "cff36976293e5558bc0ac035"
+  },
+  "vsf0021": {
+   "colour": "0f167376925032229edd5406",
+   "key": "b7a872fc5321d4189059e14b",
+   "ram": "aca1fa6f332ec18babfb5566"
+  },
+  "vsf0022": {
+   "colour": "84b52007eb649f816c5e14cc",
+   "key": "49eb2048f728f5aa3245182d",
+   "ram": "8afc5e93d285bedf60adab1a"
+  },
+  "vsf0023": {
+   "colour": "b61ae1916a3a1cd878aa611b",
+   "key": "aba7524c9ddbb09558449d9a",
+   "ram": "8cae70808f56c001493c863d"
+  }
+ }
+}
