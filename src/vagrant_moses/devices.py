@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import List, Tuple
 
 CAPSULE = b"jennings.device.v1"
-ABI = 1
+ABI = 3
 DUMMY = 1
 STEALS = 1
 SCHEDULES = 2
@@ -72,6 +72,8 @@ class _Ops(ctypes.Structure):
         ("leave", ctypes.CFUNCTYPE(None, _CTX, _U64, ctypes.POINTER(_Mem))),
         ("next_entry", ctypes.CFUNCTYPE(_U64, _CTX, _U64)),
         ("entry_regs", ctypes.CFUNCTYPE(None, _CTX, _U64, _U8P)),
+        ("lines", ctypes.CFUNCTYPE(ctypes.c_uint32, _CTX, _U64)),
+        ("attach", ctypes.CFUNCTYPE(None, _CTX, _CTX, ctypes.c_uint32)),
     ]
 
 

@@ -46,7 +46,7 @@ dev = [
     "tqdm>=4",
     # tools/mtrace.py's instruction text; dejennings depends on vagrant-moses, so dev only.
     "dejennings>=0.1.2",
-    "jennings>=0.40.0",
+    "jennings>=0.43.0",
     "awhbitahl>=0.7.0",
     "cloudchaymber>=0.13.0",
     "numpy>=1.23",
