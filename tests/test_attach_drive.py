@@ -208,7 +208,9 @@ def test_a_trap_stop_ends_run_until_lines_as_stopped(c64):
     c64.set_trap(trap, {IRQ_ENTRY})
     limit = c64.cycle + 200_000
     why, cycle, _ = c64.run_until_lines("srq", limit)
-    assert why == "stopped" and cycle == c64.cycle - 1 < limit and c64.mpu.pc == IRQ_ENTRY
+    assert (
+        why == "stopped" and cycle == c64.cycle - 1 < limit and c64.mpu.pc == IRQ_ENTRY
+    )
     c64.set_trap(lambda m: False, set())
     why, cycle, _ = c64.run_until_lines("srq", limit)
     assert why == "limit" and cycle >= limit
