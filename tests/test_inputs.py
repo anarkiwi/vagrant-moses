@@ -71,7 +71,7 @@ def test_joysticks_pull_their_port_lines_low():
     assert machine.io_read(0xDC00) == 0xEE
     machine.io_write(0xDC00, 0x7F)
     assert machine.io_read(0xDC00) == 0x6E
-    assert machine.io_read(0xDD00) == 0xFF and machine.io_read(0xDD01) == 0xFF
+    assert machine.io_read(0xDD00) == 0x3F and machine.io_read(0xDD01) == 0xFF
     machine.set_joystick(2, 0)
     assert machine.io_read(0xDC00) == 0x7F
 

@@ -173,9 +173,14 @@ pub fn peek_io(s: &Sys, addr: u16) -> Option<u8> {
         0xD8..=0xDB => s.colour[(addr & 0x3FF) as usize],
         0xDC | 0xDD => {
             let (mut sched, mut ln) = copies();
-            s.cia[(addr >> 8 != 0xDC) as usize]
+            let v = s.cia[(addr >> 8 != 0xDC) as usize]
                 .clone()
-                .read(addr, &mut sched, &mut ln)
+                .read(addr, &mut sched, &mut ln);
+            if addr >> 8 == 0xDD && addr & 0x0F == 0 {
+                v & 0x3F | s.serial_in()
+            } else {
+                v
+            }
         }
         _ => return None,
     })

@@ -444,7 +444,9 @@ def c64_run(prg, syms, song, frames):
     assert mpu.run_until(max_cycles=100_000, breaks=Breakpoints([syms["main"]])) == "pc"
     mem[syms["song_number"]] = song
     for _ in range(frames + 1):
-        reason = mpu.run_until(max_cycles=1_000_000, breaks=Breakpoints([syms["frame_wait"]]))
+        reason = mpu.run_until(
+            max_cycles=1_000_000, breaks=Breakpoints([syms["frame_wait"]])
+        )
         if reason != "pc":
             return calls, mpu, mem
         calls.append([])
