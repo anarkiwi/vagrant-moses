@@ -3,6 +3,7 @@
 nybulah comes from ``--nybulah`` (py65 and numba on the path), on py65 with ``DEC abs`` as 6
 cycles and V from a byte ready inside an instruction set after it, as the native CPU does.
 Reports where instructions, I/O accesses, bus lines and RAM part; ``--bench`` times both.
+Usage: ``nybulah_drive.py --nybulah PATH [--only NAME...] [--bench NAME...]``.
 """
 
 from __future__ import annotations
@@ -23,11 +24,15 @@ from tqdm import tqdm
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tests"))
 
 import gcr  # noqa: E402 pylint: disable=wrong-import-position
+import mfm  # noqa: E402 pylint: disable=wrong-import-position
 from asm import assemble  # noqa: E402 pylint: disable=wrong-import-position
 from vagrant_moses.drive import (  # noqa: E402 pylint: disable=wrong-import-position
     RETURN_TRAP,
+    MARK,
+    WEAK,
     Disk,
     Drive,
+    MfmDisk,
 )
 from vagrant_moses.iec import LINES  # noqa: E402 pylint: disable=wrong-import-position
 
@@ -47,6 +52,11 @@ DOS_TRACK = 0x22
 TRACK_ZP, TRACK_CODE, TRACK_SIZE, NPAGES = 0x60, 0x0300, 0x200, 31
 BUFPG = {"1541": 0x80, "1571": 0x60}
 BITS, TB, TS = 0, 1, 2
+#: nybulah's Drive1581.DOS_CIA in its write order, and its WD1772 settings for ours.
+DOS_CIA = ((0, 0xFE), (1, 0xD5), (2, 0x65), (3, 0x3A), (4, 6), (5, 0), (13, 0x9A))
+DOS_CIA += ((14, 1), (6, 0x20), (7, 0x4E), (15, 0x11))
+NYB_WD = {"busy_min": 0, "ra_tail": 0}
+MFM_CYLINDERS = 12
 INST = ("cycle", "pc", "a", "x", "y", "sp", "p")
 ACCESS = ("cycle", "addr", "value", "write")
 
@@ -72,6 +82,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
     setup: List[Tuple[int, int]] = field(default_factory=list)
     host: List[Tuple[int, Dict[str, bool]]] = field(default_factory=list)
     ram: List[Tuple[int, int]] = field(default_factory=lambda: [(0x0400, 0x0400)])
+    mfm: Dict[Tuple[int, int], np.ndarray] = field(default_factory=dict)
 
 
 def _src(text: str, org: int = 0x0300) -> List[Tuple[int, bytes]]:
@@ -91,6 +102,18 @@ def _disk(sides: int = 1) -> Dict[Tuple[int, int], np.ndarray]:
         for (_, ht), cells in list(tracks.items()):
             tracks[(side, ht)] = np.roll(cells, 1000 * ht + 77)
     return tracks
+
+
+def _mfm(cylinders: int = MFM_CYLINDERS) -> Dict[Tuple[int, int], np.ndarray]:
+    """``cylinders`` formatted 1581 cylinders of seeded sectors; the rest never written."""
+    out = {}
+    for cyl in range(cylinders):
+        for side in (0, 1):
+            rng = np.random.default_rng(cyl * 2 + side)
+            payload = rng.integers(0, 0xF5, (mfm.SECTORS, mfm.SECTOR_BYTES), np.uint8)
+            track = mfm.write_track(mfm.format_stream(cyl, side, payload))
+            out[(cyl, 1 - side)] = np.stack([track.data, track.flags])
+    return out
 
 
 VIA_TIMERS = """
@@ -306,6 +329,225 @@ rd: BVC rd
 """
 
 
+CIA81 = """
+  SEI
+  LDA #$7F
+  STA $400D
+  LDA #$20
+  STA $4004
+  LDA #$00
+  STA $4005
+  LDA #$11
+  STA $400E
+  LDX #0
+one: LDA $400D
+  STA $0400,X
+  LDA $4004
+  STA $0440,X
+  INX
+  CPX #$40
+  BNE one
+  LDA #$11
+  STA $400E
+  LDA #$40
+  STA $4006
+  LDA #$00
+  STA $4007
+  LDA #$51
+  STA $400F
+  LDX #0
+two: LDA $400D
+  STA $0480,X
+  LDA $4006
+  STA $04C0,X
+  LDA $4004
+  STA $0500,X
+  INX
+  CPX #$40
+  BNE two
+  RTS
+"""
+
+IEC81 = """
+  SEI
+  LDY #0
+loop: LDA $4001
+  STA $0400,Y
+  AND #$04
+  BEQ release
+  LDA #$02
+  BNE out
+release: LDA #$08
+out: STA $4001
+  INY
+  BNE loop
+  LDA #$00
+  STA $4001
+  RTS
+"""
+
+FAST81 = """
+  SEI
+  LDA #$3A
+  STA $4003
+  LDA #$20
+  STA $4001
+  LDA #$04
+  STA $4004
+  LDA #$00
+  STA $4005
+  LDA #$51
+  STA $400E
+  LDX #0
+send: LDA data,X
+  STA $400C
+w: LDA $400D
+  STA $0400,X
+  AND #$08
+  BEQ w
+  INX
+  CPX #4
+  BNE send
+  LDA #$00
+  STA $400E
+  STA $4001
+  RTS
+data: .byte a5,3c,00,ff
+"""
+
+WD81 = """
+  SEI
+  LDA #$FA
+  STA $4000
+  LDA #$08
+  JSR cmd
+  STA $1F00
+  LDA #$03
+  STA $6003
+  LDA #$18
+  JSR cmd
+  STA $1F01
+  LDA #$08
+  LDX #$C8
+  JSR rd
+  STA $1F02
+  LDA #$02
+  STA $6002
+  LDA #$08
+  LDX #$88
+  JSR rd
+  STA $1F03
+  LDA #$05
+  STA $6002
+  LDA #$C0
+  STA $F1
+  LDY #0
+  STY $F0
+  LDA #$AA
+  JSR wr
+  STA $1F04
+  LDA #$05
+  STA $6002
+  LDA #$0A
+  LDX #$88
+  JSR rd
+  STA $1F05
+  LDA #$FB
+  STA $4000
+  LDA #$0C
+  LDX #$C8
+  JSR rd
+  STA $1F06
+  LDA #$48
+  JSR cmd
+  STA $1F07
+  LDA #$68
+  JSR cmd
+  STA $1F08
+  LDA #$01
+  STA $6002
+  LDA #$88
+  STA $6000
+  LDX #0
+fi: DEX
+  BNE fi
+  LDA #$D0
+  JSR cmd
+  STA $1F09
+  LDA #$60
+  STA $6003
+  LDA #$18
+  JSR cmd
+  STA $1F0A
+  LDA #$0D
+  LDX #$C8
+  JSR rd
+  STA $1F0B
+  LDA #$0E
+  LDX #$E8
+  JSR rd
+  STA $1F0C
+  LDA #$03
+  STA $6003
+  LDA #$18
+  JSR cmd
+  LDA #$0E
+  LDX #$E8
+  JSR rd
+  STA $1F0D
+  RTS
+cmd: STA $6000
+  JSR settle
+p: LDA $6000
+  LSR
+  BCS p
+  LDA $6000
+  RTS
+settle: LDY #20
+s: DEY
+  BNE s
+  RTS
+rd: STA $F1
+  LDY #0
+  STY $F0
+  STX $6000
+  JSR settle
+  LDY #0
+r: LDA $6000
+  LSR
+  BCC done
+  LSR
+  BCC r
+  LDA $6003
+  STA ($F0),Y
+  INY
+  BNE r
+  INC $F1
+  LDA $F1
+  CMP #$1C
+  BCC r
+  LDA #$0E
+  STA $F1
+  BNE r
+done: LDA $6000
+  RTS
+wr: STA $6000
+  JSR settle
+  LDY #0
+x: LDA $6000
+  LSR
+  BCC done
+  LSR
+  BCC x
+  LDA ($F0),Y
+  STA $6003
+  INY
+  BNE x
+  INC $F1
+  BNE x
+"""
+
+
 def _track_calls(zone: int, passes) -> List[Call]:
     """track.s prep, then each ``(kind, mode)`` read pass, as nybulah's nibbler calls it."""
 
@@ -370,6 +612,20 @@ def programs(drivecode: Callable[[str], bytes]) -> List[Program]:
     out.append(Program("cia_wd_1571", "1571", _src(CIA_WD), [Call(0x0300)], _disk(2)))
     out.append(_track_program("1541", drivecode, [(BITS, 0), (BITS, 1), (TS, 1)]))
     out.append(_track_program("1571", drivecode, [(BITS, 1), (TB, 1), (BITS, 2)]))
+    ram81 = [(0x0400, 0x1C00 - 0x0400), (0x1F00, 0x10)]
+    out += [
+        Program("cia_1581", "1581", _src(CIA81), [Call(0x0300)], ram=ram81),
+        Program("iec_echo_1581", "1581", _src(IEC81), [Call(0x0300)], host=host),
+        Program("fast_out_1581", "1581", _src(FAST81), [Call(0x0300)], ram=ram81),
+        Program(
+            "wd_1581",
+            "1581",
+            _src(WD81),
+            [Call(0x0300, budget=12_000_000)],
+            ram=ram81,
+            mfm=_mfm(),
+        ),
+    ]
     return out
 
 
@@ -386,9 +642,15 @@ class NybRun:  # pylint: disable=too-many-instance-attributes
     ):
         os.environ["NYBULAH_SIM"] = "py65" if engine == "py65" else ""
         self.ny, self.prog, self.engine, self.trace = ny, prog, engine, trace
-        media = ny.simdisk.Media({k: v.copy() for k, v in prog.tracks.items()})
+        if prog.model == "1581":
+            tracks = {
+                k: (v[0], v[1] & MARK > 0, v[1] & WEAK > 0) for k, v in prog.mfm.items()
+            }
+            media = ny.simwd.MfmMedia(tracks)
+        else:
+            media = ny.simdisk.Media({k: v.copy() for k, v in prog.tracks.items()})
         d = ny.simdisk.disk_drive(prog.model, media)
-        self.d, self.mech = d, d.mech
+        self.d, self.mech = d, getattr(d, "mech", None)
         d.mpu.cycletime = list(d.mpu.cycletime)
         d.mpu.cycletime[DEC_ABS] = 6
         self.inst, self.access, self.lines = [], [], []
@@ -404,8 +666,9 @@ class NybRun:  # pylint: disable=too-many-instance-attributes
         self.via1 = (
             np.asarray(d._kind) == ny.sim.VIA1
         )  # pylint: disable=protected-access
-        if trace:
+        if trace and self.mech is not None:
             self.mech._event = self._event  # pylint: disable=protected-access
+        if trace:
             read, write = d.read, d.write
             if via_bus:
                 read, write = self._shifted(read, 3), self._shifted(write, 4)
@@ -483,6 +746,24 @@ class OurRun:
     """The program on the native drive, holding nybulah's ROM and its power-on chips."""
 
     def __init__(self, prog: Program, rom: bytes, expansion, trace: bool = True):
+        if prog.model == "1581":
+            disk = MfmDisk({k: tuple(v) for k, v in prog.mfm.items()})
+            d = Drive("1581", 8, disk, rom=rom, wd=NYB_WD)
+            for reg, value in DOS_CIA:
+                d.poke(0x4000 + reg, value)
+        else:
+            d = self._gcr(prog, rom, expansion)
+        for addr, data in prog.loads:
+            d.write(addr, data)
+        for addr, value in prog.setup:
+            d.poke(addr, value)
+        d.set_trace(trace)
+        self.d, self.trace = d, trace
+        self.records = {"inst": [], "access": [], "lines": [], "mech": []}
+
+    @staticmethod
+    def _gcr(prog: Program, rom: bytes, expansion) -> Drive:
+        """A 1541 or 1571 in nybulah's power-on state, the head on :data:`HALFTRACK`."""
         d = Drive(prog.model, 8, Disk(prog.tracks), rom=rom, expansion=expansion)
         d.poke(0x1802, 0x1A)
         d.poke(0x1800, 0x00)
@@ -492,13 +773,7 @@ class OurRun:
         d.poke(0x1C00, (HALFTRACK + 2) & 3)
         d.halftrack = HALFTRACK
         d.poke(DOS_TRACK, HALFTRACK // 2)
-        for addr, data in prog.loads:
-            d.write(addr, data)
-        for addr, value in prog.setup:
-            d.poke(addr, value)
-        d.set_trace(trace)
-        self.d, self.trace = d, trace
-        self.records = {"inst": [], "access": [], "lines": []}
+        return d
 
     def run(self, call: Call, host: List[Tuple[int, Dict[str, bool]]]) -> None:
         """As :meth:`NybRun.run`, with ``host`` as line names."""
@@ -649,7 +924,7 @@ def import_nybulah(path: str):
     """nybulah's simulator modules from the checkout at ``path``."""
     sys.path.insert(0, str(Path(path).resolve()))
     os.environ["NYBULAH_SIM"] = "py65"
-    names = ("sim", "simdisk", "simfast", "monitor")
+    names = ("sim", "simdisk", "simwd", "simfast", "monitor")
     return argparse.Namespace(
         **{n: importlib.import_module(f"nybulah.{n}") for n in names}
     )

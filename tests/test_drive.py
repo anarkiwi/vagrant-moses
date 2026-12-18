@@ -90,7 +90,7 @@ byte: BVC byte
 
 def test_models_tracks_and_disks_check_their_arguments():
     with pytest.raises(ValueError, match="unknown drive model"):
-        Drive("1581", rom=b"")
+        Drive("1551", rom=b"")
     with pytest.raises(ValueError, match="weak"):
         Track(np.ones(8), np.ones(4))
     with pytest.raises(ValueError, match="ROM"):

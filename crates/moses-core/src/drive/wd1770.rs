@@ -1,7 +1,8 @@
 //! The 1571's WD1770 as its DOS sees it with the stepping done through VIA2: the status
 //! type, busy, the index pulse and the track, sector and data registers (nybulah's
 //! `simwd71`). Type I commands end at once; type II and III find no MFM and stay busy
-//! until a Force Interrupt. The index bit shows in type I status only.
+//! until a Force Interrupt. The index bit shows in type I status only. Accesses by
+//! instructions at addresses ending in %00 count as WDTEST violations.
 
 use crate::wire::Wire;
 
@@ -22,6 +23,7 @@ pub struct Wd {
     pub track: u8,
     pub sector: u8,
     pub data: u8,
+    pub violations: u32,
 }
 
 impl Default for Wd {
@@ -33,13 +35,27 @@ impl Default for Wd {
             track: 0,
             sector: 0,
             data: 0,
+            violations: 0,
         }
     }
 }
 
 impl Wd {
-    /// Register `reg` (0-3), `hole` whether the index sensor sees the hole.
-    pub fn read(&self, reg: u8, hole: bool) -> u8 {
+    fn access(&mut self, pc: i64) {
+        if pc >= 0 && pc & 3 == 0 {
+            self.violations += 1;
+        }
+    }
+
+    /// Register `reg` (0-3) as the instruction at `pc` reads it, `hole` whether the
+    /// index sensor sees the hole.
+    pub fn read(&mut self, reg: u8, hole: bool, pc: i64) -> u8 {
+        self.access(pc);
+        self.peek(reg, hole)
+    }
+
+    /// Register `reg` (0-3), changing nothing.
+    pub fn peek(&self, reg: u8, hole: bool) -> u8 {
         match reg & 3 {
             0 => self.busy as u8 | if self.type1 && hole { INDEX } else { 0 },
             1 => self.track,
@@ -48,8 +64,10 @@ impl Wd {
         }
     }
 
-    /// Write `v` to register `reg`: while busy only Force Interrupt and data are taken.
-    pub fn write(&mut self, reg: u8, v: u8) {
+    /// Write `v` to register `reg` by the instruction at `pc`: while busy only Force
+    /// Interrupt and data are taken.
+    pub fn write(&mut self, reg: u8, v: u8, pc: i64) {
+        self.access(pc);
         match reg & 3 {
             0 => {
                 self.cmd = Some(v);
@@ -74,7 +92,7 @@ impl Wd {
         }
     }
 
-    pub const SAVE_LEN: usize = 7;
+    pub const SAVE_LEN: usize = 11;
 
     pub fn save(&self, out: &mut Vec<u8>) {
         [
@@ -87,6 +105,7 @@ impl Wd {
             self.data,
         ]
         .put(out);
+        self.violations.put(out);
     }
 
     pub fn load(&mut self, r: &mut &[u8]) {
@@ -98,6 +117,7 @@ impl Wd {
             track,
             sector,
             data,
+            violations: u32::take(r),
         };
     }
 }
@@ -109,25 +129,28 @@ mod tests {
     #[test]
     fn status_type_busy_and_seek() {
         let mut w = Wd::default();
-        assert_eq!(w.read(0, true), INDEX);
-        w.write(0, 0x80);
-        assert_eq!(w.read(0, true), BUSY);
-        w.write(1, 5);
-        assert_eq!(w.read(1, false), 0);
-        w.write(0, FORCE);
-        assert_eq!(w.read(0, true), 0);
-        w.write(0, FORCE);
-        assert_eq!(w.read(0, true), INDEX);
-        w.write(3, 9);
-        w.write(0, 0x18);
-        assert_eq!((w.read(1, false), w.read(3, false)), (9, 9));
-        w.write(2, 4);
-        assert_eq!(w.read(2, false), 4);
+        assert_eq!(w.read(0, true, -1), INDEX);
+        w.write(0, 0x80, 0x301);
+        assert_eq!(w.read(0, true, -1), BUSY);
+        w.write(1, 5, -1);
+        assert_eq!(w.read(1, false, -1), 0);
+        w.write(0, FORCE, -1);
+        assert_eq!(w.read(0, true, -1), 0);
+        w.write(0, FORCE, -1);
+        assert_eq!(w.read(0, true, -1), INDEX);
+        w.write(3, 9, -1);
+        w.write(0, 0x18, -1);
+        assert_eq!((w.read(1, false, -1), w.read(3, false, -1)), (9, 9));
+        w.write(2, 4, -1);
+        assert_eq!(w.read(2, false, -1), 4);
         let mut out = Vec::new();
         w.save(&mut out);
         let mut v = Wd::default();
         v.load(&mut &out[..]);
         assert_eq!(v, w);
         assert_eq!(v.cmd, Some(0x18));
+        w.write(3, 1, 0x300);
+        w.read(0, false, 0x304);
+        assert_eq!(w.violations, 2);
     }
 }

@@ -1,11 +1,12 @@
-//! The 1571's MOS 6526: timers A and B, the serial port and the interrupt control
-//! register, in drive cycles (nybulah's `sim.Cia` and the 8520's timer B).
+//! The 1571's MOS 6526 and the 1581's 8520: timers A and B, the serial port, FLAG and the
+//! interrupt control register, in drive cycles (nybulah's `sim.Cia` and `Cia8520`).
 //!
 //! Timer A counts down from `c0` at cycle `t0` while CRA bit 0 runs it, underflowing every
 //! `latch + 1` cycles and reloading (or stopping, in one-shot mode). In output mode an SDR
 //! byte starts at the first underflow after it is written (`u1`): CNT falls at
 //! `u1 + 2kP` with bit `7 - k` on SP and rises `P` later, the eighth rise setting ICR bit 3.
-//! In input mode each rising CNT shifts SP in. The ports and TOD only hold what is written.
+//! In input mode each rising CNT shifts SP in. FLAG sets ICR bit 4. The ports read their
+//! input pins where DDR is 0; TOD only holds what is written.
 
 use crate::wire::Wire;
 
@@ -19,6 +20,7 @@ pub const CRB_INMODE: u8 = 0x60;
 pub const ICR_TA: u8 = 0x01;
 pub const ICR_TB: u8 = 0x02;
 pub const ICR_SP: u8 = 0x08;
+pub const ICR_FLAG: u8 = 0x10;
 pub const ICR_IR: u8 = 0x80;
 const INMODE_TA: u8 = 0x40;
 
@@ -267,8 +269,24 @@ impl Cia {
     }
 
     fn port(&self, reg: usize) -> u8 {
+        self.port_in(reg as u8, 0xFF)
+    }
+
+    /// Port `reg` (0 or 1) as read with `pins` on its inputs.
+    pub fn port_in(&self, reg: u8, pins: u8) -> u8 {
+        let reg = (reg & 1) as usize;
         let ddr = self.regs[reg + 2];
-        self.regs[reg] & ddr | !ddr
+        self.regs[reg] & ddr | pins & !ddr
+    }
+
+    /// Port `reg`'s pins: outputs as latched, inputs pulled high.
+    pub fn port_pins(&self, reg: u8) -> u8 {
+        self.port_in(reg, 0xFF)
+    }
+
+    /// A falling FLAG: ICR bit 4.
+    pub fn flag(&mut self) {
+        self.flags |= ICR_FLAG;
     }
 
     /// A read of register `reg` on cycle `c`.
