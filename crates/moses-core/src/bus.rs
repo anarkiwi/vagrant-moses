@@ -123,6 +123,10 @@ pub struct Bus {
     srq: bool,
 }
 
+// SAFETY: the wires' cells and pointers are reached only from inside [`Bus::run`], by
+// the one thread running it; between runs the bus moves whole.
+unsafe impl Send for Bus {}
+
 impl Bus {
     /// A bus for a C64 clocked at `hz` and `peers`, caught up every `quantum` C64 cycles.
     pub fn new(hz: u64, mut peers: Vec<Box<dyn Peer>>, quantum: u64) -> Result<Self, String> {

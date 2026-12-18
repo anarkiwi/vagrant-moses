@@ -104,6 +104,11 @@ struct CorePtr(*mut Core);
 // SAFETY: the pointee outlives the detached run, which the caller joins.
 unsafe impl Send for CorePtr {}
 
+/// The machine's bus, moved into a detached run as [`CorePtr`] is.
+struct BusPtr(*mut Option<moses_core::bus::Bus>);
+// SAFETY: as for `CorePtr`.
+unsafe impl Send for BusPtr {}
+
 #[derive(Default)]
 struct Hooks {
     trap: Option<Py<PyAny>>,
@@ -344,6 +349,8 @@ pub struct Machine {
     active: AtomicPtr<Core>,
     ntsc: bool,
     views: Mutex<[Option<Py<Memory>>; 6]>,
+    /// The serial bus and the drives on it, once one is attached.
+    bus: UnsafeCell<Option<moses_core::bus::Bus>>,
 }
 
 // SAFETY: every access holds the GIL; while a run is detached, `owner` refuses all threads
@@ -522,6 +529,7 @@ impl Machine {
             active: AtomicPtr::new(ptr::null_mut()),
             ntsc,
             views: Default::default(),
+            bus: UnsafeCell::new(None),
         }
     }
 
@@ -1032,10 +1040,16 @@ impl Machine {
         host.hooks = me.hooks().clone_ref(py);
         // SAFETY: claimed above; the claim is dropped only after the run returns.
         let core = CorePtr(unsafe { &mut **me.core.get() });
+        // SAFETY: as for the core: the bus is reached only under the claim.
+        let bus = BusPtr(unsafe { &mut *me.bus.get() });
         let err = py.detach(|| {
-            let core = core;
-            // SAFETY: as above; the pointee outlives this closure.
-            unsafe { &mut *core.0 }.run(&mut host, limit);
+            let (core, bus) = (core, bus);
+            // SAFETY: as above; the pointees outlive this closure.
+            let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
+            match bus {
+                Some(bus) => bus.run(core, &mut host, limit),
+                None => core.run(&mut host, limit),
+            }
             host.err.take()
         });
         err.map_or(Ok(()), Err)
@@ -1050,6 +1064,10 @@ impl Machine {
     fn clone(slf: &Bound<'_, Self>) -> PyResult<Py<Machine>> {
         let me = slf.get();
         let _claims = me.claim()?;
+        // SAFETY: claimed above.
+        if unsafe { &*me.bus.get() }.is_some() {
+            return Err(PyRuntimeError::new_err("a machine with drives attached"));
+        }
         // SAFETY: claimed above, so no run or hook holds the core.
         let mut core = unsafe { &*me.core.get() }
             .fork()
