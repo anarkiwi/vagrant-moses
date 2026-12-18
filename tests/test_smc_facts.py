@@ -280,3 +280,31 @@ def test_the_decode_hook_sees_the_moved_pc():
     m.run(stopped + 30)
     assert seen[0][0] == labels["b"] and m.ram[0x3000] == 0
     assert {pc for pc, _ in seen} == {labels["b"]}
+
+
+@native
+@pytest.mark.parametrize("ntsc", [False, True])
+def test_the_beam_of_each_traced_raster_read_is_the_line_it_read(ntsc):
+    src = """
+    loop: LDA $D012
+          LDX $D011
+          NOP
+          JMP loop
+    """
+    m = Machine(backend="native", ntsc=ntsc)
+    place(m.ram, src, ORG)
+    start = m.reset(ORG)
+    rec = smc.Recorder(m, bytes(m.ram))
+    tr = smc.Tracer(rec, smc.trace_table(), NOWHERE, WINDOW, cycles=True)
+    tr.phase(tr.CALL, m.mpu.sp)
+    m.run(start + 3 * 20_000)
+    log, _, _, cycles = tr.snap()
+    beam = smc.beam_of(m, cycles)
+    lo = np.array([v for a, v, _ in log if a == 0xD012])
+    hi = np.array([v >> 7 for a, v, _ in log if a == 0xD011])
+    rows = beam[np.array([a == 0xD012 for a, _, _ in log])]
+    keep = ~((rows["line"] == 0) & (rows["cycle"] == 0))
+    n = min(len(lo), len(hi))
+    line = (lo[:n] | hi[:n] << 8)[keep[:n]]
+    assert len(line) > 1000 and np.array_equal(line, rows["line"][:n][keep[:n]])
+    assert len(set(rows["frame"].tolist())) >= 2

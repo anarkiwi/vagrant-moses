@@ -128,7 +128,7 @@ class Inputs:
         self.cia1.joy[port - 1] = bits
 
     def set_restore(self, down: bool) -> None:
-        """Press (``down``) or release RESTORE now."""
+        """Press (``down``) RESTORE now: a pulse on the NMI line; a release does nothing."""
         self._apply_input((self.t, "restore", bool(down)), self.t)
 
     @property
@@ -157,7 +157,9 @@ class Inputs:
             self.cia1.joy[event[2] - 1] = event[3]
         else:
             self.cc = self.base + self.idx
-            self._nmi_line(self.nmi_cia, event[2], t)
+            if event[2]:
+                self._nmi_line(self.nmi_cia, True, t)
+                self._nmi_line(self.nmi_cia, False, t)
 
     def _inputs_due(self, t: int) -> None:
         queue = self.input_queue

@@ -108,7 +108,7 @@ def test_set_joystick_refuses_a_bad_port_or_bits(port, bits):
 # --- RESTORE -------------------------------------------------------------------
 
 
-def test_restore_raises_one_nmi_per_press():
+def test_restore_raises_one_nmi_per_press_and_none_on_release():
     machine, start, _ = _boot(NMI_COUNT)
     machine.run(start + 100)
     now = machine.cycle
@@ -116,13 +116,11 @@ def test_restore_raises_one_nmi_per_press():
     machine.run(now + 1000)
     assert _events(machine, "nmi") == [now]
     assert len(_events(machine, "nmi_entry")) == 1 and machine.ram[OUT] == 1
-    machine.set_restore(True)
-    machine.run(now + 2000)
     machine.set_restore(False)
-    machine.run(now + 3000)
+    machine.run(now + 2000)
     assert machine.ram[OUT] == 1
     machine.set_restore(True)
-    machine.run(now + 4000)
+    machine.run(now + 3000)
     assert machine.ram[OUT] == 2 and len(_events(machine, "nmi")) == 2
 
 
@@ -131,7 +129,6 @@ def test_restore_gives_no_nmi_while_cia2_holds_the_line():
     machine.run(start + 1000)
     assert len(_events(machine, "nmi")) == 1 and machine.ram[OUT] == 1
     machine.set_restore(True)
-    machine.set_restore(False)
     machine.run(machine.cycle + 1000)
     assert len(_events(machine, "nmi")) == 1 and machine.ram[OUT] == 1
     machine.io_read(0xDD0D)
@@ -141,7 +138,7 @@ def test_restore_gives_no_nmi_while_cia2_holds_the_line():
     assert len(_events(machine, "nmi")) == 2 and machine.ram[OUT] == 2
 
 
-def test_cia2_gives_no_nmi_while_restore_is_held():
+def test_cia2_raises_its_nmi_after_a_press():
     machine, start, _ = _boot(NMI_COUNT)
     machine.run(start + 100)
     machine.set_restore(True)
@@ -150,32 +147,21 @@ def test_cia2_gives_no_nmi_while_restore_is_held():
     for addr, value in ((0xDD04, 0), (0xDD05, 0), (0xDD0D, 0x81), (0xDD0E, 0x19)):
         machine.io_write(addr, value)
     machine.run(machine.cycle + 1000)
-    assert len(_events(machine, "nmi")) == 1 and machine.ram[OUT] == 1
-    machine.set_restore(False)
-    machine.run(machine.cycle + 1000)
-    assert machine.ram[OUT] == 1
-    machine.io_read(0xDD0D)
-    machine.io_write(0xDD0E, 0x19)
-    machine.run(machine.cycle + 1000)
     assert len(_events(machine, "nmi")) == 2 and machine.ram[OUT] == 2
 
 
 def test_restore_and_joysticks_survive_clone():
     machine, start, _ = _boot(NMI_VECTOR + CIA2_NMI + NMI_COUNT)
     machine.run(start + 1000)
-    machine.set_restore(True)
     machine.set_joystick(2, 3)
     twin = machine.clone()
     assert twin.joystick == (0, 3)
-    twin.io_read(0xDD0D)
-    twin.run(twin.cycle + 10)
-    twin.io_write(0xDD0E, 0x19)
+    twin.set_restore(True)
     twin.run(twin.cycle + 1000)
     assert twin.ram[OUT] == 1 and _events(twin, "nmi") == _events(machine, "nmi")
-    twin.set_restore(False)
     twin.io_read(0xDD0D)
     twin.run(twin.cycle + 10)
-    twin.io_write(0xDD0E, 0x19)
+    twin.set_restore(True)
     twin.run(twin.cycle + 1000)
     assert twin.ram[OUT] == 2
 

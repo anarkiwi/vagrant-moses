@@ -115,9 +115,13 @@ impl Lines {
         self.nmi_line(state, self.restore, sched.time(PHI1));
     }
 
-    /// RESTORE pressed (`down`) or released in cycle `cycle`.
+    /// RESTORE pressed (`down`) in cycle `cycle`: a pulse on the NMI line, as VICE's keyboard
+    /// gives; a release does nothing.
     pub fn set_restore(&mut self, down: bool, cycle: i64) {
-        self.nmi_line(self.nmi_cia, down, cycle);
+        if down {
+            self.nmi_line(self.nmi_cia, true, cycle);
+            self.nmi_line(self.nmi_cia, false, cycle);
+        }
     }
 
     /// What the scheduler's events can change of the CPU's view: the IRQ pin, NMI and `ic`.
