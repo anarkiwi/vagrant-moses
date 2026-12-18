@@ -1319,6 +1319,34 @@ impl Machine {
         Ok(cycle)
     }
 
+    /// A native machine resumed from VICE snapshot `data` (`vagrant_moses.vsf.machine`).
+    #[staticmethod]
+    #[pyo3(signature = (data, ram, regs, roms=None, sids=None))]
+    fn from_vsf<'py>(
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        ram: &Bound<'py, PyAny>,
+        regs: &Bound<'py, PyAny>,
+        roms: Option<&Bound<'py, PyAny>>,
+        sids: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("roms", roms)?;
+        kwargs.set_item("sids", sids)?;
+        kwargs.set_item("backend", "native")?;
+        py.import("vagrant_moses.vsf")?
+            .getattr("machine")?
+            .call((data, ram, regs), Some(&kwargs))
+    }
+
+    /// Fetch the opcode at `pc` on the current cycle with these registers, between
+    /// instructions: the I flag follows `p` and a pending interrupt is taken after it.
+    #[pyo3(signature = (pc, a=0, x=0, y=0, sp=0xFF, p=0))]
+    fn resume(&self, pc: u16, a: u8, x: u8, y: u8, sp: u8, p: u8) -> PyResult<()> {
+        self.core()?.resume_here(pc, (a, x, y, sp, p));
+        Ok(())
+    }
+
     /// Arm the SMC recorder over the lift-time whole-address-space `image` with the per-opcode `table`
     /// (256 bytes, `vagrant_moses.smc.opcode_table`); a re-arm starts afresh.
     #[pyo3(signature = (image, table, banked=true))]
@@ -2369,6 +2397,20 @@ impl Reu {
         Ok(PyBytes::new(py, &regs))
     }
 
+    /// Set registers `$00-$0A` and their shadows as if long settled.
+    fn seed(&self, regs: &Bound<'_, PyAny>) -> PyResult<()> {
+        let regs: [u8; REGS as usize] = octets(regs)?
+            .try_into()
+            .map_err(|_| PyValueError::new_err(format!("the REU has {REGS} registers")))?;
+        let s = &mut self.machine.get().core()?.s;
+        s.reu
+            .as_deref_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("the REU is running a DMA cycle"))?
+            .seed(&regs);
+        s.reu_line();
+        flush_events(self.machine.get())
+    }
+
     /// Register `reg` without a read's side effects.
     fn peek(&self, reg: u8) -> PyResult<u8> {
         self.get(|r| r.peek(reg))
@@ -2530,6 +2572,30 @@ impl Chip {
         Ok(())
     }
 
+    /// Set the CIA's ICR data (bits 0-4) and interrupt output (bit 7) as if long settled.
+    fn seed_flags(&self, flags: u8) -> PyResult<()> {
+        self.cia()?;
+        let s = &mut self.machine.get().core()?.s;
+        s.cia[self.which as usize - 1].seed_flags(flags, &mut s.sched, &mut s.ln);
+        flush_events(self.machine.get())
+    }
+
+    /// Set whether the VIC's frame has badlines, as DEN latched on the first DMA line.
+    fn seed_bad_lines(&self, enabled: bool) -> PyResult<()> {
+        self.vic_only()?;
+        let s = &mut self.machine.get().core()?.s;
+        s.vic.seed_bad_lines(enabled, &mut s.sched, &mut s.ln);
+        flush_events(self.machine.get())
+    }
+
+    /// Set the VIC's `$D019` latch as if raised long ago; the line follows latch and mask.
+    fn seed_irq(&self, flags: u8) -> PyResult<()> {
+        self.vic_only()?;
+        let s = &mut self.machine.get().core()?.s;
+        s.vic.seed_irq(flags, &mut s.sched, &mut s.ln);
+        flush_events(self.machine.get())
+    }
+
     #[getter]
     fn icr_mask(&self) -> PyResult<u8> {
         Ok(self.cia()?.icr_mask())
@@ -2554,6 +2620,13 @@ impl Chip {
         }
         Ok(())
     }
+}
+
+/// Deliver the events a seed call raised, as an access would.
+fn flush_events(machine: &Machine) -> PyResult<()> {
+    let mut host = machine.host();
+    machine.core()?.s.flush(&mut host);
+    host.err.map_or(Ok(()), Err)
 }
 
 impl Chip {

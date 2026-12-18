@@ -153,6 +153,21 @@ class Vic:
         at = line * self.cycles_per_line + self.line_cycle
         return (at - self.raster_clk) % (self.max_rasters * self.cycles_per_line)
 
+    def seed_bad_lines(self, enabled: bool) -> None:
+        """Set whether this frame has badlines (DEN as latched on the first DMA line),
+        where ``$D011`` as written says otherwise; the current line and BA follow."""
+        self.sync()
+        self.bad_lines_enabled = bool(enabled)
+        self.bad_line = self._is_bad_line()
+        self.set_ba(not (self.bad_line and _FETCH_CYCLE <= self.line_cycle < _BA_END))
+
+    def seed_irq(self, flags: int) -> None:
+        """Set the ``$D019`` latch (bits 0-3) as if raised long ago; the IRQ line follows
+        the latch and the mask, raised or lowered now."""
+        self.sync()
+        self.irq_flags = self.irq_flags & 0x80 | flags & 0x0F
+        self._irq_state()
+
     def _edge(self) -> None:
         old, self.raster_cond = self.raster_cond, self.raster_y == self._compare()
         if self.raster_cond and not old:

@@ -516,6 +516,28 @@ impl Cia {
         self.src.icr = mask & 0x7F;
     }
 
+    /// Set the ICR data (bits 0-4) and the interrupt output (bit 7) as if long settled.
+    /// An asserted IRQ output is raised now; an asserted NMI output counts as taken.
+    /// Unmasked flags with the output low raise it as a source event at the next PHI1.
+    pub fn seed_flags(&mut self, flags: u8, s: &mut Sched, ln: &mut Lines) {
+        for off in [C_UPDATE_IDR, C_SET_IRQ, C_CLEAR_IRQ, C_INTERRUPT] {
+            s.cancel(self.base + off);
+        }
+        self.src.scheduled = false;
+        self.src.idr = flags & (0x1F | REQUEST);
+        self.src.idr_temp = self.src.idr;
+        let line = flags & REQUEST != 0;
+        if line != self.src.asserted {
+            self.src.asserted = line;
+            if !self.nmi {
+                ln.irq(s, line, CIA);
+            }
+        }
+        if !line && self.src.idr & self.src.icr != 0 {
+            self.trigger(0, s, ln);
+        }
+    }
+
     /// The ICR mask.
     pub fn icr_mask(&self) -> u8 {
         self.src.icr

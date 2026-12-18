@@ -323,6 +323,15 @@ impl Core {
         (self.parked, self.jammed, self.stop) = (false, false, false);
     }
 
+    /// Fetch the opcode at `pc` on the current cycle with the registers `(a, x, y, sp, p)`:
+    /// the I flag follows `p`, and an interrupt already pending is taken after that opcode.
+    pub fn resume_here(&mut self, pc: u16, regs: (u8, u8, u8, u8, u8)) {
+        self.resume(pc, self.t, regs);
+        let ln = &mut self.s.ln;
+        ln.iflag = regs.4 & IRQ_I != 0;
+        ln.ic = if ln.check() { -MAX } else { MAX };
+    }
+
     /// `machine[addr]` from the host.
     pub fn peek<H: Host>(&mut self, h: &mut H, addr: u16) -> u8 {
         let v = self.s.look(h, addr);
