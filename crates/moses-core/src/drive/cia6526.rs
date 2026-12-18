@@ -182,6 +182,34 @@ impl Cia {
         upto(c) - upto(a)
     }
 
+    /// The cycle timer B next underflows on, as [`Cia::tb_settle`] counts it.
+    fn tb_next(&self) -> u64 {
+        match self.crb & CRB_INMODE {
+            0 => self.tb_t0 + self.tb_c0 as u64 + 1,
+            INMODE_TA if self.running() => {
+                let first = self.first();
+                let before = if self.tb_t0 < first {
+                    0
+                } else if self.cra & CRA_ONESHOT != 0 {
+                    1
+                } else {
+                    (self.tb_t0 - first) / self.period() + 1
+                };
+                let n = before + self.tb_c0 as u64;
+                if self.cra & CRA_ONESHOT != 0 {
+                    if n == 0 {
+                        first
+                    } else {
+                        NEVER
+                    }
+                } else {
+                    first + n * self.period()
+                }
+            }
+            _ => NEVER,
+        }
+    }
+
     fn tb_settle(&mut self, c: u64) {
         if self.crb & CRA_START != 0 {
             let m = match self.crb & CRB_INMODE {
@@ -268,10 +296,7 @@ impl Cia {
             e = e.min(self.u1 as u64 + 15 * self.period());
         }
         if self.mask & ICR_TB != 0 && self.crb & CRA_START != 0 {
-            e = e.min(match self.crb & CRB_INMODE {
-                0 => self.tb_t0 + self.tb_c0 as u64 + 1,
-                _ => self.ticr + 1,
-            });
+            e = e.min(self.tb_next());
         }
         e
     }
@@ -472,6 +497,47 @@ mod tests {
         assert_eq!(c.cra & CRA_START, 0);
         assert_eq!(c.counter(50), 9);
         assert_eq!(c.read(13, 50) & ICR_TA, ICR_TA);
+    }
+
+    /// The first cycle in `(from, to]` timer B's flag is set on, settling cycle by cycle.
+    fn first_tb_flag(c: &Cia, from: u64, to: u64) -> u64 {
+        let mut c = c.clone();
+        (from + 1..=to)
+            .find(|&t| {
+                c.settle(t);
+                c.flags & ICR_TB != 0
+            })
+            .unwrap_or(NEVER)
+    }
+
+    #[test]
+    fn timer_b_counting_timer_a_predicts_its_underflow() {
+        for (ta, tb, oneshot_a, oneshot_b, at) in [
+            (3u8, 2u8, false, false, 0u64),
+            (3, 0, false, false, 5),
+            (0, 4, false, true, 2),
+            (5, 0, true, false, 1),
+            (5, 1, true, false, 1),
+            (2, 3, false, false, 11),
+        ] {
+            let mut c = Cia::default();
+            c.write(4, ta, 0);
+            c.write(5, 0, 0);
+            c.write(6, tb, 0);
+            c.write(7, 0, 0);
+            c.write(13, 0x80 | ICR_TB, 0);
+            let one = |o: bool| if o { CRA_ONESHOT } else { 0 };
+            c.write(14, CRA_START | CRA_LOAD | one(oneshot_a), 0);
+            c.write(15, CRA_START | CRA_LOAD | INMODE_TA | one(oneshot_b), at);
+            c.settle(at);
+            let want = first_tb_flag(&c, at, 200);
+            assert!(want < 200 || (oneshot_a && tb > 0));
+            assert_eq!(
+                c.next_event(),
+                want,
+                "{ta} {tb} {oneshot_a} {oneshot_b} {at}"
+            );
+        }
     }
 
     #[test]
