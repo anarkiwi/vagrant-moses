@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Optional, Tuple
 
+from . import digest as _digest
 from . import iec
 from . import memmap as mm
 from .bus import Bus
@@ -423,6 +424,20 @@ class Machine(Bus, Inputs):
         out.bits = -1
         out.remap()
         return out
+
+    def digest(self) -> bytes:
+        """A 16-byte digest of the machine's whole state, the cycle aside (``docs/native.md``,
+        Digest): equal on both backends for the same state."""
+        return _digest.digest(self)
+
+    def canonical_state(self) -> bytes:
+        """The canonical bytes :meth:`digest` hashes (``docs/native.md``, Digest)."""
+        return _digest.canonical(self)
+
+    @staticmethod
+    def digest_bytes(data) -> bytes:
+        """The digest of ``data`` as :meth:`digest` hashes canonical bytes."""
+        return _digest.hash_bytes(data)
 
     @property
     def cycle(self) -> int:

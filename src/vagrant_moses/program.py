@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Iterable, List, NamedTuple, Optional, Tuple, Union
 
-STATUSES = ("halt", "budget", "jam", "ops", "fault")
+STATUSES = ("halt", "budget", "jam", "ops", "fault", "limit")
 ALU = ("MOV", "ADD", "SUB", "AND", "OR", "XOR", "SHL", "SHR", "ADD8", "SUB8")
 CONDS = ("EQ", "NE", "LT", "GE")
 LD_CPU, LD_RAM, LD_IO = range(3)
@@ -29,14 +29,20 @@ Src = Union[Reg, int]
 
 class Outcome(NamedTuple):
     """How a program ended: ``status`` (one of :data:`STATUSES`), its ``code`` (the
-    ``HALT`` code; the op index for ``budget``, ``jam`` and ``ops``; the address for
-    ``fault``), the machine's ``cycle``, the marker arrivals counted and the outputs."""
+    ``HALT`` code; the op index for ``budget``, ``jam``, ``ops`` and ``limit``; the address
+    for ``fault``), the machine's ``cycle``, the marker arrivals counted and the outputs.
+    """
 
     status: str
     code: int
     cycle: int
     frames: int
     outputs: Tuple[int, ...]
+
+    @property
+    def reached(self) -> bool:
+        """Whether the program ran to its end (``halt``): every run op reached its target."""
+        return self.status == "halt"
 
 
 class _Label(NamedTuple):
@@ -128,19 +134,27 @@ class Program:
 
     # --- running ---------------------------------------------------------------
 
-    def run_to(self, pcs: Union[int, Iterable[int]], leave: bool = False) -> "Program":
+    def run_to(
+        self,
+        pcs: Union[int, Iterable[int]],
+        leave: bool = False,
+        limit: Optional[Src] = None,
+    ) -> "Program":
         """``RUN_TO``: run until the CPU is about to execute a pc in ``pcs``; at once when
-        the machine is parked at one already, unless ``leave``."""
+        the machine is parked at one already, unless ``leave``. After ``limit`` cycles
+        without one the program ends with status ``limit``, the machine resumable there.
+        """
         pcs = frozenset((pcs,) if isinstance(pcs, int) else pcs)
-        return self._emit("RUN", frozenset(map(_word, pcs)), 0, 1, int(not leave))
+        cap = (-1, 0) if limit is None else _src(limit)
+        return self._emit("RUN", frozenset(map(_word, pcs)), 0, 1, int(not leave), *cap)
 
     def count_to(self, pc: int, n: Src) -> "Program":
         """``COUNT_TO``: run until the CPU has been about to execute ``pc`` ``n`` more times."""
-        return self._emit("RUN", frozenset((_word(pc),)), *_src(n), 0)
+        return self._emit("RUN", frozenset((_word(pc),)), *_src(n), 0, -1, 0)
 
     def step(self, n: Src = 1) -> "Program":
         """``STEP``: run ``n`` decodes on (``n`` instructions)."""
-        return self._emit("RUN", None, *_src(n), 0)
+        return self._emit("RUN", None, *_src(n), 0, -1, 0)
 
     # --- registers -------------------------------------------------------------
 
@@ -375,7 +389,7 @@ def _interpret(machine, program: Program, code, watch: _Watch):
             k = reg[op[1]] & 63
             _key(machine, k >> 3, k & 7, op[2])
         elif name == "RUN":
-            _, target, kind, v, here = op
+            _, target, kind, v, here, cap_kind, cap = op
             n = val(kind, v)
             parked = (
                 machine._parked  # pylint: disable=protected-access
@@ -384,12 +398,17 @@ def _interpret(machine, program: Program, code, watch: _Watch):
             )
             if n == 0 or here and parked:
                 continue
+            cap_at = limit if cap_kind < 0 else machine.t + val(cap_kind, cap)
             watch.target, watch.left = target, n
-            machine.run(limit)
+            machine.run(min(limit, cap_at))
             if machine.jammed:
                 return "jam", pc - 1, out
             if watch.left:
-                return "budget", pc - 1, out
+                return (
+                    "limit" if cap_kind >= 0 and cap_at <= limit else "budget",
+                    pc - 1,
+                    out,
+                )
         elif name == "LD":
             _, r, addr, idx, mode = op
             a = addr + (reg[idx] if idx >= 0 else 0) & 0xFFFF

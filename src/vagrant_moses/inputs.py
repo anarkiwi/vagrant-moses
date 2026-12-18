@@ -16,6 +16,78 @@ JOY_UP, JOY_DOWN, JOY_LEFT, JOY_RIGHT, JOY_FIRE = (1 << n for n in range(5))
 NEVER = 1 << 62
 Event = Tuple
 
+#: The left SHIFT key's ``(row, col)``.
+KEY_SHIFT = (1, 7)
+_ = None
+#: The PETSCII code each key types, by ``[row][col]`` (PA line, PB line); ``None`` for SHIFT,
+#: CTRL and C=.
+UNSHIFTED = (
+    (0x14, 0x0D, 0x1D, 0x88, 0x85, 0x86, 0x87, 0x11),
+    (*b"3WA4ZSE", _),
+    tuple(b"5RD6CFTX"),
+    tuple(b"7YG8BHUV"),
+    tuple(b"9IJ0MKON"),
+    tuple(b"+PL-.:@,"),
+    (0x5C, *b"*;", 0x13, _, *b"=", 0x5E, *b"/"),
+    (*b"1", 0x5F, _, *b"2 ", _, *b"Q", 0x03),
+)
+#: As :data:`UNSHIFTED`, with SHIFT held.
+SHIFTED = (
+    (0x94, 0x8D, 0x9D, 0x8C, 0x89, 0x8A, 0x8B, 0x91),
+    (*b"#", 0xD7, 0xC1, *b"$", 0xDA, 0xD3, 0xC5, _),
+    (*b"%", 0xD2, 0xC4, *b"&", 0xC3, 0xC6, 0xD4, 0xD8),
+    (*b"'", 0xD9, 0xC7, *b"(", 0xC2, 0xC8, 0xD5, 0xD6),
+    (*b")", 0xC9, 0xCA, *b"0", 0xCD, 0xCB, 0xCF, 0xCE),
+    (0xDB, 0xD0, 0xCC, 0xDD, *b">[", 0xBA, *b"<"),
+    (0xA9, 0xC0, *b"]", 0x93, _, *b"=", 0xDE, *b"?"),
+    (*b"!", 0x5F, _, *b'"', 0xA0, _, 0xD1, 0x83),
+)
+del _
+
+
+def _petscii_keys():
+    keys = {}
+    for shift, table in ((False, UNSHIFTED), (True, SHIFTED)):
+        for row, codes in enumerate(table):
+            for col, code in enumerate(codes):
+                if code is not None:
+                    keys.setdefault(code, (row, col, shift))
+    return keys
+
+
+#: ``{petscii: (row, col, shift)}``: the key typing each code, unshifted where both do.
+PETSCII_KEYS = _petscii_keys()
+
+
+def petscii(text) -> bytes:
+    """``text`` as PETSCII the keyboard types (``ValueError`` for a code no key types):
+    ``bytes`` as they are, a ``str`` as ASCII, letters on their unshifted keys, ``\\n`` RETURN.
+    """
+    if isinstance(text, str):
+        text = text.upper().replace("\n", "\r")
+        if not text.isascii():
+            raise ValueError(f"{text!r} is not ASCII")
+        text = text.encode("ascii")
+    codes = bytes(text)
+    bad = sorted({c for c in codes if c not in PETSCII_KEYS})
+    if bad:
+        raise ValueError(f"no key types PETSCII {[hex(c) for c in bad]}")
+    return codes
+
+
+def key_events(codes, start: int, hold: int, gap: int) -> List[Event]:
+    """Input events typing PETSCII ``codes`` from cycle ``start``: each key (with SHIFT as
+    it needs) held ``hold`` cycles, then all released ``gap`` cycles before the next."""
+    out: List[Event] = []
+    t = start
+    for code in codes:
+        row, col, shift = PETSCII_KEYS[code]
+        keys = [KEY_SHIFT, (row, col)] if shift else [(row, col)]
+        out += [(t, "key", r, c, True) for r, c in keys]
+        out += [(t + hold, "key", r, c, False) for r, c in keys]
+        t += hold + gap
+    return out
+
 
 def _int(value, what: str) -> int:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
@@ -196,6 +268,12 @@ class Inputs:
 
 __all__ = [
     "Inputs",
+    "KEY_SHIFT",
+    "PETSCII_KEYS",
+    "SHIFTED",
+    "UNSHIFTED",
+    "key_events",
+    "petscii",
     "JOY_DOWN",
     "JOY_FIRE",
     "JOY_LEFT",

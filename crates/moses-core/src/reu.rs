@@ -1,5 +1,7 @@
 //! The Commodore 17xx REU (`vagrant_moses.reu.Reu`): registers, RAM and the DMA engine.
 
+use crate::wire::Wire;
+
 pub const SIZES: [u32; 8] = [128, 256, 512, 1024, 2048, 4096, 8192, 16384];
 pub const TO_REU: u8 = 0;
 pub const FROM_REU: u8 = 1;
@@ -158,6 +160,28 @@ impl Reu {
         self.int_mask = 0x1F;
         self.control = 0x3F;
         self.line = false;
+    }
+
+    /// The size, registers, shadows, bus latch and DMA engine as canonical bytes
+    /// (`docs/native.md`, Digest); the RAM is left to the caller.
+    pub fn canon(&self, out: &mut Vec<u8>) {
+        self.size_kb.put(out);
+        [self.status, self.command].put(out);
+        [self.c64, self.c64_shadow, self.base, self.base_shadow].put(out);
+        [self.bank, self.bank_shadow].put(out);
+        [self.length, self.length_shadow].put(out);
+        [self.int_mask, self.control, self.latch].put(out);
+        [self.armed, self.busy, self.line].put(out);
+        self.kind.put(out);
+        self.left.put(out);
+        self.host.put(out);
+        self.raddr.put(out);
+        self.hstep.put(out);
+        self.rstep.put(out);
+        [self.phase, self.after_write].put(out);
+        self.delay.put(out);
+        [self.last, self.over, self.tail].put(out);
+        [self.phantom, self.mask, self.value, self.rv].put(out);
     }
 
     /// Register `reg` without a read's side effects.

@@ -687,6 +687,25 @@ impl Machine {
         Ok(self.core()?.moved())
     }
 
+    /// A 16-byte digest of the machine's whole state, the cycle aside (docs/native.md, Digest).
+    fn digest<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let d = moses_core::digest::digest(self.core()?);
+        Ok(PyBytes::new(py, &d.to_le_bytes()))
+    }
+
+    /// The canonical bytes `digest` hashes (docs/native.md, Digest).
+    fn canonical_state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let mut out = Vec::new();
+        moses_core::digest::canonical(self.core()?, &mut out);
+        Ok(PyBytes::new(py, &out))
+    }
+
+    /// The digest of `data` as `digest` hashes canonical bytes: 16 bytes, little-endian.
+    #[staticmethod]
+    fn digest_bytes<'py>(py: Python<'py>, data: &[u8]) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &moses_core::digest::hash(data).to_le_bytes())
+    }
+
     #[getter]
     fn armed(&self) -> PyResult<bool> {
         Ok(self.core()?.armed)
@@ -2154,11 +2173,17 @@ fn op(t: &Bound<'_, PyTuple>, marker: Option<u16>) -> PyResult<Op> {
                 }
                 (Watch::Set(watch.into()), Watch::Set(target.into()))
             };
+            let limit = if t.len() > 5 && n(5)? >= 0 {
+                Some(src(n(5)?, n(6)?)?)
+            } else {
+                None
+            };
             Op::Run {
                 watch,
                 target,
                 n: src(n(2)?, n(3)?)?,
                 here: n(4)? != 0,
+                limit,
             }
         }
         "LD" => {
