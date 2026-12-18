@@ -7,20 +7,22 @@ use std::rc::Rc;
 
 use moses_core::drive::standalone::{Standalone, TICKS_US};
 use moses_core::drive::wd1772::{self, MfmDisk};
-use moses_core::drive::{Disk, Drive as Inner, DriveModel, Stop, Track, WdConfig};
+use moses_core::drive::{Disk, Drive as Inner, DriveModel, Fault, Stop, Track, WdConfig};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
 /// `(side, halftrack, cells, weak)` as Python passes a track.
 pub type TrackArg<'py> = (u8, u8, Bound<'py, PyBytes>, Bound<'py, PyBytes>);
-/// The tracks, rpm, seed and write protect of a disk as returned to Python.
+/// The tracks, rpm, seed, write protect, wander and index fraction of a disk as returned
+/// to Python.
 pub type DiskOut<'py> = (
     Vec<(u8, u8, Bound<'py, PyBytes>, Bound<'py, PyBytes>)>,
     f64,
     u64,
     bool,
     (f64, f64),
+    f64,
 );
 /// `(tracks, rpm, index_fraction, seed, write_protect)` of an MFM disk, each track
 /// `(cylinder, head, data, flags)`.
@@ -78,6 +80,7 @@ pub struct MediaArgs<'py> {
     pub seed: Option<u64>,
     pub write_protect: Option<bool>,
     pub wander: Option<(f64, f64)>,
+    pub index_fraction: Option<f64>,
     pub mfm: Option<MfmArg<'py>>,
     pub wd: Option<HashMap<String, i64>>,
 }
@@ -100,9 +103,23 @@ impl<'py> MediaArgs<'py> {
             seed: item(d, "seed")?,
             write_protect: item(d, "write_protect")?,
             wander: item(d, "wander")?,
+            index_fraction: item(d, "index_fraction")?,
             mfm: item(d, "mfm")?,
             wd: item(d, "wd")?,
         })
+    }
+
+    /// The GCR disk of these media (no tracks: none given).
+    fn gcr(&self) -> Disk {
+        let d = Disk::default();
+        Disk {
+            tracks: self.tracks.iter().flatten().map(gcr_track).collect(),
+            rpm: self.rpm.unwrap_or(d.rpm),
+            wander: self.wander.unwrap_or(d.wander),
+            seed: self.seed.unwrap_or(d.seed),
+            write_protect: self.write_protect.unwrap_or(d.write_protect),
+            index_fraction: self.index_fraction.unwrap_or(d.index_fraction),
+        }
     }
 }
 
@@ -115,13 +132,7 @@ pub fn build<'py>(
     expansion: &[(u16, u16)],
 ) -> PyResult<Inner> {
     let m = MediaArgs::from_dict(media)?;
-    let disk = m.tracks.map(|ts| Disk {
-        tracks: ts.iter().map(gcr_track).collect(),
-        rpm: m.rpm.unwrap_or(300.0),
-        wander: m.wander.unwrap_or((0.0, 1.0)),
-        seed: m.seed.unwrap_or(0),
-        write_protect: m.write_protect.unwrap_or(false),
-    });
+    let disk = m.tracks.is_some().then(|| m.gcr());
     let cfg = wd_config(m.wd.unwrap_or_default())?;
     Inner::with_media(
         model_of(model)?,
@@ -189,8 +200,28 @@ pub fn mfm_out<'py>(py: Python<'py>, d: Option<MfmDisk>) -> Option<MfmOut<'py>> 
     })
 }
 
-/// The 1581 WD1772's registers and counters by name, its events run to the drive's cycle.
+/// The 1571 WD1770's registers and counters by the 1581's names; its status as read now.
+fn wd1770_stats<'py>(py: Python<'py>, d: &Inner) -> PyResult<Bound<'py, PyDict>> {
+    let w = d.wd1770();
+    let out = PyDict::new(py);
+    out.set_item("command", w.cmd)?;
+    out.set_item("violations", w.violations)?;
+    out.set_item("track", w.track)?;
+    out.set_item("sector", w.sector)?;
+    out.set_item("data", w.data)?;
+    out.set_item("busy", w.busy as i64)?;
+    out.set_item("status", w.peek(0, d.mech().index(d.cpu().cycles)))?;
+    Ok(out)
+}
+
+/// The WD1772's registers and counters by name, its events run to the drive's cycle (the
+/// 1571's WD1770 by the same names, the 1541 none).
 pub fn wd_stats<'py>(py: Python<'py>, d: &mut Inner) -> PyResult<Bound<'py, PyDict>> {
+    match d.model() {
+        DriveModel::D1541 => return Ok(PyDict::new(py)),
+        DriveModel::D1571 => return wd1770_stats(py, d),
+        DriveModel::D1581 => {}
+    }
     let w = &d.fdc_mut().w;
     let out = PyDict::new(py);
     for (k, v) in [
@@ -235,6 +266,7 @@ pub fn stop_name(s: Stop) -> &'static str {
         Stop::Changed => "changed",
         Stop::Limit => "limit",
         Stop::Halted => "halted",
+        Stop::Until => "until",
     }
 }
 
@@ -312,17 +344,104 @@ impl Drive {
         (self.i, self.bus().drives.len())
     }
 
-    /// Run until the drive changes a line in `mask` it drives, a `call` returns or `limit`
-    /// cycles pass: `(reason, cycle)`.
-    fn run_until(&mut self, mask: u32, limit: u64) -> (&'static str, u64) {
-        let (why, at) = self.bus().run_until_of(&[self.i], mask, limit);
-        (stop_name(why), at)
+    /// Run until the drive changes a line in `mask` it drives, a `call` returns, `limit`
+    /// cycles pass, or before an instruction reaching the wires at or after `until_us`:
+    /// `(reason, cycle)`.
+    #[pyo3(signature = (mask, limit, until_us=None))]
+    fn run_until(
+        &mut self,
+        mask: u32,
+        limit: u64,
+        until_us: Option<f64>,
+    ) -> PyResult<(&'static str, u64)> {
+        let until = until_us.map(tick_of).transpose()?;
+        let (why, at) = self.bus().run_until_at(&[self.i], mask, limit, until);
+        Ok((stop_name(why), at))
     }
 
     /// [`Drive::run_until`] on any drive of the bus, `limit` and the cycle the leader's.
-    fn run_until_any(&mut self, mask: u32, limit: u64) -> (&'static str, u64) {
-        let (why, at) = self.bus().run_until(mask, limit);
-        (stop_name(why), at)
+    #[pyo3(signature = (mask, limit, until_us=None))]
+    fn run_until_any(
+        &mut self,
+        mask: u32,
+        limit: u64,
+        until_us: Option<f64>,
+    ) -> PyResult<(&'static str, u64)> {
+        let until = until_us.map(tick_of).transpose()?;
+        let mut bus = self.bus();
+        let all: Vec<usize> = (0..bus.drives.len()).collect();
+        let (why, at) = bus.run_until_at(&all, mask, limit, until);
+        Ok((stop_name(why), at))
+    }
+
+    /// The 6526/8520 serial port's start delay in cycles.
+    #[getter]
+    fn cia_delay(&self) -> u64 {
+        self.inner().cia_delay()
+    }
+    #[setter]
+    fn set_cia_delay(&mut self, v: u64) -> PyResult<()> {
+        self.inner().set_cia_delay(v).map_err(PyValueError::new_err)
+    }
+
+    /// Put a RAM fault on the drive: `"stuck"` (addr, mask, value), `"coupling"`
+    /// (aggressor, bit, victim) or `"alias"` (lo, hi, backing); `"mirror"` as an alias
+    /// that clearing keeps.
+    fn add_fault(&mut self, kind: &str, a: u32, b: u32, c: u32) -> PyResult<()> {
+        let narrow = |v: u32, top: u32| {
+            if v <= top {
+                Ok(v)
+            } else {
+                Err(PyValueError::new_err(format!("{v:#x} is over {top:#x}")))
+            }
+        };
+        let mut d = self.inner();
+        let r = match kind {
+            "stuck" => d.add_fault(Fault::Stuck {
+                addr: narrow(a, 0xFFFF)? as u16,
+                mask: narrow(b, 0xFF)? as u8,
+                value: narrow(c, 0xFF)? as u8,
+            }),
+            "coupling" => d.add_fault(Fault::Coupling {
+                aggressor: narrow(a, 0xFFFF)? as u16,
+                bit: narrow(b, 0xFF)? as u8,
+                victim: narrow(c, 0xFFFF)? as u16,
+            }),
+            "alias" | "mirror" => {
+                let (lo, hi) = (narrow(a, 0xFFFF)? as u16, narrow(b, 0x10000)?);
+                if kind == "alias" {
+                    d.add_fault(Fault::Alias { lo, hi, backing: c })
+                } else {
+                    d.add_mirror(lo, hi, c)
+                }
+            }
+            _ => return Err(PyValueError::new_err(format!("no fault {kind:?}"))),
+        };
+        r.map_err(PyValueError::new_err)
+    }
+
+    fn clear_faults(&mut self) {
+        self.inner().clear_faults()
+    }
+
+    /// The faults added, `(kind, a, b, c)` as `add_fault` takes them.
+    #[getter]
+    fn faults(&self) -> Vec<(&'static str, u32, u32, u32)> {
+        self.inner()
+            .faults()
+            .iter()
+            .map(|f| match *f {
+                Fault::Stuck { addr, mask, value } => {
+                    ("stuck", addr as u32, mask as u32, value as u32)
+                }
+                Fault::Coupling {
+                    aggressor,
+                    bit,
+                    victim,
+                } => ("coupling", aggressor as u32, bit as u32, victim as u32),
+                Fault::Alias { lo, hi, backing } => ("alias", lo as u32, hi, backing),
+            })
+            .collect()
     }
 
     /// The CPU's clock in Hz.
@@ -340,14 +459,7 @@ impl Drive {
 
     /// Put a GCR disk in a 1541 or 1571.
     fn insert_gcr(&mut self, media: &Bound<'_, PyDict>) -> PyResult<()> {
-        let m = MediaArgs::from_dict(media)?;
-        let disk = Disk {
-            tracks: m.tracks.unwrap_or_default().iter().map(gcr_track).collect(),
-            rpm: m.rpm.unwrap_or(300.0),
-            wander: m.wander.unwrap_or((0.0, 1.0)),
-            seed: m.seed.unwrap_or(0),
-            write_protect: m.write_protect.unwrap_or(false),
-        };
+        let disk = MediaArgs::from_dict(media)?.gcr();
         self.inner()
             .insert_disk(disk)
             .map_err(PyValueError::new_err)
@@ -662,7 +774,14 @@ pub fn disk_out<'py>(py: Python<'py>, drive: &Inner) -> DiskOut<'py> {
             )
         })
         .collect();
-    (tracks, d.rpm, d.seed, d.write_protect, d.wander)
+    (
+        tracks,
+        d.rpm,
+        d.seed,
+        d.write_protect,
+        d.wander,
+        d.index_fraction,
+    )
 }
 
 /// The WD1772's constants by nybulah's `simwd` names.
@@ -681,6 +800,19 @@ fn wd1772_constants(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Drive>()?;
+    m.add(
+        "RPM",
+        (
+            moses_core::drive::mech::RPM_MIN,
+            moses_core::drive::mech::RPM_MAX,
+        ),
+    )?;
+    m.add(
+        "WANDER_PERIOD_MIN",
+        moses_core::drive::mech::WANDER_PERIOD_MIN,
+    )?;
+    m.add("INDEX_FRACTION", moses_core::drive::mech::INDEX_FRACTION)?;
+    m.add("CIA_DELAY_MAX", moses_core::drive::CIA_DELAY_MAX)?;
     m.add("WD1772", wd1772_constants(m.py())?)?;
     m.add(
         "SENSOR",

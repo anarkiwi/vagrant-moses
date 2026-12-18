@@ -25,6 +25,11 @@ const IEC_MASK: u32 = (1 << IEC_LINES) - 1;
 const HISTORY: u64 = 4_000;
 /// Drive cycles past which a limit is no limit: their ticks stay in range.
 const FOREVER: u64 = 1 << 50;
+/// Ticks short of a time asked for that a run goes in one go; past them it checks each
+/// instruction against that time.
+const UNTIL_MARGIN: u64 = 24_000;
+/// Ticks a drive catching up with the leader may run past it: an instruction at 1 MHz.
+const LAG_TICKS: u64 = 8_000;
 /// The lines only the host drives, as they stand.
 const HOST_ONLY: u32 = 1 << ATN | 1 << RESET;
 const COPIED: [u32; 3] = [CLK, DATA, SRQ];
@@ -191,6 +196,19 @@ impl Standalone {
     /// them pass. Runs at least one instruction unless every one watched is halted or
     /// `limit` is 0. Why it stopped and the first one's cycle count.
     pub fn run_until_of(&mut self, watch: &[usize], mask: u32, limit: u64) -> (Stop, u64) {
+        self.run_until_at(watch, mask, limit, None)
+    }
+
+    /// [`Standalone::run_until_of`], also stopping ([`Stop::Until`]) before any drive's
+    /// next instruction could reach the wires (an access or a line poll, at its access
+    /// point) at or after tick `until` (`run_fenced`); it may then run no instruction.
+    pub fn run_until_at(
+        &mut self,
+        watch: &[usize],
+        mask: u32,
+        limit: u64,
+        until: Option<u64>,
+    ) -> (Stop, u64) {
         let first = watch[0];
         let start = self.drives[first].cpu().cycles;
         if watch.iter().all(|&i| self.drives[i].halted()) {
@@ -204,7 +222,10 @@ impl Standalone {
             .iter()
             .fold(0, |m, &i| m | iec::own_mask(i as u32, mask));
         let end = self.tick_at(first, start.saturating_add(limit));
-        let changed = self.run_ticks(bits, end).is_some();
+        let (changed, fenced) = match until {
+            Some(u) => self.run_fenced(bits, end, u),
+            None => (self.run_ticks(bits, end).is_some(), false),
+        };
         let cycles = self.drives[first].cpu().cycles;
         let newly = watch
             .iter()
@@ -214,10 +235,42 @@ impl Standalone {
             Stop::Halted
         } else if changed {
             Stop::Changed
+        } else if fenced {
+            Stop::Until
         } else {
             Stop::Limit
         };
         (why, cycles)
+    }
+
+    /// Run as [`Standalone::run_ticks`] to tick `end`, but with every drive stopping at its
+    /// last instruction boundary from which the next instruction's last cycle reaches the
+    /// wires before tick `until`: the leader exactly, the others catching up with it no
+    /// more than [`LAG_TICKS`] past it. Whether a watched line changed, and whether
+    /// `until` stopped it.
+    fn run_fenced(&mut self, bits: u32, end: u64, until: u64) -> (bool, bool) {
+        let early = until.saturating_sub(UNTIL_MARGIN).min(end);
+        if self.now() < early && self.run_ticks(bits, early).is_some() {
+            return (true, false);
+        }
+        loop {
+            if self.now() >= end {
+                return (false, false);
+            }
+            let c = self.drives[0].cpu().cycles;
+            let span = self.drives[0].next_span();
+            let next = self.tick_at(0, c + span);
+            let lagging = (1..self.drives.len()).any(|i| self.tick(i) < next);
+            if self.wires.access_tick(0, c + span - 1) >= until
+                || lagging && next + LAG_TICKS > until
+            {
+                return (false, true);
+            }
+            let step = self.tick_at(0, c + 1);
+            if self.run_ticks(bits, step).is_some() {
+                return (true, false);
+            }
+        }
     }
 
     /// [`Standalone::run_until_of`] watching every drive.

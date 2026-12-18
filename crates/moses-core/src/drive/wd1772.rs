@@ -406,12 +406,8 @@ impl Wd {
     pub fn insert(&mut self, disk: Option<MfmDisk>, c: i64, changed: bool) -> Result<(), String> {
         let mut tracks = BTreeMap::new();
         if let Some(d) = &disk {
-            if !(d.rpm.is_finite() && d.rpm > 0.0) {
-                return Err(format!("{} rpm", d.rpm));
-            }
-            if !(0.0..1.0).contains(&d.index_fraction) {
-                return Err(format!("index fraction {}", d.index_fraction));
-            }
+            super::mech::check_speed(d.rpm, (0.0, 1.0))?;
+            super::mech::check_index(d.index_fraction)?;
             let wlen = Self::write_len(d.rpm);
             let cap = d
                 .tracks
@@ -503,6 +499,26 @@ impl Wd {
         if self.w.ph >= SPIN && self.tkey() == key && self.tlen(key) != was {
             let index = self.w.ph <= WTWAIT;
             self.cursor(c, index);
+        }
+        Ok(())
+    }
+
+    /// Why a loaded state with `tracks` cannot run, if it cannot: the disk's speed and
+    /// index, and the track size its writes allocate.
+    pub fn check(&self, tracks: &BTreeMap<i64, MfmSurface>) -> Result<(), String> {
+        let w = &self.w;
+        if w.disk == 0 {
+            return Ok(());
+        }
+        let rpm = f64::from_bits(w.rpm_bits as u64);
+        super::mech::check_speed(rpm, (0.0, 1.0))?;
+        super::mech::check_index(f64::from_bits(w.frac_bits as u64))?;
+        let longest = tracks
+            .values()
+            .map(|s| s.data.len() as i64)
+            .fold(w.wlen, i64::max);
+        if w.wlen != Self::write_len(rpm) || !(w.wlen..=longest).contains(&w.cap) {
+            return Err(format!("tracks of {} and {} bytes", w.wlen, w.cap));
         }
         Ok(())
     }

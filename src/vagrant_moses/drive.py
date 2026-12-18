@@ -9,6 +9,7 @@ by ``(cylinder, head)``.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -53,6 +54,34 @@ SENSOR_EDGE, SENSOR_STUCK_ON, SENSOR_STUCK_OFF = (
     _core.SENSOR if _core is not None else (5, 84, -1)
 )
 SENSOR_EDGES = range(SENSOR_EDGE - 3, SENSOR_EDGE + 1)  # as DOS's track 0 rule allows
+#: The spindle speeds a disk may turn at (rpm), the shortest wander period (s), the index
+#: pulse's default share of a turn, and the longest 6526/8520 start delay (cycles).
+(RPM_MIN, RPM_MAX), WANDER_PERIOD_MIN, INDEX_FRACTION, CIA_DELAY_MAX = (
+    (_core.RPM, _core.WANDER_PERIOD_MIN, _core.INDEX_FRACTION, _core.CIA_DELAY_MAX)
+    if _core is not None
+    else ((30.0, 3000.0), 1e-6, 0.02, 0xFFFF)
+)
+#: The RAM faults :meth:`Drive.add_fault` takes, with their arguments.
+FAULTS = {
+    "stuck": ("addr", "mask", "value"),
+    "coupling": ("aggressor", "bit", "victim"),
+    "alias": ("lo", "hi", "backing"),
+}
+
+
+def check_media(rpm, index_fraction, wander=(0.0, 1.0)) -> None:
+    """Raise ValueError unless a spindle can turn at ``rpm`` with ``wander`` (amplitude
+    rpm, period s) and ``index_fraction`` is a share of a turn in [0, 1)."""
+    rpm, frac = float(rpm), float(index_fraction)
+    amp, period = (float(v) for v in wander)
+    if not RPM_MIN <= rpm <= RPM_MAX:
+        raise ValueError(f"{rpm} rpm is not {RPM_MIN} to {RPM_MAX}")
+    if not (math.isfinite(amp) and abs(amp) < rpm):
+        raise ValueError(f"a wander of {amp} rpm at {rpm} rpm")
+    if not (math.isfinite(period) and period >= WANDER_PERIOD_MIN):
+        raise ValueError(f"a wander period of {period} s")
+    if not 0.0 <= frac < 1.0:
+        raise ValueError(f"an index fraction of {frac}")
 
 
 def _cells(a) -> np.ndarray:
@@ -90,7 +119,8 @@ def _arrays(*raw: bytes) -> list:
 @dataclass
 class Disk:
     """Tracks by ``(side, halftrack)`` (track ``n`` is halftrack ``2n``), the spindle speed,
-    the seed of unwritten halftracks' noise and of weak cells, and the write protect tab.
+    the seed of unwritten halftracks' noise and of weak cells, the write protect tab, the
+    speed's wander and the 1571 index pulse's share of a turn (0: it never shows).
     """
 
     tracks: Dict[Tuple[int, int], Track] = field(default_factory=dict)
@@ -99,8 +129,10 @@ class Disk:
     write_protect: bool = False
     #: Sinusoidal speed variation: amplitude (rpm) and period (seconds).
     wander: Tuple[float, float] = (0.0, 1.0)
+    index_fraction: float = INDEX_FRACTION
 
     def __post_init__(self):
+        check_media(self.rpm, self.index_fraction, self.wander)
         self.tracks = _keyed(self.tracks, Track, Track)
 
     @classmethod
@@ -146,11 +178,12 @@ class MfmDisk:
 
     tracks: Dict[Tuple[int, int], MfmTrack] = field(default_factory=dict)
     rpm: float = 300.0
-    index_fraction: float = 0.02
+    index_fraction: float = INDEX_FRACTION
     seed: int = 0
     write_protect: bool = False
 
     def __post_init__(self):
+        check_media(self.rpm, self.index_fraction)
         self.tracks = _keyed(self.tracks, MfmTrack, lambda t: MfmTrack(*t))
 
     @classmethod
@@ -208,6 +241,7 @@ def _media(disk, wd: Optional[Dict[str, int]]) -> Optional[dict]:
             seed=int(disk.seed),
             write_protect=bool(disk.write_protect),
             wander=tuple(map(float, disk.wander)),
+            index_fraction=float(disk.index_fraction),
         )
     return media or None
 
@@ -233,16 +267,21 @@ def line_mask(lines) -> int:
     return sum(1 << LINES[name] for name in set(lines))
 
 
+def _until_args(lines_change, limit, until_us) -> tuple:
+    """A native ``run_until``'s mask, limit and time (None: no time)."""
+    until = None if until_us is None else float(until_us)
+    return line_mask(lines_change), int(limit), until
+
+
 def _named(low: int) -> Dict[str, bool]:
     """``{line: held low}`` of a mask with one bit per line number."""
     return {name: bool(low >> n & 1) for name, n in LINES.items()}
 
 
 class WdView:
-    """The 1581's WD1772 and mechanism as nybulah's ``simwd.Wd`` shows them: ``cylinder``
-    (the carriage, which may pass the track register), ``head``, ``track``, ``sector``,
-    ``busy``, ``motor``, ``changed``, ``pulses``, ``bumps``, ``inner_stops``, ``violations``,
-    ``early``; ``write_protect``, ``drq_slack``, ``drq_wait`` and ``cylinder`` may be set.
+    """The 1581's WD1772 and mechanism as nybulah's ``simwd.Wd`` shows them, or the 1571's
+    WD1770 by the same names (``command``, None before one, ``violations``, ``track``,
+    ``sector``, ``data``, ``busy``, ``status``); ``docs/drives.md`` lists them.
     """
 
     SETTABLE = ("write_protect", "drq_slack", "drq_wait", "cylinder")
@@ -271,9 +310,8 @@ class Drive:  # pylint: disable=too-many-public-methods
     """A 1541, 1571 or 1581 running its DOS ROM (or ``rom``) as ``unit``, ``disk`` in (an
     :class:`MfmDisk` for the 1581).
 
-    ``expansion`` adds RAM at ``[lo, hi)``; ``trace`` records; ``wd`` takes nybulah's
-    ``simwd.Wd`` keywords; ``rise_us`` and ``jitter_us``/``seed`` set the bus's rise time and
-    the drive's port B read jitter; ``sensor_edge`` the 1571's track 0 sensor (``docs/drives.md``).
+    ``expansion`` adds RAM at ``[lo, hi)`` (``(lo, hi, size)``: ``size`` bytes, repeated);
+    ``wd`` takes ``simwd.Wd`` keywords; the rest are settings ``docs/drives.md`` describes.
     """
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -289,19 +327,25 @@ class Drive:  # pylint: disable=too-many-public-methods
         jitter_us: float = 0.0,
         seed: int = 0,
         sensor_edge: int = SENSOR_EDGE,
+        cia_delay: int = 0,
     ):
         if _core is None:  # pragma: no cover
             raise ImportError("vagrant_moses._core is not built")
         self.model = model
+        spans = [tuple(int(v) for v in span) for span in expansion]
         self._core = _core.Drive(
             *_drive_args(model, unit, disk, rom, wd),
-            [(int(lo), int(hi)) for lo, hi in expansion],
+            [span[:2] for span in spans],
             trace,
             float(rise_us),
             float(jitter_us),
             int(seed),
         )
+        for lo, hi, *size in spans:
+            if size and size[0] < (hi or 0x10000) - lo:
+                self._core.add_fault("mirror", lo, hi or 0x10000, size[0])
         self.sensor_edge = sensor_edge
+        self.cia_delay = cia_delay
 
     def set_lines(self, at_us: Optional[float] = None, **lines: bool) -> None:
         """Assert (True: pull low) or release the named host lines now, or at ``at_us``
@@ -376,16 +420,13 @@ class Drive:  # pylint: disable=too-many-public-methods
         return self.halted
 
     def run_until(
-        self, lines_change=WATCHED, limit: int = 1 << 62
+        self, lines_change=WATCHED, limit: int = 1 << 62, until_us=None
     ) -> Tuple[str, int, Dict[str, bool]]:
-        """Run until the drive changes a line it drives in ``lines_change`` (a mask or
-        names), a :meth:`call` returns, or ``limit`` drive cycles pass.
-
-        Stops at the instruction boundary after the change (other drives on the bus before
-        their first instruction from then); the host's changes never stop it. ``(reason,
-        cycle, lines)``: ``"changed"``, ``"halted"`` or ``"limit"``, the cycle count, lines.
+        """Run until the drive changes a line it drives in ``lines_change`` (a mask or names),
+        a :meth:`call` returns, ``limit`` drive cycles pass, or (``"until"``) just before an
+        instruction reaching the wires at or after ``until_us``: ``(reason, cycle, lines)``.
         """
-        why, cycle = self._core.run_until(line_mask(lines_change), int(limit))
+        why, cycle = self._core.run_until(*_until_args(lines_change, limit, until_us))
         return why, cycle, self.lines
 
     @property
@@ -395,8 +436,36 @@ class Drive:  # pylint: disable=too-many-public-methods
 
     @property
     def wd(self) -> WdView:
-        """The 1581's WD1772 and mechanism counters."""
+        """The 1581's WD1772 and mechanism counters, or the 1571's WD1770's."""
         return WdView(self._core)
+
+    @property
+    def cia_delay(self) -> int:
+        """Cycles the 1571/1581 serial port waits before the underflow a byte starts on."""
+        return self._core.cia_delay
+
+    @cia_delay.setter
+    def cia_delay(self, value: int) -> None:
+        if not 0 <= int(value) <= CIA_DELAY_MAX:
+            raise ValueError(f"a CIA delay of {value} cycles")
+        self._core.cia_delay = int(value)
+
+    def add_fault(self, kind: str, *args: int) -> None:
+        """Put a RAM fault on the drive: ``"stuck"`` (addr, mask, value), ``"coupling"``
+        (aggressor, bit, victim) or ``"alias"`` (lo, hi, backing); see :data:`FAULTS`.
+        """
+        if kind not in FAULTS or len(args) != 3:
+            raise ValueError(f"no fault {kind!r} of {len(args)} arguments")
+        self._core.add_fault(kind, *(int(v) for v in args))
+
+    def clear_faults(self) -> None:
+        """Take off every fault added; mirrors from ``expansion`` stay."""
+        self._core.clear_faults()
+
+    @property
+    def faults(self) -> List[Tuple[str, int, int, int]]:
+        """The faults added, as :meth:`add_fault` takes them, addresses as RAM cells."""
+        return self._core.faults
 
     def insert(self, disk: Disk | MfmDisk | dict | None, changed: bool = True) -> None:
         """Swap the disk: an :class:`MfmDisk` or None (eject) in the 1581, ``changed``
@@ -559,14 +628,13 @@ class Drives:
         return self.drives[0].run(cycles)
 
     def run_until(
-        self, lines_change=WATCHED, limit: int = 1 << 62
+        self, lines_change=WATCHED, limit: int = 1 << 62, until_us=None
     ) -> Tuple[str, int, Dict[str, bool]]:
-        """:meth:`Drive.run_until` stopping on any drive's own change or halt; ``limit``
-        and the cycle are the leader's."""
-        why, cycle = self.drives[0]._core.run_until_any(
-            line_mask(lines_change), int(limit)
-        )
-        return why, cycle, self.lines
+        """:meth:`Drive.run_until` stopping on any drive's own change or halt, or before
+        any drive reaches the wires at or after ``until_us``; ``limit`` and the cycle are
+        the leader's."""
+        run = self.drives[0]._core.run_until_any
+        return (*run(*_until_args(lines_change, limit, until_us)), self.lines)
 
     def set_lines(self, at_us: Optional[float] = None, **lines: bool) -> None:
         """:meth:`Drive.set_lines` on the shared bus."""
@@ -667,7 +735,14 @@ __all__ = [
     "MfmTrack",
     "WEAK",
     "attach",
+    "check_media",
     "disk_of",
+    "CIA_DELAY_MAX",
+    "FAULTS",
+    "INDEX_FRACTION",
+    "RPM_MAX",
+    "RPM_MIN",
+    "WANDER_PERIOD_MIN",
     "ACCESS_DTYPE",
     "Disk",
     "Drive",

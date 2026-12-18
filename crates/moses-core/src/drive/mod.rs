@@ -9,6 +9,7 @@
 //! each access, and in `lines` once a chip or the mechanism is due.
 
 pub mod cia6526;
+pub mod faults;
 pub mod mech;
 pub mod standalone;
 pub mod via;
@@ -28,9 +29,11 @@ use crate::iec::{self, ATN, CLK, DATA, SRQ};
 use crate::wire::{take_bytes, Wire};
 
 use cia6526::Cia;
+pub use faults::Fault;
+use faults::{FaultHooks, Faults};
 use mech::{Byte, Mech, Surface};
 use via::{Via, NEVER};
-use wd1770::{Wd, FORCE, INDEX_FRACTION};
+use wd1770::{Wd, FORCE};
 pub use wd1772::{MfmDisk, WdConfig};
 
 /// The 1541's clock, and the 1571's at reset.
@@ -47,7 +50,9 @@ pub const INST_BYTES: usize = 15;
 pub const ACCESS_BYTES: usize = 13;
 /// Bytes of one line trace record: cycle and the lines held low.
 pub const LINE_BYTES: usize = 9;
-const STATE_MAGIC: &[u8; 4] = b"VMD1";
+/// The longest 6526/8520 serial port start delay, in cycles.
+pub const CIA_DELAY_MAX: u64 = 0xFFFF;
+const STATE_MAGIC: &[u8; 4] = b"VMD2";
 const PB_DATA_OUT: u8 = 0x02;
 const PB_CLK_OUT: u8 = 0x08;
 const PB_ATNA: u8 = 0x10;
@@ -104,7 +109,8 @@ pub struct Track {
 
 /// A disk: its tracks by `(side, halftrack)` (track `n` is halftrack `2n`), the spindle
 /// speed and its wander (amplitude rpm, period s), the seed of the noise unwritten
-/// halftracks read and of weak cells, and the tab.
+/// halftracks read and of weak cells, the tab, and the part of a turn the 1571's index
+/// pulse lasts (0: never).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Disk {
     pub tracks: Vec<((u8, u8), Track)>,
@@ -112,6 +118,7 @@ pub struct Disk {
     pub wander: (f64, f64),
     pub seed: u64,
     pub write_protect: bool,
+    pub index_fraction: f64,
 }
 
 impl Default for Disk {
@@ -122,6 +129,7 @@ impl Default for Disk {
             wander: (0.0, 1.0),
             seed: 0,
             write_protect: false,
+            index_fraction: mech::INDEX_FRACTION,
         }
     }
 }
@@ -135,6 +143,8 @@ pub enum Stop {
     Limit,
     /// A `call` returned.
     Halted,
+    /// The next instruction would reach the wires at or after the time asked for.
+    Until,
 }
 
 /// The trace a drive records while tracing, as packed little-endian records.
@@ -201,6 +211,7 @@ struct State {
     so_b: u64,
     cia_out: u64,
     trace: Option<Box<Trace>>,
+    faults: Faults,
 }
 
 /// A byte boundary: VIA2 CA1 pulses and, with SOE high, SO falls.
@@ -231,12 +242,8 @@ fn surface(t: Track) -> Surface {
 
 /// Why `disk` cannot go in a 1541 or 1571, if it cannot.
 fn check_disk(disk: &Disk) -> Result<(), String> {
-    if !(disk.rpm.is_finite() && disk.rpm > 0.0) {
-        return Err(format!("{} rpm", disk.rpm));
-    }
-    if !(disk.wander.0.is_finite() && disk.wander.1.is_finite() && disk.wander.1 > 0.0) {
-        return Err(format!("wander {:?}", disk.wander));
-    }
+    mech::check_speed(disk.rpm, disk.wander)?;
+    mech::check_index(disk.index_fraction)?;
     disk.tracks.iter().try_for_each(|(k, t)| check_track(*k, t))
 }
 
@@ -309,8 +316,10 @@ impl State {
             so_b: NEVER,
             cia_out: NEVER,
             trace: None,
+            faults: Faults::default(),
         };
         s.mech.wander = disk.wander;
+        s.mech.index_fraction = disk.index_fraction;
         s.via1.init_ca1(false);
         s.outputs(0);
         s
@@ -749,7 +758,7 @@ impl State {
     fn read(&mut self, addr: u16, t: u64, flags: u32) -> u8 {
         self.now = self.now.max(t);
         let v = match self.decode(addr) {
-            Region::Ram(a) => self.mem().ram(a),
+            Region::Ram(a) => self.faults.read(self.mem(), a),
             Region::Via1(r) => {
                 self.sample(t);
                 let pins = match r {
@@ -766,7 +775,7 @@ impl State {
                 };
                 self.via2.read(r, t, pins)
             }
-            Region::Wd(r) => self.wd.read(r, self.mech.index(t, INDEX_FRACTION), self.pc),
+            Region::Wd(r) => self.wd.read(r, self.mech.index(t), self.pc),
             Region::Fdc(r) => self.fdc.read(r, t as i64, self.pc),
             Region::Cia(r) => {
                 self.cia_outputs(t);
@@ -789,7 +798,7 @@ impl State {
     fn write(&mut self, addr: u16, v: u8, t: u64, flags: u32) {
         self.now = self.now.max(t);
         match self.decode(addr) {
-            Region::Ram(a) => self.mem().set_ram(a, v),
+            Region::Ram(a) => self.faults.write(self.mem(), a, v),
             Region::Via1(r) => {
                 self.sample(t);
                 self.via1.write(r, v, t);
@@ -833,7 +842,7 @@ impl State {
 
     fn peek(&self, addr: u16, t: u64) -> u8 {
         match self.decode(addr) {
-            Region::Ram(a) => self.mem().ram(a),
+            Region::Ram(a) => self.faults.read(self.mem(), a),
             Region::Via1(r) => {
                 let pins = match r {
                     0 => self.via1_pb_pins(t, false),
@@ -848,7 +857,7 @@ impl State {
                 };
                 self.via2.peek(r, t, pins)
             }
-            Region::Wd(r) => self.wd.peek(r, self.mech.index(t, INDEX_FRACTION)),
+            Region::Wd(r) => self.wd.peek(r, self.mech.index(t)),
             Region::Fdc(r) => self.fdc.peek(r, t as i64),
             Region::Cia(r) if self.is_1581() && r < 2 => {
                 let pins = match r {
@@ -1296,6 +1305,7 @@ impl Drive {
                 .map(|(k, t)| (k, surface(t)))
                 .collect();
             (m.rpm, m.wander, m.seed) = (disk.rpm, disk.wander, disk.seed);
+            m.index_fraction = disk.index_fraction;
             m.write_protect = disk.write_protect;
         }));
         s.refresh();
@@ -1341,13 +1351,27 @@ impl Drive {
         self.st_mut().mech.set_sensor_edge(edge)
     }
 
+    /// The 6526/8520 serial port's start delay in cycles (`cia6526::Cia::delay`).
+    pub fn cia_delay(&self) -> u64 {
+        self.st().cia.delay
+    }
+
+    /// Set the start delay, up to [`CIA_DELAY_MAX`]; the 1541, with no CIA, keeps it unread.
+    pub fn set_cia_delay(&mut self, delay: u64) -> Result<(), String> {
+        if delay > CIA_DELAY_MAX {
+            return Err(format!("a CIA delay of {delay} cycles"));
+        }
+        self.st_mut().cia.delay = delay;
+        Ok(())
+    }
+
     /// A read of `addr` now, as the CPU's: RAM, or a register with its effects.
     pub fn cpu_read(&mut self, addr: u16) -> u8 {
         if self.machine.ranged(addr) {
             let t = self.cpu.cycles;
             self.st_mut().read(addr, t, 0)
         } else {
-            self.mem().peek(&mut NoHooks, addr)
+            self.mem().peek(&mut self.hooks(), addr)
         }
     }
 
@@ -1382,6 +1406,20 @@ impl Drive {
         self.calling = true;
     }
 
+    /// The most cycles the next instruction can take before an interrupt sequence it lets
+    /// in, which reaches no chip: every access and line poll it makes falls within them.
+    pub fn next_span(&self) -> u64 {
+        if self.halted {
+            return 1;
+        }
+        let op = self.peek(self.cpu.pc);
+        if op & 0x1F == 0x10 {
+            return 4;
+        }
+        let tm = jennings_core::device::timing(op);
+        (tm.n as u64 + tm.cross as u64).max(1)
+    }
+
     /// Whether a `call` has returned.
     pub fn halted(&self) -> bool {
         self.halted
@@ -1392,23 +1430,117 @@ impl Drive {
         self.halt_at(halted, t);
     }
 
-    /// The byte at `addr` as the CPU would read it, changing nothing.
+    /// The byte at `addr` as the CPU would read it, faults included, changing nothing.
     pub fn peek(&self, addr: u16) -> u8 {
         if self.machine.ranged(addr) {
             self.st().peek(addr, self.cpu.cycles)
         } else {
-            self.mem().peek(&mut NoHooks, addr)
+            self.mem().peek(&mut self.hooks(), addr)
         }
     }
 
-    /// A write of `v` to `addr` now: RAM, or a register with its effects.
+    /// A write of `v` to `addr` now: RAM, faults included, or a register with its effects.
     pub fn poke(&mut self, addr: u16, v: u8) {
         if self.machine.ranged(addr) {
             let t = self.cpu.cycles;
             self.st_mut().write(addr, v, t, 0);
         } else {
-            self.mem().set_ram(addr, v);
+            self.mem().poke(&mut self.hooks(), addr, v);
         }
+    }
+
+    fn hooks(&self) -> FaultHooks {
+        FaultHooks(&self.st().faults)
+    }
+
+    /// The RAM cell the CPU reaches at `addr`, if RAM is there.
+    fn ram_cell(&self, addr: u16) -> Option<u16> {
+        if self.machine.ranged(addr) {
+            match self.st().decode(addr) {
+                Region::Ram(a) => Some(a),
+                _ => None,
+            }
+        } else {
+            let a = addr as u32;
+            self.ram
+                .iter()
+                .any(|&(lo, hi)| (lo as u32..hi).contains(&a))
+                .then_some(addr)
+        }
+    }
+
+    /// Why `f` cannot be put on this drive's RAM, if it cannot; `f` with its addresses as
+    /// the RAM's cells.
+    fn checked(&self, f: Fault) -> Result<Fault, String> {
+        let cell = |a: u16| {
+            self.ram_cell(a)
+                .ok_or_else(|| format!("no RAM at ${a:04X}"))
+        };
+        Ok(match f {
+            Fault::Stuck { addr, mask, value } => Fault::Stuck {
+                addr: cell(addr)?,
+                mask,
+                value,
+            },
+            Fault::Coupling {
+                aggressor,
+                bit,
+                victim,
+            } => {
+                if bit == 0 {
+                    return Err("a coupling of no bits".into());
+                }
+                Fault::Coupling {
+                    aggressor: cell(aggressor)?,
+                    bit,
+                    victim: cell(victim)?,
+                }
+            }
+            Fault::Alias { lo, hi, backing } => {
+                let inside = self.ram.iter().any(|&(l, h)| l <= lo && hi <= h);
+                if lo as u32 >= hi || !inside {
+                    return Err(format!("${lo:04X}-${hi:04X} is not in one span of RAM"));
+                }
+                if backing == 0 || backing >= hi - lo as u32 {
+                    return Err(format!("{backing} bytes behind ${lo:04X}-${hi:04X}"));
+                }
+                f
+            }
+        })
+    }
+
+    /// Put fault `f` on the drive's RAM (addresses as the CPU reaches them).
+    pub fn add_fault(&mut self, f: Fault) -> Result<(), String> {
+        let f = self.checked(f)?;
+        self.set_faults(|fs| fs.list.push(f));
+        Ok(())
+    }
+
+    /// RAM at `[lo, hi)` built of `backing` bytes, repeated; kept by [`Drive::clear_faults`].
+    pub fn add_mirror(&mut self, lo: u16, hi: u32, backing: u32) -> Result<(), String> {
+        let f = self.checked(Fault::Alias { lo, hi, backing })?;
+        self.set_faults(|fs| fs.mirrors.push(f));
+        Ok(())
+    }
+
+    /// Take off every fault added (mirrors stay).
+    pub fn clear_faults(&mut self) {
+        self.set_faults(|fs| fs.list.clear());
+    }
+
+    /// The faults added, addresses as the RAM's cells.
+    pub fn faults(&self) -> &[Fault] {
+        &self.st().faults.list
+    }
+
+    fn set_faults(&mut self, change: impl FnOnce(&mut Faults)) {
+        // SAFETY: owned by the drive, which no run borrows now.
+        let mem = unsafe { &*self.mem };
+        let s = self.st_mut();
+        s.faults.watch(mem, false);
+        change(&mut s.faults);
+        s.faults.watch(mem, true);
+        s.faults.settle(mem);
     }
 
     /// The head's halftrack.
@@ -1479,6 +1611,7 @@ impl Drive {
             wander: m.wander,
             seed: m.seed,
             write_protect: m.write_protect,
+            index_fraction: m.index_fraction,
         }
     }
 
@@ -1515,6 +1648,7 @@ impl Drive {
             }
         }
         self.st().fdc.save_tracks(&mut out);
+        self.st().faults.save(&mut out);
         out
     }
 
@@ -1574,8 +1708,25 @@ impl Drive {
             );
         }
         let mfm = wd1772::Wd::load_tracks(&mut r)?;
+        let faults = Faults::load(&mut r)?;
         if !r.is_empty() {
             return Err("a drive state with bytes left over");
+        }
+        let was = self.machine.save();
+        self.machine.load(dev);
+        let m = &self.st().mech;
+        let media = mech::check_speed(m.rpm, m.wander)
+            .and_then(|_| mech::check_index(m.index_fraction))
+            .and_then(|_| self.st().fdc.check(&mfm));
+        if media.is_err() {
+            self.machine.load(&was);
+            return Err("a drive state with a disk that cannot turn");
+        }
+        for f in &faults {
+            if self.checked(*f).as_ref() != Ok(f) {
+                self.machine.load(&was);
+                return Err("a drive state with a fault off its RAM");
+            }
         }
         let mut at = 0;
         for &(lo, hi) in &self.ram {
@@ -1584,10 +1735,10 @@ impl Drive {
                 at += 1;
             }
         }
-        self.machine.load(dev);
         let s = self.st_mut();
         s.mech.tracks = tracks;
         s.fdc.tracks = mfm;
+        self.set_faults(|fs| fs.list = faults);
         self.cpu = cpu;
         (self.halted, self.calling) = (halted, calling);
         Ok(())
@@ -1628,7 +1779,8 @@ impl DriveCore<'_> {
         let tracing = unsafe { (*st).trace.is_some() };
         // SAFETY: owned by the drive.
         let mem = unsafe { &*d.mem };
-        let mut hooks = NoHooks;
+        // SAFETY: as above; the faults do not change during the run.
+        let mut hooks = FaultHooks(unsafe { &(*st).faults });
         let mut bus = mem.bus(&mut hooks);
         let mut dev = DevBus::new(&mut bus, &mut d.machine);
         let cpu = &mut d.cpu;
