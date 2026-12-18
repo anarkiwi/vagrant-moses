@@ -4,7 +4,7 @@ A port of ``timer.cpp``, ``interrupt.cpp`` and ``mos652x.cpp`` (VICE's ``ciatime
 state machine) onto :mod:`~vagrant_moses.eventsched`. TOD and the serial port are
 not modelled: their registers read back what was written. ``Cia.keys`` is the
 keyboard matrix across the ports (CIA 1): row ``r`` is PA line ``r``, column ``c``
-PB line ``c``, as VICE's ``keyarr``.
+PB line ``c``, as VICE's ``keyarr``; ``Cia.joy`` holds joystick ports 1 and 2.
 """
 
 from __future__ import annotations
@@ -263,6 +263,7 @@ class Cia:
         self.source = InterruptSource(sched, interrupt, new)
         self.b_tick = Event(self.timer_b.cascade)
         self.keys = bytearray(8)
+        self.joy = bytearray(2)
 
     def reset(self) -> None:
         """Power-on: registers zero, timers stopped at ``$FFFF``."""
@@ -281,17 +282,18 @@ class Cia:
         self.source.trigger(UNDERFLOW_B)
 
     def _port(self, n: int) -> int:
-        """Port ``n``'s pins: its output, pulled low through held keys by the other port."""
+        """Port ``n``'s pins: its output, pulled low by its joystick and, through held
+        keys, by the other port's driven or joystick-pulled lines."""
         regs, keys = self.regs, self.keys
         data = (regs[n] | ~regs[DDRA + n]) & 0xFF
         if any(keys):
-            low = ~regs[1 - n] & regs[DDRB - n]
+            low = ~regs[1 - n] & regs[DDRB - n] | self.joy[n]
             for r, cols in enumerate(keys):
                 if n and low >> r & 1:
                     data &= ~cols
                 elif not n and cols & low:
                     data &= ~(1 << r)
-        return data
+        return data & ~self.joy[1 - n]
 
     def _port_b(self) -> int:
         data = self._port(PRB)

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use jennings_core::AddrSet;
 use moses_core::calls::{Calls, Records, HALT_CYCLES, HALT_JAM};
 use moses_core::frames::{Frames, EVENT_BYTES, ROW_BYTES, SOURCES};
+use moses_core::inputs::Input;
 use moses_core::lines::NAMES;
 use moses_core::machine::{DA, M_RTS};
 use moses_core::prog::{self, Alu, Cond, Op, Prog, Src, STATUSES};
@@ -33,6 +34,23 @@ use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::sync::PyOnceLock;
 use pyo3::types::slice::PySliceIndices;
 use pyo3::types::{PyBytes, PyCapsule, PyDict, PyFrozenSet, PyList, PySlice, PyTuple};
+
+/// `vagrant_moses.inputs`: the input checks and the vectorised beam.
+fn inputs_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    py.import("vagrant_moses.inputs")
+}
+
+/// `value` as an `int` (a Python or numpy integer, not a bool or an array).
+fn exact_int(value: &Bound<'_, PyAny>) -> Option<i64> {
+    let array = value
+        .get_type()
+        .name()
+        .is_ok_and(|n| n.to_str().is_ok_and(|n| n == "ndarray"));
+    if array || value.is_instance_of::<pyo3::types::PyBool>() {
+        return None;
+    }
+    value.extract::<i64>().ok()
+}
 
 thread_local!(static TOKEN: u8 = const { 0 });
 
@@ -805,6 +823,120 @@ impl Machine {
     fn release_all(&self) -> PyResult<()> {
         self.core()?.s.cia[0].keys = [0; 8];
         Ok(())
+    }
+
+    /// The held bits of joystick ports 1 and 2.
+    #[getter]
+    fn joystick(&self) -> PyResult<(u8, u8)> {
+        let joy = self.core()?.s.cia[0].joy;
+        Ok((joy[0], joy[1]))
+    }
+
+    /// Joystick `port` (1 or 2) holds `bits`: bit 0 up, 1 down, 2 left, 3 right, 4 fire.
+    fn set_joystick(&self, py: Python<'_>, port: i64, bits: i64) -> PyResult<()> {
+        inputs_module(py)?
+            .getattr("check_joystick")?
+            .call1((port, bits))?;
+        self.core()?.s.cia[0].joy[(port == 2) as usize] = bits as u8;
+        Ok(())
+    }
+
+    /// Press (`down`) or release RESTORE now.
+    fn set_restore(&self, down: bool) -> PyResult<()> {
+        let core = self.core()?;
+        core.input(Input::Restore(down), core.t);
+        let mut host = self.host();
+        core.s.flush(&mut host);
+        host.err.map_or(Ok(()), Err)
+    }
+
+    /// The pending scheduled inputs in the order they apply.
+    #[getter]
+    fn inputs<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyTuple>>> {
+        self.core()?
+            .s
+            .inputs
+            .pending()
+            .map(|&(cycle, input)| match input {
+                Input::Key { row, col, down } => (cycle, "key", row, col, down).into_pyobject(py),
+                Input::Joy { port, bits } => (cycle, "joy", port, bits).into_pyobject(py),
+                Input::Restore(down) => (cycle, "restore", down).into_pyobject(py),
+            })
+            .collect()
+    }
+
+    /// Apply each `(cycle, kind, *args)` at the start of its cycle; inputs of one cycle
+    /// apply in the order scheduled, a cycle already begun at the next.
+    fn schedule_inputs(&self, py: Python<'_>, events: &Bound<'_, PyAny>) -> PyResult<()> {
+        let events = inputs_module(py)?.getattr("normalise")?.call1((events,))?;
+        let mut parsed = Vec::new();
+        for ev in events.try_iter()? {
+            let ev = ev?;
+            let ev = ev.cast::<PyTuple>()?;
+            let cycle: i64 = ev.get_item(0)?.extract()?;
+            let kind: String = ev.get_item(1)?.extract()?;
+            let input = match kind.as_str() {
+                "key" => Input::Key {
+                    row: ev.get_item(2)?.extract()?,
+                    col: ev.get_item(3)?.extract()?,
+                    down: ev.get_item(4)?.extract()?,
+                },
+                "joy" => Input::Joy {
+                    port: ev.get_item(2)?.extract()?,
+                    bits: ev.get_item(3)?.extract()?,
+                },
+                _ => Input::Restore(ev.get_item(2)?.extract()?),
+            };
+            parsed.push((cycle, input));
+        }
+        let inputs = &mut self.core()?.s.inputs;
+        for (cycle, input) in parsed {
+            inputs.schedule(cycle, input);
+        }
+        Ok(())
+    }
+
+    /// Drop every pending scheduled input.
+    fn clear_inputs(&self) -> PyResult<()> {
+        self.core()?.s.inputs.clear();
+        Ok(())
+    }
+
+    /// `(frame, line, line_cycle)` of the beam at machine `cycle` (an int, or arrays for an
+    /// array of cycles).
+    fn beam<'py>(&self, cycle: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        let py = cycle.py();
+        let vic = &self.core()?.s.vic;
+        if let Some(c) = exact_int(cycle) {
+            return Ok(vic.beam_at(c).into_pyobject(py)?.into_any());
+        }
+        let args = (cycle, vic.beam_origin(), vic.lines(), vic.cycles_per_line());
+        inputs_module(py)?.getattr("beam")?.call1(args)
+    }
+
+    /// The machine cycle the beam is at `line_cycle` of `line` in `frame` (arrays broadcast).
+    fn cycle_of<'py>(
+        &self,
+        frame: &Bound<'py, PyAny>,
+        line: &Bound<'py, PyAny>,
+        line_cycle: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = frame.py();
+        let vic = &self.core()?.s.vic;
+        let (lines, cpl) = (vic.lines(), vic.cycles_per_line());
+        if let (Some(f), Some(l), Some(c)) =
+            (exact_int(frame), exact_int(line), exact_int(line_cycle))
+        {
+            if !(0..lines as i64).contains(&l) || !(0..cpl as i64).contains(&c) {
+                return Err(PyValueError::new_err(format!(
+                    "beam ({l}, {c}) is off the raster"
+                )));
+            }
+            let t = vic.cycle_of(f, l as i32, c as i32);
+            return Ok(t.into_pyobject(py)?.into_any());
+        }
+        let args = (frame, line, line_cycle, vic.beam_origin(), lines, cpl);
+        inputs_module(py)?.getattr("cycle_of")?.call1(args)
     }
 
     #[getter]

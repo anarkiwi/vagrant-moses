@@ -90,3 +90,56 @@ fn a_seeded_beam_steals_the_badline_and_raises_the_compare_line() {
     assert_eq!(low, (7..50).collect::<Vec<_>>());
     assert_eq!(raised, Some(6 + 63 - 10));
 }
+
+#[test]
+fn joysticks_restore_and_the_cia2_level_survive_save_and_load() {
+    let (mut s, mut ln, mut cia, mut vic) = chips();
+    cia.joy = [0x08, 0x11];
+    ln.set_restore(true, 5);
+    let (mut cia_out, mut ln_out) = (Vec::new(), Vec::new());
+    cia.save(&mut cia_out);
+    ln.save(&mut ln_out);
+    assert_eq!(
+        (cia_out.len(), ln_out.len()),
+        (Cia::SAVE_LEN, Lines::SAVE_LEN)
+    );
+    let (_, mut ln2, mut cia2, _) = chips();
+    cia2.load(&mut &cia_out[..]);
+    ln2.load(&mut &ln_out[..]);
+    assert_eq!(
+        (cia2.joy, ln2.restore, ln2.nmi_cia),
+        ([0x08, 0x11], true, false)
+    );
+    assert_eq!(cia2.read(0, &mut s, &mut ln), 0xEE);
+    assert_eq!(cia2.read(1, &mut s, &mut ln), 0xF7);
+    to(3, &mut s, &mut ln, &mut cia, &mut vic);
+    ln2.cia_nmi(&s, true);
+    ln2.set_restore(false, 6);
+    assert!(ln2.buf.is_empty());
+}
+
+#[test]
+fn the_nmi_line_raises_on_the_rising_edge_of_cia2_or_restore() {
+    let (s, mut ln, ..) = chips();
+    ln.set_restore(true, 7);
+    ln.set_restore(true, 8);
+    ln.cia_nmi(&s, true);
+    ln.set_restore(false, 9);
+    ln.cia_nmi(&s, false);
+    ln.cia_nmi(&s, true);
+    assert_eq!(ln.buf, vec![(7, 0), (s.time(moses_core::sched::PHI1), 0)]);
+    assert!(ln.nmi);
+}
+
+#[test]
+fn beam_at_and_cycle_of_invert_from_the_reset_beam() {
+    let (mut s, mut ln, mut cia, mut vic) = chips();
+    assert_eq!(vic.beam_at(0), (0, 311, 0));
+    assert_eq!(vic.beam_at(63), (1, 0, 0));
+    to(1000, &mut s, &mut ln, &mut cia, &mut vic);
+    assert_eq!(vic.beam_origin(), 311 * 63);
+    for t in [-70_000, -1, 0, 62, 63, 19_655, 19_656, 1_000_000] {
+        let (f, l, c) = vic.beam_at(t);
+        assert_eq!(vic.cycle_of(f, l, c), t);
+    }
+}

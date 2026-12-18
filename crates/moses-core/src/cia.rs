@@ -204,6 +204,9 @@ pub struct Cia {
     pub t: [Timer; 2],
     /// Held keys: byte `row` has bit `col` set (see the module docs).
     pub keys: [u8; 8],
+    /// Held joystick bits of ports 1 and 2 (VICE's: bit 0 up, 1 down, 2 left, 3 right,
+    /// 4 fire): port 1 pulls PB lines 0-4 low, port 2 PA lines 0-4.
+    pub joy: [u8; 2],
     src: Source,
     base: u8,
     nmi: bool,
@@ -220,6 +223,7 @@ impl Cia {
                 Timer::new(base + C_TIMER + 2, base + C_SKIP + 2),
             ],
             keys: [0; 8],
+            joy: [0; 2],
             src: Source {
                 new,
                 last_clear: 0,
@@ -430,11 +434,12 @@ impl Cia {
 
     // --- registers ---------------------------------------------------------
 
-    /// Port `n`'s pins: its output, pulled low through held keys by the other port.
+    /// Port `n`'s pins: its output, pulled low by its joystick and, through held keys, by
+    /// the other port's driven or joystick-pulled lines.
     fn port(&self, n: usize) -> u8 {
         let mut data = self.regs[n] | !self.regs[DDRA + n];
         if self.keys != [0; 8] {
-            let low = !self.regs[1 - n] & self.regs[DDRB - n];
+            let low = !self.regs[1 - n] & self.regs[DDRB - n] | self.joy[n];
             for (r, &cols) in self.keys.iter().enumerate() {
                 if n == PRB && low >> r & 1 != 0 {
                     data &= !cols;
@@ -443,7 +448,7 @@ impl Cia {
                 }
             }
         }
-        data
+        data & !self.joy[1 - n]
     }
 
     fn port_b(&self) -> u8 {
@@ -572,6 +577,7 @@ impl Cia {
     pub fn save(&self, out: &mut Vec<u8>) {
         self.regs.put(out);
         self.keys.put(out);
+        self.joy.put(out);
         for t in &self.t {
             t.timer.put(out);
             t.latch.put(out);
@@ -588,11 +594,12 @@ impl Cia {
         src.asserted.put(out);
     }
 
-    pub const SAVE_LEN: usize = 16 + 8 + 2 * (2 + 2 + 4 + 1 + 8 + 1) + 8 + 8 + 3 + 2;
+    pub const SAVE_LEN: usize = 16 + 8 + 2 + 2 * (2 + 2 + 4 + 1 + 8 + 1) + 8 + 8 + 3 + 2;
 
     pub fn load(&mut self, r: &mut &[u8]) {
         self.regs = Wire::take(r);
         self.keys = Wire::take(r);
+        self.joy = Wire::take(r);
         for t in &mut self.t {
             t.timer = u16::take(r);
             t.latch = u16::take(r);

@@ -16,6 +16,7 @@ from .c64 import poweron_ram
 from .roms import rom_less
 from .sid import PyNativeSid, sid_at
 from .cia import Cia
+from .inputs import Inputs
 from .reu import Reu
 from .eventsched import PHI1, PHI2, Event, Scheduler
 from .vicii import Vic
@@ -254,7 +255,7 @@ def _twin(value, mine, memo: Dict[int, object]):
     return value
 
 
-class Machine(Bus):
+class Machine(Bus, Inputs):
     """The C64 under sidplayfp: a cycle-exact 6510 with the VIC-II and two CIAs.
 
     ``sids`` maps a 32-byte-aligned I/O base to a device with ``read(cycle, reg)``
@@ -358,6 +359,7 @@ class Machine(Bus):
             True,
         )
         self.d1x1 = False
+        self._init_inputs()
         self.pending: List[Tuple[int, int]] = []
         self.last_read = 0
         self.vec_addr = self.target = 0
@@ -547,10 +549,7 @@ class Machine(Bus):
         self._irq(state, _CIA)
 
     def _cia_nmi(self, state: bool) -> None:
-        if state:
-            self._mark(_NMI)
-            self.nmi = True
-            self._calc()
+        self._nmi_line(state, self.restore, self.sched.time(PHI1))
 
     def _set_ba(self, state: bool) -> None:
         self.rdy = state
@@ -747,6 +746,8 @@ class Machine(Bus):
         sched = self.sched
         t = self.t
         while t < limit and not self.jammed and not self.stop:
+            if t >= self.next_input:
+                self._inputs_due(t)
             t2 = t << 1
             if sched.next <= t2:
                 self.cc = self.base + self.idx

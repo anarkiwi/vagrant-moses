@@ -5,6 +5,7 @@ pub mod calls;
 pub mod cia;
 pub mod device;
 pub mod frames;
+pub mod inputs;
 pub mod lines;
 pub mod machine;
 pub mod prog;

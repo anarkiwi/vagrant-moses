@@ -42,6 +42,7 @@ machine = Machine(roms={0xE000: kernal})                 # a real KERNAL, ROM-le
 machine.ram[0x1000:0x1000 + len(code)] = code
 machine.run(machine.reset(0x1000) + 985248)              # one PAL second
 machine.set_key(1, 2, True)                              # hold A (PA1/PB2, VICE keyarr order)
+machine.schedule_inputs([(machine.cycle_of(f, 0, 0), "joy", 2, 0x10)])  # fire on port 2 at frame f
 fork = machine.clone()                                   # independent, cycle-identical copy
 
 from vagrant_moses import Program, R, run_forks
