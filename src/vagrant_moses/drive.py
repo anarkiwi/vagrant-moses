@@ -49,6 +49,8 @@ RETURN_TRAP = 0xFFF0
 MODELS = ("1541", "1571", "1581")
 #: The lines :meth:`Drive.run_until` watches by default.
 WATCHED = ("atn", "clk", "data", "srq")
+#: :data:`WATCHED` as an int mask, one bit per :data:`LINES` number.
+WATCHED_MASK = sum(1 << LINES[name] for name in WATCHED)
 #: The 1571 track 0 sensor's edges (``Drive(sensor_edge=)``): default, stuck on, stuck off.
 SENSOR_EDGE, SENSOR_STUCK_ON, SENSOR_STUCK_OFF = (
     _core.SENSOR if _core is not None else (5, 84, -1)
@@ -420,6 +422,23 @@ class Drive:  # pylint: disable=too-many-public-methods
             self._core.run(min(step, end - self.cycles))
         return self.halted
 
+    def run_until_low(
+        self, mask: int = WATCHED_MASK, limit: int = 1 << 62, until_us=None
+    ) -> Tuple[str, int, int]:
+        """:meth:`run_until` with an int ``mask`` of lines, returning the lines then low
+        as one too (bit ``LINES[name]``): ``(reason, cycle, low)``."""
+        return self._core.run_until_low(mask, limit, until_us)
+
+    @property
+    def lines_low(self) -> int:
+        """The lines low on the bus now, one bit per :data:`LINES` number."""
+        return self._core.bus_low
+
+    def set_host_low(self, low: int, at_us: Optional[float] = None) -> None:
+        """Hold exactly the lines in the int mask ``low`` low from now or ``at_us``,
+        releasing the rest."""
+        self._core.set_host_low(low, at_us)
+
     def run_until(
         self, lines_change=WATCHED, limit: int = 1 << 62, until_us=None
     ) -> Tuple[str, int, Dict[str, bool]]:
@@ -637,6 +656,21 @@ class Drives:
         the leader's."""
         run = self.drives[0]._core.run_until_any
         return (*run(*_until_args(lines_change, limit, until_us)), self.lines)
+
+    def run_until_low(
+        self, mask: int = WATCHED_MASK, limit: int = 1 << 62, until_us=None
+    ) -> Tuple[str, int, int]:
+        """:meth:`run_until` as :meth:`Drive.run_until_low`: ``(reason, cycle, low)``."""
+        return self.drives[0]._core.run_until_any_low(mask, limit, until_us)
+
+    @property
+    def lines_low(self) -> int:
+        """:attr:`Drive.lines_low` at the leader's time."""
+        return self.drives[0].lines_low
+
+    def set_host_low(self, low: int, at_us: Optional[float] = None) -> None:
+        """:meth:`Drive.set_host_low` on the shared bus."""
+        self.drives[0].set_host_low(low, at_us)
 
     def set_lines(self, at_us: Optional[float] = None, **lines: bool) -> None:
         """:meth:`Drive.set_lines` on the shared bus."""

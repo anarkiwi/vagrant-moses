@@ -359,6 +359,31 @@ impl Drive {
         Ok((stop_name(why), at))
     }
 
+    /// [`Drive::run_until`] with the lines then low on the bus: `(reason, cycle, low)`.
+    #[pyo3(signature = (mask, limit, until_us=None))]
+    fn run_until_low(
+        &mut self,
+        mask: u32,
+        limit: u64,
+        until_us: Option<f64>,
+    ) -> PyResult<(&'static str, u64, u32)> {
+        let (why, at) = self.run_until(mask, limit, until_us)?;
+        Ok((why, at, self.bus_low()))
+    }
+
+    /// [`Drive::run_until_any`] with the lines then low on the bus at the leader's time.
+    #[pyo3(signature = (mask, limit, until_us=None))]
+    fn run_until_any_low(
+        &mut self,
+        mask: u32,
+        limit: u64,
+        until_us: Option<f64>,
+    ) -> PyResult<(&'static str, u64, u32)> {
+        let (why, at) = self.run_until_any(mask, limit, until_us)?;
+        let s = self.bus();
+        Ok((why, at, s.bus_low(s.seen(0))))
+    }
+
     /// [`Drive::run_until`] on any drive of the bus, `limit` and the cycle the leader's.
     #[pyo3(signature = (mask, limit, until_us=None))]
     fn run_until_any(
@@ -520,6 +545,32 @@ impl Drive {
 
     fn mech_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         mech_stats(py, &self.inner())
+    }
+
+    /// The host holds exactly the lines in `low` low from `at_us` (None: now), one bit
+    /// per line.
+    #[pyo3(signature = (low, at_us=None))]
+    fn set_host_low(&mut self, low: u32, at_us: Option<f64>) -> PyResult<()> {
+        let lines = moses_core::drive::IEC_LINES;
+        if low >> lines != 0 {
+            return Err(PyValueError::new_err(format!(
+                "no lines {:#x}",
+                low >> lines << lines
+            )));
+        }
+        let at = at_us.map(tick_of).transpose()?;
+        let mut s = self.bus();
+        let at = at.unwrap_or_else(|| s.tick(self.i));
+        let mut m = low ^ s.host_low(at);
+        while m != 0 {
+            let line = m.trailing_zeros();
+            if line >= lines {
+                break;
+            }
+            s.set_line(line, low >> line & 1 != 0, Some(at));
+            m &= m - 1;
+        }
+        Ok(())
     }
 
     /// The host pulls `line` low (`low`) or releases it at `at_us` (None: now).

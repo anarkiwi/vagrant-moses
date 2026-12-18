@@ -56,6 +56,7 @@ d.set_lines(at_us=d.now_us + 3.25, clk=True)            # or at a time, to the n
 d.schedule_lines([(t0, "srq"), (t0 + 0.7, ())])         # the host's changes from now on
 d.lines, d.lines_at(t_us)         # {"atn": False, ...}: True while a line is high
 d.host_lines, d.drive_lines       # what each side holds low
+d.run_until_low(WATCHED_MASK), d.lines_low, d.set_host_low(1 << LINES["atn"])  # int masks
 state = d.save(); d.load(state)
 d.disk()                          # Disk: the tracks given and every track written
 
@@ -103,6 +104,11 @@ bus.run_until("data")             # until any drive changes a line it drives
   With `lines_change=()` only a halt, the limit or `until_us` stops it; a `call` resuming
   a halted drive is never a change. `until_us` (below, Timing) stops it before an
   instruction that would reach the wires at or after that time.
+- The int-mask calls skip the names for a host that polls the bus per bit: bit
+  `LINES[name]` is a line held low. `run_until_low(mask=WATCHED_MASK, limit, until_us)`
+  is `run_until` returning `(reason, cycle, low)`, `lines_low` is `lines` and
+  `set_host_low(low, at_us=None)` holds exactly `low` and releases the rest. `Drives`
+  has all three.
 - `cia_delay` (settable, kept by `save` and `reset`, 0 to `CIA_DELAY_MAX`): the 1571's
   6526 and the 1581's 8520 serial port start latency, nybulah's `Cia.delay`. In output
   mode a byte written to SDR with the shifter idle, or pending when CRA turns output on,
