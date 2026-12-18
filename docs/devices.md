@@ -286,7 +286,9 @@ check that:
 ## Proofs against the machine
 
 `tools/device_proofs.py` checks, on real tunes, that a proof's device accesses are the
-machine's (needs pysidtracker and jennings with devices).
+machine's (needs pysidtracker and jennings with devices). It, `tools/canon_repeat.py` and
+`tools/orbit_sets.py` also need awhbitahl, installed separately: awhbitahl depends on
+vagrant-moses, so it is not one of its dependencies.
 
 1. Each tune boots under pysidtracker's `InterruptHost` (sidplayfp's PSID driver,
    interrupts live) on the Python machine. The run logs every I/O access with its cycle and
