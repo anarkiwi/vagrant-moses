@@ -38,6 +38,9 @@ pub fn own_mask(slot: u32, mask: u32) -> u32 {
 /// A standalone host's copies of the CLK, DATA and SRQ it holds, from this line on.
 pub const HOST: u32 = ACK + SLOTS;
 
+/// The C64's private stop line, flipped each time the C64 stops at a decode (a trap, a
+/// hook or a watch), so a bus run ends there. Nothing reads it.
+pub const STOP: u32 = HOST + 3;
 /// The host's copy of `line` (CLK, DATA or SRQ).
 pub const fn host(line: u32) -> u32 {
     HOST + line - CLK

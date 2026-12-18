@@ -26,7 +26,9 @@ m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise fo
   once a frame and at every serial bus access. The drive runs as from the machine's cycle 0,
   so its first run catches it up (DOS boots). Several units may be attached.
 - With a drive attached, `run(limit)` stops at the first decode with `cycle >= limit`, the
-  CPU at an instruction boundary, so `run(m.cycle)` changes nothing; `clone()` is refused. `digest()` and the machine's own state cover the C64
+  CPU at an instruction boundary, whatever `boundary=` says, so `run(m.cycle)` changes
+  nothing. A stop (a trap setting `m.stop`, a call's return, a recorder deadline) ends the
+  run at that decode, as without drives, the drives at the same time. `clone()` is refused. `digest()` and the machine's own state cover the C64
   only. Native backend only: the Python `Machine` raises `NotImplementedError`.
 - CIA 2 port A drives ATN (PA3), CLK (PA4) and DATA (PA5) through inverters and reads
   CLK (PA6) and DATA (PA7). Without a drive the C64 reads its own lines back, as VICE does,
@@ -37,7 +39,8 @@ m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise fo
   every source, on the bus now and on drives attached later (`bus_rise_us` reads it).
 - `run_until_lines(lines, limit)` (`lines` a mask or line names) runs until the wired
   level of one of those lines changes, or the first instruction start at or after cycle
-  `limit`: `(reason, cycle, low)`, `reason` `"changed"` or `"limit"`, `cycle` the C64's,
+  `limit`: `(reason, cycle, low)`, `reason` `"changed"`, `"stopped"` (a hook stopped the C64
+  first) or `"limit"`, `cycle` the C64's,
   `low` the lines held low. It is jennings' `System::run_until`: the C64 stops at its
   first instruction start at or after the change, and every drive before its first
   instruction starting there. Drives on a C64 hold no private lines (below), so nothing but

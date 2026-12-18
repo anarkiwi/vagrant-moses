@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use jennings_core::AddrSet;
+use moses_core::bus::Until;
 use moses_core::calls::{Calls, Records, HALT_CYCLES, HALT_JAM};
 use moses_core::frames::{Frames, EVENT_BYTES, ROW_BYTES, SOURCES};
 use moses_core::inputs::Input;
@@ -1550,7 +1551,8 @@ impl Machine {
     /// Run the C64 and its drives until the wired level of a serial line in `lines` changes
     /// from its level now, or the C64's next instruction starts on or after cycle `limit`.
     /// `lines` is a mask (one bit per `vagrant_moses.iec` line number) or line names.
-    /// `(reason, cycle, levels)`: `"changed"` or `"limit"`, the C64's cycle, and the lines
+    /// `(reason, cycle, levels)`: `"changed"`, `"stopped"` (a hook stopped the C64 first) or
+    /// `"limit"`, the C64's cycle, and the lines
     /// low, one bit per line. The C64 stops at its first instruction start at or after the
     /// change, each drive before its first instruction starting there.
     fn run_until_lines(
@@ -1578,13 +1580,13 @@ impl Machine {
         let core = CorePtr(unsafe { &mut **me.core.get() });
         // SAFETY: as for the core.
         let bus = BusPtr(unsafe { &mut *me.bus.get() });
-        let (fired, err) = py.detach(|| {
+        let (why, err) = py.detach(|| {
             let (core, bus) = (core, bus);
             // SAFETY: as above; the pointees outlive this closure.
             let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
             let bus = bus.as_mut().expect("a bus");
-            let fired = bus.run_until(core, &mut host, mask, limit);
-            (fired, host.err.take())
+            let why = bus.run_until(core, &mut host, mask, limit);
+            (why, host.err.take())
         });
         if let Some(e) = err {
             return Err(e);
@@ -1592,7 +1594,12 @@ impl Machine {
         // SAFETY: the run is over; the claim is still held.
         let (core, bus) = unsafe { (&**me.core.get(), &*me.bus.get()) };
         let low = bus.as_ref().expect("a bus").low(core);
-        Ok((if fired { "changed" } else { "limit" }, core.start(), low))
+        let why = match why {
+            Until::Changed => "changed",
+            Until::Stopped => "stopped",
+            Until::Limit => "limit",
+        };
+        Ok((why, core.start(), low))
     }
 
     /// Fetch the opcode at `pc` on the current cycle with these registers, between

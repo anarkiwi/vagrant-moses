@@ -10,7 +10,7 @@
 
 use jennings_core::{Core as Lagger, System, Wires};
 
-use crate::iec::{ACK_MASK, ATN, CLK, DATA, SRQ};
+use crate::iec::{ACK_MASK, ATN, CLK, DATA, SRQ, STOP};
 use crate::sys::Host;
 use crate::Core;
 
@@ -127,7 +127,7 @@ impl<H: Host> Lagger for Lead<'_, H> {
 
     /// Run to the first instruction start at or after `until`, or until the wires stop the
     /// C64 at an instruction start.
-    fn run(&mut self, until: u64, _wires: &Wires) -> u64 {
+    fn run(&mut self, until: u64, wires: &Wires) -> u64 {
         let core = &mut *self.core;
         let until = until as i64;
         while !(core.boundary() && core.start() >= until) && !core.jammed && !self.h.failed() {
@@ -135,6 +135,10 @@ impl<H: Host> Lagger for Lead<'_, H> {
             let target = until + core.boundary() as i64;
             core.run(self.h, target.max(t + 1));
             if core.stop {
+                let at = core.start() as u64;
+                if wires.started(0, at) {
+                    wires.drive(0, STOP, wires.level(0, STOP, at), at);
+                }
                 break;
             }
         }
@@ -146,6 +150,17 @@ impl<H: Host> Lagger for Lead<'_, H> {
     fn load(&mut self, _state: &[u8]) -> Result<(), &'static str> {
         Err("the C64 is saved by its machine")
     }
+}
+
+/// Why [`Bus::run_until`] returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Until {
+    /// A watched line changed.
+    Changed,
+    /// A hook stopped the C64 at a decode.
+    Stopped,
+    /// The C64 reached the limit.
+    Limit,
 }
 
 /// The wires and the CPUs the C64 leads on them.
@@ -244,33 +259,47 @@ impl Bus {
     }
 
     /// Run `core` to its first instruction boundary at or after cycle `limit` (`t >= limit`
-    /// there, see [`Core::boundary`]), the peers to the same time.
+    /// there, see [`Core::boundary`]), or to the decode a hook stops it at, the peers to the
+    /// same time.
     pub fn run<H: Host>(&mut self, core: &mut Core, h: &mut H, limit: i64) {
         if core.boundary() && core.start() >= limit - 1 {
             return;
         }
-        let cycles = (limit - 1 - core.start()).max(1) as u64;
-        self.with_system(core, h, |sys| sys.run(cycles));
+        let end = (limit - 1).max(core.start() + 1) as u64;
+        let end = self.wires.tick_of(0, end.min(1 << 44));
+        self.with_system(core, h, |sys| {
+            sys.run_until(1 << STOP, end);
+        });
     }
 
     /// Run as [`Bus::run`] until the wired level of a line in `mask` changes from its level
     /// at the start, or the C64's next instruction starts on or after `limit`: whether it
-    /// changed. The C64 stops at its first instruction start at or after the change, each
-    /// drive before its first instruction starting there.
+    /// changed, or a hook stopped the C64 first. The C64 stops at its first instruction
+    /// start at or after the change, each drive before its first instruction starting there.
     pub fn run_until<H: Host>(
         &mut self,
         core: &mut Core,
         h: &mut H,
         mask: u32,
         limit: i64,
-    ) -> bool {
+    ) -> Until {
         if core.start() >= limit {
-            return false;
+            return Until::Limit;
         }
         let end = self.wires.tick_of(0, (limit as u64).min(1 << 44));
+        let stopped = |w: &Wires, core: &Core| w.level(0, STOP, core.start() as u64);
+        let before = stopped(&self.wires, core);
         let mut fired = false;
-        self.with_system(core, h, |sys| fired = sys.run_until(mask, end).is_some());
-        fired
+        self.with_system(core, h, |sys| {
+            fired = sys.run_until(mask | 1 << STOP, end).is_some();
+        });
+        if stopped(&self.wires, core) != before {
+            Until::Stopped
+        } else if fired {
+            Until::Changed
+        } else {
+            Until::Limit
+        }
     }
 
     fn with_system<H: Host>(
