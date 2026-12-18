@@ -166,7 +166,9 @@ access point on a tick). Times are microseconds from the drive's cycle 0 (`now_u
   instruction start) or at `at_us`; `schedule_lines(changes, after_us=None)` replaces the
   host's changes after `after_us` (now) with `(time_us, lines held low)`, each the whole
   set the host holds from then. A change before the host's last change of a line lands on
-  it. `lines_at(t_us)` is the bus at a time as the wires know it now.
+  it. `lines_at(t_us)` is the bus at a time as the wires know it now, with the changes of
+  SRQ and DATA each drive's 6526/8520 serial port makes before `t_us` that its run has
+  not reached yet (after `run_until(until_us=t)` no instruction touches a chip before `t`).
 - `rise_us` (settable): released DATA, CLK and SRQ read low that much longer, for every
   source, host, drive and acknowledge alike; ATN has none. Off (0) by default.
 - `jitter_us`, `seed` (`set_jitter`): VIA1 port B's bus reads (the 1581's 8520 port B)
@@ -182,8 +184,8 @@ access point on a tick). Times are microseconds from the drive's cycle 0 (`now_u
   FLAG are walked the same way.
 - `run_until` is jennings' `System::run_until` on private lines: each drive also holds
   copies of the CLK, DATA and SRQ it drives (its acknowledge included) and a halt line
-  that flips each time a `call` returns (or `halted` is set), and does not move when the
-  CPU resumes; lines only it drives and nothing reads.
+  that flips each time a `call` returns, and moves neither when `halted` is set nor when
+  the CPU resumes; lines only it drives and nothing reads.
 - `save()` covers every drive, the host's lines and schedule, the gates, the rise time
   and each drive's jitter setting and generator.
 - `run_until(until_us=t)` stops before the first instruction that would reach the wires

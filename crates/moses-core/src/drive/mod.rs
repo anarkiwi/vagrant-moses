@@ -717,6 +717,19 @@ impl State {
         }
     }
 
+    /// The serial port's changes of SRQ and DATA not yet on the wires, from its next one
+    /// while `before` holds of its cycle, as `(cycle, those lines held low)`.
+    fn serial_ahead(&self, before: impl Fn(u64) -> bool) -> Vec<(u64, u32)> {
+        let mask = 1 << SRQ | 1 << DATA;
+        let mut out = Vec::new();
+        let mut e = self.cia_out;
+        while e != NEVER && before(e) {
+            out.push((e, self.port_low(e).0 & mask));
+            e = self.cia.next_change(e);
+        }
+        out
+    }
+
     fn advance(&mut self, t: u64) {
         self.via1.settle(t);
         self.via2.settle(t);
@@ -1235,16 +1248,6 @@ impl Drive {
         s.attach(t);
     }
 
-    /// Halt or resume the CPU, the halt line flipping from cycle `t` when it halts.
-    fn halt_at(&mut self, halted: bool, t: u64) {
-        if halted != self.halted {
-            self.halted = halted;
-            if halted {
-                self.st_mut().drive_halt(t);
-            }
-        }
-    }
-
     /// The CPU's clock in Hz from its next instruction on.
     pub fn hz(&self) -> u64 {
         match self.model {
@@ -1389,7 +1392,7 @@ impl Drive {
         let mem = unsafe { &*self.mem };
         self.cpu.reset(&mut mem.bus(&mut NoHooks), None);
         self.cpu.cycles = t;
-        self.halt_at(false, t);
+        self.halted = false;
         self.calling = false;
     }
 
@@ -1401,8 +1404,7 @@ impl Drive {
         self.mem().set_ram(0x1FE, ret as u8);
         self.cpu.sp = 0xFD;
         self.cpu.pc = addr;
-        let t = self.cpu.cycles;
-        self.halt_at(false, t);
+        self.halted = false;
         self.calling = true;
     }
 
@@ -1420,14 +1422,32 @@ impl Drive {
         (tm.n as u64 + tm.cross as u64).max(1)
     }
 
+    /// Put the serial port's changes of SRQ and DATA on cycles `before` accepts on the
+    /// wires ahead of the run, until [`Drive::unschedule_ahead`]: the cycle they follow.
+    pub fn schedule_ahead(&self, before: impl Fn(u64) -> bool) -> Option<u64> {
+        let st = self.st();
+        let w = st.wire?;
+        let ahead = st.serial_ahead(before);
+        let from = ahead.first()?.0 - 1;
+        w.schedule(from, &ahead, 1 << SRQ | 1 << DATA)
+            .then_some(from)
+    }
+
+    /// Take back the changes [`Drive::schedule_ahead`] put on after cycle `from`.
+    pub fn unschedule_ahead(&self, from: u64) {
+        if let Some(w) = self.st().wire {
+            w.schedule(from, &[], 1 << SRQ | 1 << DATA);
+        }
+    }
+
     /// Whether a `call` has returned.
     pub fn halted(&self) -> bool {
         self.halted
     }
 
+    /// Halt or resume the CPU; only a `call` returning flips the halt line.
     pub fn set_halted(&mut self, halted: bool) {
-        let t = self.cpu.cycles;
-        self.halt_at(halted, t);
+        self.halted = halted;
     }
 
     /// The byte at `addr` as the CPU would read it, faults included, changing nothing.

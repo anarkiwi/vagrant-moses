@@ -49,6 +49,14 @@ def test_a_call_after_a_halt_runs_to_its_own_halt():
     assert d.run_until("clk", 300_000)[0] == "halted"
 
 
+def test_halting_by_hand_before_a_call_leaves_no_change_behind():
+    d = Drive("1541", rom=NOISE)
+    d.halted = True
+    d.write(0x300, LOOP)
+    d.call(0x300)
+    assert d.run_until((), 1_000_000)[0] == "halted" and d.pc == 0xFFF0
+
+
 def test_drives_stop_on_a_halt_and_not_on_the_resume():
     a, b = Drive("1541", rom=NOISE), Drive("1571", unit=9, rom=bytes(0x8000))
     b.write(0x300, LOOP)

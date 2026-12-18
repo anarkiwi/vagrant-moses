@@ -370,7 +370,8 @@ class Drive:  # pylint: disable=too-many-public-methods
         return self._core.now_us
 
     def lines_at(self, at_us: float) -> Dict[str, bool]:
-        """The bus levels at ``at_us``, rise included, as the wires know them now."""
+        """The bus levels at ``at_us``, rise included, as the wires know them now, with
+        the serial port changes before ``at_us`` that the run has not reached yet."""
         low = self._core.bus_low_at(float(at_us))
         return {name: not v for name, v in _named(low).items()}
 
@@ -559,6 +560,7 @@ class Drive:  # pylint: disable=too-many-public-methods
 
     @halted.setter
     def halted(self, value: bool) -> None:
+        """Halt or resume the CPU; only a :meth:`call` returning stops :meth:`run_until`."""
         self._core.halted = bool(value)
 
     @property
