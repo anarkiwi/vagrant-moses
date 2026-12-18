@@ -267,7 +267,9 @@ def _tail(rnd: random.Random, reu_kb: Optional[int], quiet: List[int]) -> List[s
         "done: JMP done",
         "snap: RTS",
         "window: CLI",
-        "NOP",
+        "LDX #$40",
+        "wb: DEX",
+        "BNE wb",
         "SEI",
         "RTS",
         "irq: PHA",
@@ -302,8 +304,8 @@ def _byte_table(name: str, values) -> str:
 def build(name: str, seed: str, ntsc: bool, reu_kb: Optional[int] = None) -> Program:
     """The program for ``seed``; ``reu_kb`` adds an REU transfer set up before the snap.
 
-    Interrupts only land where both CPUs agree: the one CIA 2 NMI before the snap, and
-    IRQs only in ``window``, from lines already low."""
+    Interrupts land only where a snapshot hides nothing the model needs: the one CIA 2
+    NMI before the snap, and IRQs in ``window``'s branch loop."""
     rnd = random.Random(seed)
     trigger = rnd.choice(TRIGGERS)
     splits = _splits(rnd, video(ntsc).geometry[0])
