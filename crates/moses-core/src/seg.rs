@@ -58,6 +58,7 @@ pub struct Profiled<'a, H: Host>(pub &'a mut H);
 
 impl<H: Host> Host for Profiled<'_, H> {
     const SEG: bool = true;
+    const WATCH: bool = H::WATCH;
     fn sid_read(&mut self, dev: usize, cycle: i64, reg: u8) -> u8 {
         self.0.sid_read(dev, cycle, reg)
     }

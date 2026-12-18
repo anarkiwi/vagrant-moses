@@ -253,8 +253,8 @@ impl<H: Host> Host for Driver<'_, H> {
     }
 }
 
-/// Run `prog` on `core`: the trap, decode and port hooks and `arm_at` are set aside and
-/// restored after. A host failure ends the program as halted; the caller reports it.
+/// Run `prog` on `core`: the trap, decode and port hooks, `arm_at` and the watchpoints are
+/// set aside and restored after. A host failure ends the program as halted; the caller reports it.
 pub fn run<H: Host>(core: &mut Core, h: &mut H, prog: &Prog) -> Outcome {
     let saved = (
         std::mem::replace(&mut core.watch, Watch::none()),
@@ -263,6 +263,7 @@ pub fn run<H: Host>(core: &mut Core, h: &mut H, prog: &Prog) -> Outcome {
         core.port_set,
         core.arm_pc.take(),
     );
+    let wp = core.s.wp.take();
     (core.trap_set, core.decode_set, core.port_set) = (true, false, false);
     let none = Watch::none();
     let mut d = Driver {
@@ -405,6 +406,7 @@ pub fn run<H: Host>(core: &mut Core, h: &mut H, prog: &Prog) -> Outcome {
         core.port_set,
         core.arm_pc,
     ) = saved;
+    core.s.wp = wp;
     Outcome {
         status,
         code,

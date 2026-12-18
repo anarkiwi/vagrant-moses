@@ -8,7 +8,7 @@ every interrupt raise, entry and RTI is reported to ``on_event``.
 
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from . import digest as _digest
 from . import iec
@@ -86,6 +86,37 @@ _PREFIX = {
     "ind": (R, R, R, R),
     "indx": (R, R, R, R),
 }
+
+
+class Watchpoint(NamedTuple):
+    """A data watchpoint as the native ``Machine.watchpoints()`` lists it (``docs/native.md``,
+    Watchpoints): CPU data accesses of ``lo..hi`` inclusive, ``kind`` ``"r"``, ``"w"`` or
+    ``"rw"``, meeting ``(byte & mask) == (value & mask)`` unless ``value`` is ``None`` and,
+    with ``changed``, writes that change the byte only."""
+
+    id: int
+    lo: int
+    hi: int
+    kind: str
+    value: Optional[int]
+    mask: int
+    changed: bool
+
+
+class Stop(NamedTuple):
+    """What the last run stopped at (native ``Machine.last_stop``): ``reason`` ``"watch"``, the
+    accessing instruction's ``pc``, ``addr``, the byte read or written (``value``), the byte a
+    write replaced (``old``, ``None`` for a read), the watchpoint's id (``target``), the
+    access's bus ``cycle`` and whether it was a ``dummy`` access."""
+
+    reason: str
+    pc: int
+    addr: int
+    value: int
+    old: Optional[int]
+    target: int
+    cycle: int
+    dummy: bool
 
 
 def _cpu():
@@ -872,6 +903,23 @@ class Machine(Bus, Inputs):
         """The segment profiler is native only (``docs/native.md``, Segment profile)."""
         raise NotImplementedError("the segment profiler is native only")
 
+    def watchpoint(self, *_args, **_kwargs):
+        """Watchpoints are native only (``docs/native.md``, Watchpoints)."""
+        raise NotImplementedError("watchpoints are native only")
+
+    def clear_watchpoint(self, *_args, **_kwargs):
+        """Watchpoints are native only (``docs/native.md``, Watchpoints)."""
+        raise NotImplementedError("watchpoints are native only")
+
+    def watchpoints(self) -> List[Watchpoint]:
+        """None set: watchpoints are native only."""
+        return []
+
+    @property
+    def last_stop(self) -> Optional[Stop]:
+        """Always ``None``: watchpoints are native only."""
+        return None
+
 
 __all__ = [
     "NATIVE",
@@ -879,6 +927,8 @@ __all__ = [
     "FETCHES",
     "Machine",
     "SOURCES",
+    "Stop",
+    "Watchpoint",
     "boot_cycle",
     "opcode_layout",
 ]

@@ -15,6 +15,7 @@ use crate::sid::SidShared;
 use crate::smc::Recorder;
 use crate::trace::Tracer;
 use crate::vic::Vic;
+use crate::wp::{self, Watchpoints};
 
 pub const IO: u8 = 255;
 pub const RAM: usize = 0;
@@ -38,6 +39,8 @@ pub enum SidDev {
 pub trait Host {
     /// The run feeds the segment profiler ([`crate::seg::Profiled`]).
     const SEG: bool = false;
+    /// The run checks the CPU's accesses against the watchpoints ([`crate::wp::Watched`]).
+    const WATCH: bool = false;
     fn sid_read(&mut self, dev: usize, cycle: i64, reg: u8) -> u8;
     fn sid_write(&mut self, dev: usize, cycle: i64, reg: u8, value: u8);
     fn event(&mut self, cycle: i64, name: u8);
@@ -138,12 +141,14 @@ pub struct Sys {
     pub inputs: Inputs,
     /// The serial bus's wires, while a [`crate::bus::Bus`] runs the machine.
     pub iec: Option<crate::bus::Iec>,
+    /// The data watchpoints, once one was set.
+    pub wp: Option<Box<Watchpoints>>,
 }
 
 impl Sys {
     /// An independent copy while no SMC recorder is armed (else `None`). Each logged SID's
     /// state is copied with empty write logs; host devices keep their index. A segment
-    /// profiler is armed afresh with the same boundaries.
+    /// profiler is armed afresh with the same boundaries; watchpoints are not copied.
     pub fn fork(&self) -> Option<Sys> {
         let Sys {
             sched,
@@ -173,6 +178,7 @@ impl Sys {
             seg,
             inputs,
             iec: _,
+            wp: _,
         } = self;
         if rec.is_some() {
             return None;
@@ -224,6 +230,7 @@ impl Sys {
             seg: seg.as_ref().map(|g| Box::new(g.spawn())),
             inputs: inputs.clone(),
             iec: None,
+            wp: None,
         })
     }
 
@@ -590,12 +597,25 @@ pub struct BusRef<'a, H: Host> {
 impl<H: Host> Bus for BusRef<'_, H> {
     #[inline(always)]
     fn read(&mut self, addr: u16) -> u8 {
+        let v = self.s.rd(self.h, addr);
+        if H::WATCH && self.s.wp.as_deref().is_some_and(|w| w.reads(addr)) {
+            wp::stepped(self.s, addr, v, None);
+        }
+        v
+    }
+
+    #[inline(always)]
+    fn fetch(&mut self, addr: u16) -> u8 {
         self.s.rd(self.h, addr)
     }
 
     #[inline(always)]
     fn write(&mut self, addr: u16, v: u8) {
         let s = &mut *self.s;
+        if H::WATCH && !s.io_mapped(addr) && s.wp.as_deref().is_some_and(|w| w.writes(addr)) {
+            let old = s.ram[addr as usize];
+            wp::stepped(s, addr, v, Some(old));
+        }
         let io = match s.rec.as_deref() {
             Some(r) if s.io_mapped(addr) => {
                 let ram = s.ram[addr as usize];

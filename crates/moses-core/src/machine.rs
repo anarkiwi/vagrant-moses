@@ -10,6 +10,7 @@ use crate::cia::Cia;
 use crate::frames::{K_BRK, K_NONE};
 use crate::inputs::{Input, Inputs};
 use crate::lines::{self, Lines, MAX};
+use crate::prog::peek_io;
 use crate::reu::Reu;
 use crate::sched::{Sched, PHI2};
 use crate::seg::{self, Profiled, END_EVENT, END_IRQ};
@@ -17,6 +18,7 @@ use crate::smc;
 use crate::sys::{BusRef, Host, SidDev, Sys, RAM};
 use crate::vic::Vic;
 use crate::wire::Wire;
+use crate::wp::{self, Watched};
 
 // Entry kinds of libsidplayfp's per-opcode cycle tables; those below `R` write.
 pub const W: u8 = 0;
@@ -137,6 +139,8 @@ pub struct Core {
     pub port_set: bool,
     /// The last run stopped at a program's trap, before the instruction at `cpu.pc` ran.
     pub parked: bool,
+    /// The watchpoint hit the last run stopped at, if it stopped at one.
+    pub last_stop: Option<wp::Hit>,
 }
 
 impl Core {
@@ -181,6 +185,7 @@ impl Core {
             seg: None,
             inputs: Inputs::default(),
             iec: None,
+            wp: None,
         };
         s.remap();
         let mut layouts = cfg.layouts;
@@ -217,6 +222,7 @@ impl Core {
             decode_set: false,
             port_set: false,
             parked: false,
+            last_stop: None,
         }
     }
 
@@ -251,6 +257,7 @@ impl Core {
             decode_set,
             port_set,
             parked,
+            last_stop: _,
         } = self;
         Some(Core {
             cpu: cpu.clone(),
@@ -280,6 +287,7 @@ impl Core {
             decode_set: *decode_set,
             port_set: *port_set,
             parked: *parked,
+            last_stop: None,
         })
     }
 
@@ -370,6 +378,9 @@ impl Core {
 
     /// Fetch the opcode at PC (`fetchNextOpcode`) and lay out its cycles.
     fn decode<H: Host>(&mut self, h: &mut H) {
+        if H::WATCH {
+            self.watch_decode();
+        }
         if let Some(iec) = &self.s.iec {
             self.stop |= iec.started(self.t);
             if self.s.cia[0].icr_mask() & 0x10 != 0 {
@@ -506,6 +517,11 @@ impl Core {
                 let _ = iec.started(self.t);
             }
             self.s.look(h, self.cpu.pc);
+            if H::WATCH {
+                if let Some(w) = self.s.wp.as_deref_mut() {
+                    w.fetch(self.t);
+                }
+            }
             self.layout = BRK_LAYOUT;
             self.idx = 0;
             self.base = 0;
@@ -566,6 +582,10 @@ impl Core {
 
     fn push<H: Host>(&mut self, h: &mut H, value: u8) {
         let addr = 0x100 | self.cpu.sp as usize;
+        if H::WATCH {
+            let old = self.s.ram[addr];
+            self.watch_now(addr as u16, value, Some(old), false);
+        }
         if H::EXT {
             h.ext_write(addr as u16, value);
         }
@@ -603,7 +623,12 @@ impl Core {
         match kind {
             F => self.fetch(h),
             W => {
+                let dummy = self.rmw && self.s.pending.len() > 1;
                 if let Some((addr, value)) = self.s.pending.pop_front() {
+                    if H::WATCH && self.s.wp.as_deref().is_some_and(|w| w.writes(addr)) {
+                        let old = peek_io(&self.s, addr).unwrap_or(self.s.ram[addr as usize]);
+                        self.watch_now(addr, value, Some(old), dummy);
+                    }
                     self.s.io_write(h, addr, value);
                 }
             }
@@ -619,7 +644,13 @@ impl Core {
                 } else {
                     self.dummy
                 };
-                self.s.rd(h, addr);
+                let v = self.s.rd(h, addr);
+                if H::WATCH
+                    && kind == DA
+                    && matches!(self.layouts[self.layout].mode, M_ABSX | M_ABSY | M_INDY)
+                {
+                    self.watch_now(addr, v, None, true);
+                }
                 if self.idx == self.exec_at {
                     self.step(h);
                 }
@@ -692,11 +723,20 @@ impl Core {
                 self.push(h, p);
             }
             VECLO => {
-                self.target = self.s.rd(h, self.vec_addr) as u16;
+                let v = self.s.rd(h, self.vec_addr);
+                if H::WATCH {
+                    self.watch_now(self.vec_addr, v, None, false);
+                }
+                self.target = v as u16;
                 self.d1x1 = false;
             }
             VECHI => {
-                self.target |= (self.s.rd(h, self.vec_addr.wrapping_add(1)) as u16) << 8;
+                let addr = self.vec_addr.wrapping_add(1);
+                let v = self.s.rd(h, addr);
+                if H::WATCH {
+                    self.watch_now(addr, v, None, false);
+                }
+                self.target |= (v as u16) << 8;
                 self.s.ln.iflag = true;
                 self.cpu.i = 1;
             }
@@ -744,10 +784,46 @@ impl Core {
 
     /// Run the CPU and the chips up to cycle `limit`.
     pub fn run<H: Host>(&mut self, h: &mut H, limit: i64) {
-        if self.s.seg.is_some() {
-            self.cycles(&mut Profiled(h), limit);
+        let watching = self.s.wp.as_deref().is_some_and(wp::Watchpoints::any);
+        match (self.s.seg.is_some(), watching) {
+            (false, false) => self.cycles(h, limit),
+            (true, false) => self.cycles(&mut Profiled(h), limit),
+            (false, true) => self.cycles(&mut Watched(h), limit),
+            (true, true) => self.cycles(&mut Profiled(&mut Watched(h)), limit),
+        }
+    }
+
+    /// A decode on cycle `t`: the opcode fetch's cycle, and a stop at the oldest hit waiting.
+    #[inline(always)]
+    fn watch_decode(&mut self) {
+        if let Some(w) = self.s.wp.as_deref_mut() {
+            w.fetch(self.t);
+            if let Some(hit) = w.hits.pop_front() {
+                self.last_stop = Some(hit);
+                self.stop = true;
+            }
+        }
+    }
+
+    /// An access on the current cycle `t` by the instruction, or the interrupt sequence, in
+    /// progress: checked against the watchpoints.
+    #[inline(always)]
+    fn watch_now(&mut self, addr: u16, v: u8, old: Option<u8>, dummy: bool) {
+        let pc = if self.layout == BRK_LAYOUT {
+            self.cpu.pc
         } else {
-            self.cycles(h, limit);
+            self.op_pc
+        };
+        let t = self.t;
+        if let Some(w) = self.s.wp.as_deref_mut() {
+            let watched = if old.is_some() {
+                w.writes(addr)
+            } else {
+                w.reads(addr)
+            };
+            if watched {
+                w.now(pc, addr, v, old, t, dummy);
+            }
         }
     }
 
@@ -780,12 +856,18 @@ impl Core {
 
     fn cycles<H: Host>(&mut self, h: &mut H, limit: i64) {
         self.stop = false;
+        self.last_stop = None;
         let mut t = self.t;
         let start = t;
         if t < limit {
             self.parked = false;
             if self.moved() {
                 self.decode(h);
+            } else if H::WATCH && self.idx == 0 && self.layout != BRK_LAYOUT {
+                if let Some(hit) = self.s.wp.as_deref_mut().and_then(|w| w.hits.pop_front()) {
+                    self.last_stop = Some(hit);
+                    self.stop = true;
+                }
             }
         }
         while t < limit && !self.jammed && !self.stop && !h.failed() {
@@ -824,6 +906,11 @@ impl Core {
                 }
             }
             self.idx += 1;
+            if H::WATCH {
+                if let Some(w) = self.s.wp.as_deref_mut() {
+                    w.tick(t);
+                }
+            }
             self.s.ln.cc = self.base + self.idx;
             if kind == R {
                 if self.idx == self.exec_at {
@@ -845,6 +932,11 @@ impl Core {
     }
 
     fn step<H: Host>(&mut self, h: &mut H) {
+        if H::WATCH {
+            if let Some(w) = self.s.wp.as_deref_mut() {
+                w.begin(self.op_pc, self.layout as u8, &self.cpu);
+            }
+        }
         self.cpu.step(&mut BusRef { s: &mut self.s, h });
         let s = &mut self.s;
         if self.rmw {

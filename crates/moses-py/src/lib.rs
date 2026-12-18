@@ -26,6 +26,7 @@ use moses_core::reu::{geometry, REGS, SIZES};
 use moses_core::seg::{Segs, EARLY, ENDS, MAX_CAP};
 use moses_core::smc::{Budget, STOPS, STOP_JAM, STOP_NONE};
 use moses_core::trace::{Facts, Scan, Tracer};
+use moses_core::wp::Watchpoint;
 use moses_core::{
     device, smc, Config, Core, Host, Layout, Recorder, SidDev, SidShared, SidState, Watch,
 };
@@ -41,6 +42,11 @@ use pyo3::types::{PyBytes, PyCapsule, PyDict, PyFrozenSet, PyList, PySlice, PyTu
 /// `vagrant_moses.inputs`: the input checks and the vectorised beam.
 fn inputs_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     py.import("vagrant_moses.inputs")
+}
+
+/// The named tuple class `name` of `vagrant_moses.machine`.
+fn machine_tuple<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    py.import("vagrant_moses.machine")?.getattr(name)
 }
 
 /// `value` as an `int` (a Python or numpy integer, not a bool or an array).
@@ -1037,6 +1043,94 @@ impl Machine {
         self.core()?.decode_set = callback.is_some();
         self.hooks().decode = callback;
         Ok(())
+    }
+
+    /// Watch the CPU's data accesses of `lo..=hi` (`kind` `"r"`, `"w"` or `"rw"`), meeting
+    /// `(byte & mask) == (value & mask)` when `value` is given and, with `changed`, writes
+    /// that change the byte only. A hit stops the run at the next decode (docs/native.md,
+    /// Watchpoints). Returns the watchpoint's id.
+    #[pyo3(signature = (lo, hi, kind="rw", value=None, mask=0xFF, changed=false))]
+    fn watchpoint(
+        &self,
+        lo: i64,
+        hi: i64,
+        kind: &str,
+        value: Option<i64>,
+        mask: i64,
+        changed: bool,
+    ) -> PyResult<u32> {
+        let addr = |a: i64| {
+            u16::try_from(a)
+                .map_err(|_| PyValueError::new_err("an address must be in range(0, 0x10000)"))
+        };
+        let (lo, hi) = (addr(lo)?, addr(hi)?);
+        if lo > hi {
+            return Err(PyValueError::new_err("the watched range is empty"));
+        }
+        let (read, write) = match kind {
+            "r" => (true, false),
+            "w" => (false, true),
+            "rw" => (true, true),
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "kind must be 'r', 'w' or 'rw', got {kind:?}"
+                )))
+            }
+        };
+        let w = Watchpoint {
+            id: 0,
+            lo,
+            hi,
+            read,
+            write,
+            value: value.map(byte).transpose()?,
+            mask: byte(mask)?,
+            changed,
+        };
+        let core = self.core()?;
+        Ok(core.s.wp.get_or_insert_with(Box::default).add(w))
+    }
+
+    /// Clear watchpoint `id`, and a hit of it the run has yet to stop at.
+    fn clear_watchpoint(&self, id: u32) -> PyResult<()> {
+        let core = self.core()?;
+        if !core.s.wp.as_deref_mut().is_some_and(|w| w.remove(id)) {
+            return Err(PyValueError::new_err(format!("no watchpoint {id}")));
+        }
+        Ok(())
+    }
+
+    /// The watchpoints set, oldest first: `Watchpoint(id, lo, hi, kind, value, mask, changed)`.
+    fn watchpoints<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let cls = machine_tuple(py, "Watchpoint")?;
+        let core = self.core()?;
+        let Some(wps) = core.s.wp.as_deref() else {
+            return Ok(Vec::new());
+        };
+        wps.list()
+            .iter()
+            .map(|w| {
+                let kind = match (w.read, w.write) {
+                    (true, true) => "rw",
+                    (true, false) => "r",
+                    _ => "w",
+                };
+                cls.call1((w.id, w.lo, w.hi, kind, w.value, w.mask, w.changed))
+            })
+            .collect()
+    }
+
+    /// The watchpoint hit the last run stopped at, `Stop(reason, pc, addr, value, old,
+    /// target, cycle, dummy)` with `reason` `"watch"`; `None` when it ended otherwise.
+    #[getter]
+    fn last_stop<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let Some(h) = self.core()?.last_stop else {
+            return Ok(None);
+        };
+        let args = (
+            "watch", h.pc, h.addr, h.value, h.old, h.target, h.cycle, h.dummy,
+        );
+        machine_tuple(py, "Stop")?.call1(args).map(Some)
     }
 
     fn __getitem__(&self, addr: i64) -> PyResult<u8> {
