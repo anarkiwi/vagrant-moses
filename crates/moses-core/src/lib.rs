@@ -1,11 +1,12 @@
 //! A cycle-exact C64 over [`jennings_core`]: the 6510 cycle loop, VIC-II, two CIAs, a
 //! two-phase scheduler and the banked bus.
 
-pub mod iec;
+pub mod bus;
 pub mod calls;
 pub mod cia;
 pub mod device;
 pub mod frames;
+pub mod iec;
 pub mod inputs;
 pub mod lines;
 pub mod machine;

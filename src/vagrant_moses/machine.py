@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Optional, Tuple
 
+from . import iec
 from . import memmap as mm
 from .bus import Bus
 from .c64 import poweron_ram
@@ -502,8 +503,13 @@ class Machine(Bus, Inputs):
                 value = dev.read(self.sched.time(PHI1), addr & 0x1F)
         elif page < 0xDC:
             value = self.colour[addr & 0x3FF]
+        elif page == 0xDC:
+            value = self.cia1.read(addr)
         else:
-            value = (self.cia1 if page == 0xDC else self.cia2).read(addr)
+            value = self.cia2.read(addr)
+            if not addr & 0x0F:
+                regs = self.cia2.regs
+                value = value & 0x3F | iec.loopback(regs[0] | ~regs[2])
         self.last_read = value
         if self._obs:
             self._obs(addr, value, False)

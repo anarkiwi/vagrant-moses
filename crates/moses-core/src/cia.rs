@@ -29,6 +29,7 @@ const UNWANTED: u32 = OUT | CR_FLOAD | LOAD1 | LOAD;
 const STEADY: u32 = START | PHI2IN | COUNT2 | COUNT3;
 const UNDERFLOW_A: u8 = 0x01;
 const UNDERFLOW_B: u8 = 0x02;
+const FLAG: u8 = 0x10;
 const REQUEST: u8 = 0x80;
 const PRA: usize = 0;
 const PRB: usize = 1;
@@ -539,6 +540,16 @@ impl Cia {
     }
 
     /// The ICR mask.
+    /// Port A's pins as the port drives them: `PRA | !DDRA`.
+    pub fn pa_pins(&self) -> u8 {
+        self.regs[PRA] | !self.regs[DDRA]
+    }
+
+    /// A falling edge on FLAG.
+    pub fn flag(&mut self, s: &mut Sched, ln: &mut Lines) {
+        self.trigger(FLAG, s, ln);
+    }
+
     pub fn icr_mask(&self) -> u8 {
         self.src.icr
     }

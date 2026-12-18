@@ -179,6 +179,7 @@ impl Core {
             rec: None,
             seg: None,
             inputs: Inputs::default(),
+            iec: None,
         };
         s.remap();
         let mut layouts = cfg.layouts;
@@ -350,6 +351,12 @@ impl Core {
 
     /// Fetch the opcode at PC (`fetchNextOpcode`) and lay out its cycles.
     fn decode<H: Host>(&mut self, h: &mut H) {
+        if let Some(iec) = &self.s.iec {
+            iec.started(self.t);
+            if self.s.cia[0].icr_mask() & 0x10 != 0 {
+                self.s.srq_poll();
+            }
+        }
         let mut regs = None;
         if H::SEG {
             let pc = self.cpu.pc;
@@ -475,6 +482,9 @@ impl Core {
                 if let Some(g) = self.s.seg.as_deref_mut() {
                     g.interrupt(seg::regs(&self.cpu), self.t);
                 }
+            }
+            if let Some(iec) = &self.s.iec {
+                iec.started(self.t);
             }
             self.s.look(h, self.cpu.pc);
             self.layout = BRK_LAYOUT;
@@ -711,6 +721,17 @@ impl Core {
         } else {
             self.cycles(h, limit);
         }
+    }
+
+    /// Whether the CPU stands at an instruction's first cycle: its opcode fetched on the
+    /// cycle before `t`, nothing else of it run.
+    pub fn boundary(&self) -> bool {
+        self.idx == 0
+    }
+
+    /// The cycle the next instruction to run starts on: its opcode fetch.
+    pub fn start(&self) -> i64 {
+        self.t - self.boundary() as i64
     }
 
     /// Whether the host moved `pc` since the CPU stopped at a decode.
