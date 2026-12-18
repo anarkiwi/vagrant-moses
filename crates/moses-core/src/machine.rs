@@ -751,6 +751,17 @@ impl Core {
         }
     }
 
+    /// Run as [`Core::run`], then on to the first decode at or after `limit`: the CPU parked
+    /// at an instruction boundary with `t >= limit`, unless it jams, a hook stops it or the
+    /// host fails.
+    pub fn run_boundary<H: Host>(&mut self, h: &mut H, limit: i64) {
+        self.run(h, limit);
+        while !(self.boundary() && self.t >= limit) && !self.jammed && !self.stop && !h.failed() {
+            let t = self.t;
+            self.run(h, t + 1);
+        }
+    }
+
     /// Whether the CPU stands at an instruction's first cycle: its opcode fetched on the
     /// cycle before `t`, nothing else of it run.
     pub fn boundary(&self) -> bool {

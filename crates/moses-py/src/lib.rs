@@ -1068,8 +1068,10 @@ impl Machine {
         Self::port_hook(slf, core)
     }
 
-    /// Run the CPU and the chips up to cycle `limit`, with the GIL released.
-    fn run(slf: &Bound<'_, Self>, limit: i64) -> PyResult<()> {
+    /// Run the CPU and the chips up to cycle `limit`, with the GIL released; `boundary` runs
+    /// on to the first decode at or after it, the CPU at an instruction boundary.
+    #[pyo3(signature = (limit, boundary = false))]
+    fn run(slf: &Bound<'_, Self>, limit: i64, boundary: bool) -> PyResult<()> {
         let me = slf.get();
         let py = slf.py();
         let _claims = me.claim()?;
@@ -1086,6 +1088,7 @@ impl Machine {
             let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
             match bus {
                 Some(bus) => bus.run(core, &mut host, limit),
+                None if boundary => core.run_boundary(&mut host, limit),
                 None => core.run(&mut host, limit),
             }
             host.err.take()
