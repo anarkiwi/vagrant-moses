@@ -158,3 +158,15 @@ def test_running_to_the_cycle_it_stands_on_is_a_no_op(c64):
     assert c64.cycle == at
     c64.run(at + 1)
     assert c64.cycle >= at + 1
+
+
+def test_two_loads_in_a_row(c64):
+    """A file loaded high leaves BASIC's variables past its memory, as on the real C64:
+    the next command is out of memory until NEW, and then the drive answers again."""
+    _command(c64, 'LOAD"HELLO",8,1\r')
+    assert bytes(c64.ram[0xC000 : 0xC000 + len(PRG) - 2]) == PRG[2:]
+    _command(c64, 'LOAD"$",8\r')
+    assert b'"HELLO"' not in bytes(c64.ram[0x0801:0x0A00])
+    _command(c64, "NEW\r")
+    _command(c64, 'LOAD"$",8\r')
+    assert b'"HELLO"' in bytes(c64.ram[0x0801:0x0A00])
