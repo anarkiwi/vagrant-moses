@@ -37,8 +37,8 @@ pub const RETURN_TRAP: u16 = 0xFFF0;
 pub const IEC_LINES: u32 = 5;
 /// Bytes of one instruction trace record: cycle, PC, A, X, Y, SP, P.
 pub const INST_BYTES: usize = 15;
-/// Bytes of one access trace record: cycle, address, value, write.
-pub const ACCESS_BYTES: usize = 12;
+/// Bytes of one access trace record: cycle, address, value, write, dummy.
+pub const ACCESS_BYTES: usize = 13;
 /// Bytes of one line trace record: cycle and the lines held low.
 pub const LINE_BYTES: usize = 9;
 const STATE_MAGIC: &[u8; 4] = b"VMD1";
@@ -508,9 +508,8 @@ impl State {
         if let Some(tr) = self.trace.as_mut() {
             tr.access.extend(t.to_le_bytes());
             tr.access.extend(addr.to_le_bytes());
-            tr.access.push(v);
             tr.access
-                .push(write as u8 | ((flags & DUMMY != 0) as u8) << 1);
+                .extend([v, write as u8, (flags & DUMMY != 0) as u8]);
         }
     }
 

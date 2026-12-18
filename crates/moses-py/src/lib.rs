@@ -6,6 +6,8 @@
 //! it runs, other threads are refused and only a hook (which is handed the core the run
 //! loop paused) may touch the machine.
 
+mod drive;
+
 use std::cell::UnsafeCell;
 use std::ffi::{c_int, c_void};
 use std::ptr;
@@ -2654,6 +2656,7 @@ impl Chip {
 
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    drive::register(m)?;
     m.add_class::<Machine>()?;
     m.add_class::<Memory>()?;
     m.add_class::<Registers>()?;
