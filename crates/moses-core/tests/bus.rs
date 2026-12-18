@@ -150,8 +150,8 @@ impl Mirror {
 }
 
 impl Peer for Mirror {
-    fn hz(&self) -> u64 {
-        1_000_000
+    fn clocks(&self) -> Vec<u64> {
+        vec![1_000_000]
     }
     fn connect(&mut self, wires: &Wires, index: u32) {
         self.machine.enter(0);

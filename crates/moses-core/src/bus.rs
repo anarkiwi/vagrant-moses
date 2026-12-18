@@ -31,7 +31,7 @@ impl Iec {
     /// The instruction starting on cycle `t`.
     #[inline(always)]
     pub fn started(&self, t: i64) {
-        self.wires().started(0, t as u64);
+        let _ = self.wires().started(0, t as u64);
     }
 
     /// Drive the lines CIA 2 port A's pins `out` (`PRA | !DDRA`) hold low, on cycle `t`.
@@ -72,7 +72,8 @@ pub fn loopback(out: u8) -> u8 {
 
 /// Another CPU on the bus, run as a lagger behind the C64.
 pub trait Peer: Send {
-    fn hz(&self) -> u64;
+    /// The clocks it may run at, the first its clock at the start.
+    fn clocks(&self) -> Vec<u64>;
     /// Attach its devices to `wires` as core `index`.
     fn connect(&mut self, wires: &Wires, index: u32);
     fn core(&mut self, index: u32) -> Box<dyn Lagger + '_>;
@@ -125,10 +126,11 @@ pub struct Bus {
 impl Bus {
     /// A bus for a C64 clocked at `hz` and `peers`, caught up every `quantum` C64 cycles.
     pub fn new(hz: u64, mut peers: Vec<Box<dyn Peer>>, quantum: u64) -> Result<Self, String> {
-        let clocks: Vec<u64> = std::iter::once(hz)
-            .chain(peers.iter().map(|p| p.hz()))
+        let clocks: Vec<Vec<u64>> = std::iter::once(vec![hz])
+            .chain(peers.iter().map(|p| p.clocks()))
             .collect();
-        let wires = Wires::new(&clocks).map_err(str::to_string)?;
+        let slices: Vec<&[u64]> = clocks.iter().map(Vec::as_slice).collect();
+        let wires = Wires::with_clocks(&slices).map_err(str::to_string)?;
         for (i, p) in peers.iter_mut().enumerate() {
             p.connect(&wires, i as u32 + 1);
         }

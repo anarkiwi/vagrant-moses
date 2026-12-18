@@ -26,8 +26,8 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "jennings-core"
-version = "0.43.0"
-source = "git+https://github.com/anarkiwi/jennings?tag=v0.43.0#e7f7a5c6a87e0a828a88af402f71380ace108e65"
+version = "0.43.1"
+source = "git+https://github.com/anarkiwi/jennings?tag=v0.43.1#52fa30526aa860d1e2da59034e7d685432debba4"
 
 [[package]]
 name = "libc"
