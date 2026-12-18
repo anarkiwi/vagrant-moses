@@ -5,8 +5,12 @@
 //! `latch + 1` cycles and reloading (or stopping, in one-shot mode). In output mode an SDR
 //! byte starts at the first underflow after it is written (`u1`): CNT falls at
 //! `u1 + 2kP` with bit `7 - k` on SP and rises `P` later, the eighth rise setting ICR bit 3.
-//! In input mode each rising CNT shifts SP in. FLAG sets ICR bit 4. The ports read their
-//! input pins where DDR is 0; TOD only holds what is written.
+//! `delay` (nybulah's `Cia.delay`) puts a byte's start at the first underflow after `c +
+//! delay` instead, the chip-to-chip spread in the serial port's start latency, for a byte
+//! written to an idle shifter or pending when CRA turns output on; a byte following another
+//! still starts 16 periods after it. In input mode each rising CNT shifts SP in. FLAG sets
+//! ICR bit 4. The ports read their input pins where DDR is 0; TOD only holds what is
+//! written.
 
 use crate::wire::Wire;
 
@@ -46,6 +50,8 @@ pub struct Cia {
     tb_latch: u16,
     tb_t0: u64,
     tb_c0: u16,
+    /// Cycles of start latency before the first underflow a byte waits for; kept by reset.
+    pub delay: u64,
 }
 
 impl Default for Cia {
@@ -70,6 +76,7 @@ impl Default for Cia {
             tb_latch: 0xFFFF,
             tb_t0: 0,
             tb_c0: 0xFFFF,
+            delay: 0,
         }
     }
 }
@@ -81,6 +88,7 @@ impl Cia {
             t0: t,
             ticr: t,
             tb_t0: t,
+            delay: self.delay,
             ..Cia::default()
         };
     }
@@ -373,7 +381,7 @@ impl Cia {
         } else if self.u1 >= 0 || !self.running() {
             self.pend = v as i16;
         } else {
-            (self.u1, self.out) = (self.next_uf(c) as i64, v);
+            (self.u1, self.out) = (self.next_uf(c + self.delay) as i64, v);
         }
     }
 
@@ -392,12 +400,12 @@ impl Cia {
         }
         self.cra = v & !CRA_LOAD;
         if self.sending() && self.u1 < 0 && self.pend >= 0 {
-            (self.u1, self.out) = (self.next_uf(c) as i64, self.pend as u8);
+            (self.u1, self.out) = (self.next_uf(c + self.delay) as i64, self.pend as u8);
             self.pend = -1;
         }
     }
 
-    pub const SAVE_LEN: usize = 16 + 2 + 2 + 8 + 2 + 2 + 8 + 3 + 8 + 1 + 2 + 1 + 2 + 8 + 2;
+    pub const SAVE_LEN: usize = 16 + 2 + 2 + 8 + 2 + 2 + 8 + 3 + 8 + 1 + 2 + 1 + 2 + 8 + 2 + 8;
 
     pub fn save(&self, out: &mut Vec<u8>) {
         self.regs.put(out);
@@ -415,6 +423,7 @@ impl Cia {
         self.tb_latch.put(out);
         self.tb_t0.put(out);
         self.tb_c0.put(out);
+        self.delay.put(out);
     }
 
     pub fn load(&mut self, r: &mut &[u8]) {
@@ -433,6 +442,7 @@ impl Cia {
         self.tb_latch = u16::take(r);
         self.tb_t0 = u64::take(r);
         self.tb_c0 = u16::take(r);
+        self.delay = u64::take(r);
     }
 }
 
@@ -487,6 +497,39 @@ mod tests {
         assert!(c.irq());
         assert_eq!(c.next_change(u1 + 30), NEVER);
         assert_eq!(c.read(12, u1 + 31), 0xA5);
+    }
+
+    #[test]
+    fn delay_starts_an_idle_byte_at_a_later_underflow() {
+        for (delay, u1) in [(0, 2), (1, 4), (2, 4), (3, 6)] {
+            let mut c = Cia {
+                delay,
+                ..Cia::default()
+            };
+            c.write(4, 1, 0);
+            c.write(5, 0, 0);
+            c.write(14, CRA_START | CRA_LOAD | CRA_SPOUT, 0);
+            c.write(12, 0xA5, 1);
+            assert_eq!(c.next_change(1), u1, "delay {delay}");
+            c.write(12, 0x5A, u1);
+            c.settle(u1 + 30);
+            assert_eq!(c.next_change(u1 + 30), u1 + 32);
+            c.reset(50);
+            assert_eq!(c.delay, delay);
+        }
+        for (delay, u1) in [(0, 6), (3, 8)] {
+            let mut c = Cia {
+                delay,
+                ..Cia::default()
+            };
+            c.write(4, 1, 0);
+            c.write(5, 0, 0);
+            c.write(14, CRA_LOAD | CRA_SPOUT, 3);
+            c.write(12, 0x42, 3);
+            assert_eq!(c.next_change(3), NEVER);
+            c.write(14, CRA_START | CRA_SPOUT, 4);
+            assert_eq!(c.next_change(4), u1, "delay {delay}");
+        }
     }
 
     #[test]

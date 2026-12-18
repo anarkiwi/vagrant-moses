@@ -11,8 +11,6 @@ pub const INDEX: u8 = 0x02;
 pub const FORCE: u8 = 0xD0;
 pub const TYPE2: u8 = 0x80;
 pub const SEEK: u8 = 0x10;
-/// The part of a revolution the index hole covers its sensor for.
-pub const INDEX_FRACTION: f64 = 0.02;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wd {

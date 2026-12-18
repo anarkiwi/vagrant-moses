@@ -41,7 +41,8 @@ m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise fo
   `low` the lines held low. It is jennings' `System::run_until`: the C64 stops at its
   first instruction start at or after the change, and every drive before its first
   instruction starting there. Drives on a C64 hold no private lines (below), so nothing but
-  the lines asked for stops it. `drive_wd(unit)` gives a 1581's WD1772 counters.
+  the lines asked for stops it. `drive_wd(unit)` gives a 1581's WD1772 counters, or a
+  1571's WD1770's (as `Drive.wd`).
 
 ## Standalone
 
@@ -63,10 +64,13 @@ bus.run_until("data")             # until any drive changes a line it drives
 ```
 
 - `Drive(model="1541" | "1571" | "1581", unit=8..11, disk=None, rom=None, expansion=(),
-  trace=False, wd=None, rise_us=0.0, jitter_us=0.0, seed=0, sensor_edge=SENSOR_EDGE)`. `rom=None` fetches the DOS ROM through `roms.drive_rom(model)`
+  trace=False, wd=None, rise_us=0.0, jitter_us=0.0, seed=0, sensor_edge=SENSOR_EDGE,
+  cia_delay=0)`. `rom=None` fetches the DOS ROM through `roms.drive_rom(model)`
   (VICE's `dos1541-325302-01+901229-05.bin`, `dos1571-310654-05.bin` or
   `dos1581-318045-02.bin`, SHA-256 checked, cached, never in the repository). `expansion` adds RAM at `[lo, hi)` spans (`hi` 0 for
-  `$10000`); a span in ROM space covers whole 4 KiB pages.
+  `$10000`); a span in ROM space covers whole 4 KiB pages. A span `(lo, hi, size)` holds
+  `size` bytes repeated over it (nybulah's form), as an `"alias"` fault (below) that
+  `clear_faults` keeps; a `size` covering the span is plain RAM.
 - `pc a x y sp p` read and set the CPU; `peek/poke` and `read(addr, n)/write(addr, data)`
   go through the drive's memory map (a write to a register has its side effects, a read
   none). `cpu_read(addr)` reads as the CPU does now, with a register's side effects
@@ -89,20 +93,45 @@ bus.run_until("data")             # until any drive changes a line it drives
   (`MECH_DTYPE`: the 1541/1571 read chain, `MECH_BYTE` with the byte's media time in
   `t0 == t1` and `MECH_SYNC` with its start, end and run of ones; times in media
   microseconds as nybulah logs them).
-- `run_until(lines_change=WATCHED, limit=1 << 62)` runs until the drive changes a line it
+- `run_until(lines_change=WATCHED, limit=1 << 62, until_us=None)` runs until the drive changes a line it
   drives among `lines_change` (a mask or names; ATN, CLK, DATA and SRQ by default), its
   acknowledge included, and stops at the instruction boundary after it; or until a `call`
   returns, or `limit` drive cycles pass. Host changes never stop it, but an acknowledge
   following an ATN edge the host scheduled into the run is the drive's own change. It runs at least
   one instruction unless halted or `limit` is 0, and returns `(reason, cycle, lines)`:
-  `"changed"`, `"halted"` or `"limit"`, the drive's cycle count and `lines`. With
-  `lines_change=()` only a halt or the limit stops it; a `call` resuming a halted drive is
-  never a change.
+  `"changed"`, `"halted"`, `"limit"` or `"until"`, the drive's cycle count and `lines`.
+  With `lines_change=()` only a halt, the limit or `until_us` stops it; a `call` resuming
+  a halted drive is never a change. `until_us` (below, Timing) stops it before an
+  instruction that would reach the wires at or after that time.
+- `cia_delay` (settable, kept by `save` and `reset`, 0 to `CIA_DELAY_MAX`): the 1571's
+  6526 and the 1581's 8520 serial port start latency, nybulah's `Cia.delay`. In output
+  mode a byte written to SDR with the shifter idle, or pending when CRA turns output on,
+  starts (CNT's first fall) at the first timer A underflow after cycle `c + delay`, `c`
+  the write's cycle, instead of after `c`; a byte written while one shifts still starts 16
+  periods after it. The 1541 has no CIA; the value is kept but nothing reads it.
+- RAM faults, for drive RAM testers (nybulah's `ramtest`): `add_fault("stuck", addr,
+  mask, value)` makes reads of `addr` give `v & ~mask | value & mask`;
+  `add_fault("coupling", aggressor, bit, victim)` makes a write raising `bit` at the
+  aggressor (`value & bit` set and `old & bit` clear) set `bit` at the victim once the
+  aggressor write has landed (a write leaving it set, or clearing it, does nothing);
+  `add_fault("alias", lo, hi, backing)` makes `[lo, hi)` hold `backing` bytes repeated,
+  a write landing on every copy, the copies taking the first `backing` bytes when it is
+  added. `clear_faults()` takes them off; `faults` lists them (`FAULTS` the kinds and
+  arguments). Faults sit on RAM cells (drive RAM and expansion RAM, by the address the
+  cell is at, so a 1541 fault at `$0642` acts at `$2642` too), and other addresses raise
+  `ValueError`. They act on the CPU's data and stack accesses, `peek`/`poke`,
+  `read`/`write` and `cpu_read` alike, as nybulah's faulty drives did; opcode and operand
+  fetches read the cells as stored. `save` keeps them, the RAM as stored.
 - `hz` is the CPU clock (the 1571's follows VIA1 PA5, the 1581 runs at 2 MHz).
 - `bumps`, `inner_stops`, `underruns` and `writing` count the 1541/1571 mechanism's steps
   against the outer and inner stops and write-mode byte boundaries with no VIA2 port A
   write since the last (armed by a port A write while writing, disarmed by a PCR write),
   as nybulah's `simdisk` does.
+- 1571: `wd` shows the WD1770 by the 1581's names: `command` (the last written, None
+  before one; a reset writes Force Interrupt), `violations` (accesses by an instruction
+  at an address ending %00, as `simwd71` counts them), `track`, `sector`, `data`, `busy`
+  and `status` (register 0 as read now). The 1581's other names are absent
+  (`AttributeError`), as is every name on the 1541.
 - 1581: `wd` shows the WD1772 as nybulah's `simwd.Wd` does (`cylinder`, `head`, `track`,
   `sector`, `busy`, `motor`, `changed`, `pulses`, `bumps`, `inner_stops`, `violations`,
   `early`, `drq_slack`, `drq_wait`; `write_protect`, `drq_slack` and `drq_wait` settable),
@@ -157,6 +186,21 @@ access point on a tick). Times are microseconds from the drive's cycle 0 (`now_u
   CPU resumes; lines only it drives and nothing reads.
 - `save()` covers every drive, the host's lines and schedule, the gates, the rise time
   and each drive's jitter setting and generator.
+- `run_until(until_us=t)` stops before the first instruction that would reach the wires
+  at or after `t`, so a forward `set_lines(at_us=t)` or `schedule_lines` from `t` is seen
+  by every access from then. Each instruction start samples SO and its last cycles poll
+  IRQ and make its stores, so the drive stops at the last instruction boundary `b` from
+  which the next instruction's last cycle reaches the wires (its access point) before
+  `t`: every access, poll and sample made is before `t`, and the access point of the next
+  instruction's last cycle (its `span` cycles from `b`, a page crossing and a taken
+  branch counted) is at or after `t`. An interrupt sequence reaches no chip, so it
+  does not count. Up to 24 us before `t` it runs as `run`; from there one instruction at a
+  time. On a bus of several drives the leader stops so, and the others, which catch up
+  with it an instruction at a time, stop with it once it is within 8 us of `t`, so no
+  drive reaches the wires at or after `t`. A time already reached returns `"until"` at
+  once. A host change set before the drive's time stays out of this contract: it is put
+  on the wires and seen by the accesses after it, but the accesses already made did not
+  see it.
 
 `Drives(drives, rise_us=None)` joins drives, each alone on its bus, onto one bus from
 their cycle 0, the first leading, the others caught up before each of its instructions;
@@ -172,15 +216,18 @@ others to the same time; `run_until` watching only it).
 `bus::Peer`: `clocks()` (`[1 MHz]`; the 1571 `[1 MHz, 2 MHz]`; the 1581 `[2 MHz]`),
 `connect(wires, index)`, `core(index)` and `watch` (for `Bus::run_until`).
 `Drive::with_media` adds a 1581's `MfmDisk` and `WdConfig`. `save/load`, `reset`, `peek/poke`, `call`, `disk()`, `cpu/cpu_mut`
-work on it directly; `drive::standalone::Standalone` is the runner the Python class wraps:
+work on it directly, as do `add_fault(Fault)`, `add_mirror`, `clear_faults`, `faults`
+(`drive::faults`), `cia_delay`/`set_cia_delay` and `next_span`; `drive::standalone::Standalone` is the runner the Python class wraps:
 `Standalone::join(drives, rise_us)`, `run_drive`, `run_until_of(watch, mask, limit)`,
+`run_until_at(watch, mask, limit, until)` (`Stop::Until`),
 `set_line(line, low, at)`, `schedule(after, changes)`, `bus_low/host_low(tick)`,
 `set_rise`, `set_jitter`, in nanosecond ticks. `Bus::with_rise` and `Bus::set_rise` set an
 attached bus's rise time.
 
 ## Tracks
 
-`Disk(tracks, rpm=300.0, seed=0, write_protect=False, wander=(0.0, 1.0))` holds `{(side, halftrack): Track}`;
+`Disk(tracks, rpm=300.0, seed=0, write_protect=False, wander=(0.0, 1.0),
+index_fraction=INDEX_FRACTION)` holds `{(side, halftrack): Track}`;
 `Track(cells, weak=None)` is one revolution of 0/1 cells from the index, `weak` the cells
 that read at random (from `seed`). Track `n` is halftrack `2n`. A halftrack never given
 reads as seeded noise, one revolution at its zone's density. A cell passes the head at
@@ -196,6 +243,17 @@ period)` the spindle turns `(rpm * t + amp * (1 - cos(w t)) / w) / 60e6` times b
 `w = 2 pi / (period * 1e6)`, and the time of a turn count comes back by four Newton steps.
 The CPU's cycles map to media time through the drive's clock, so the 1571's switches
 between 1 and 2 MHz (VIA1 PA5, from the cycle after the write) keep the disk's timing.
+
+`index_fraction` is the share of a turn the 1571 WD1770's index pulse (type I status bit
+1, with the motor on) lasts, from the index, as `MfmDisk.index_fraction`; 0 keeps it from
+ever showing. `INDEX_FRACTION` (0.02, `simdisk`'s and `simwd`'s) is the default.
+
+Media are checked in Python (`check_media`) and natively, raising `ValueError`: `rpm` from
+`RPM_MIN` (30) to `RPM_MAX` (3000), which keeps every revolution's cells and bytes (the
+noise of a halftrack never given, a written track, an MFM track) small; a wander
+amplitude below `rpm` in size, so the speed stays positive, and a period of at least
+`WANDER_PERIOD_MIN` (1 us); and an `index_fraction` in [0, 1). A drive state whose disk
+fails these, or whose WD1772 tracks are not the size its speed makes, does not load.
 
 `MfmDisk(tracks, rpm=300.0, index_fraction=0.02, seed=0, write_protect=False)` holds a
 1581's `{(cylinder, head): MfmTrack}`; `MfmTrack(data, flags=None)` is a track's bytes from
@@ -238,8 +296,9 @@ cleared by a step pulse with a disk in.
   motor, density, the read chain (SYNC after ten ones, BYTE READY to VIA2 CA1 and, with
   CA2 high, SO), the write chain, write protect (PB4), the 1571's side (VIA1 PA2) and
   track 0 sensor (PA0, low at halftracks up to `sensor_edge`, 5 by default).
-- The 1571's 6526 (timers A and B, serial port, ICR) and WD1770 as nybulah's `simwd71`
-  has it: status, index, registers; type I commands end at once, type II and III find no
+- The 1571's 6526 (timers A and B, serial port with its start delay, ICR) and WD1770 as
+  nybulah's `simwd71` has it: status, index (its width the disk's `index_fraction`),
+  registers; type I commands end at once, type II and III find no
   MFM and stay busy until a Force Interrupt.
 - The 1571 at 2 MHz: VIA1 PA5 set switches the CPU, through jennings' `Wire::clock`, from
   the cycle after the write; reset returns it to 1 MHz.

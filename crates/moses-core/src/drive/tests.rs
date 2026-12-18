@@ -278,3 +278,121 @@ fn the_1571_switches_to_2_mhz_and_back() {
     s.load(&mid).expect("load");
     assert_eq!(s.save(), mid);
 }
+
+#[test]
+fn a_state_with_a_disk_that_cannot_turn_is_refused_and_changes_nothing() {
+    let mut d = drive(
+        DriveModel::D1541,
+        &[0x4C, 0x00, 0xC0],
+        &[],
+        Some(gcr_disk()),
+    );
+    let good = d.save();
+    let rpm = 300.0f64.to_le_bytes();
+    let at = good.windows(8).position(|w| w == rpm).expect("the rpm");
+    let mut bad = good.clone();
+    bad[at..at + 8].copy_from_slice(&1e-9f64.to_le_bytes());
+    assert!(d.load(&bad).is_err());
+    assert_eq!(d.save(), good);
+    let mut off = good.clone();
+    let n = off.len();
+    off[n - 4..].copy_from_slice(&1u32.to_le_bytes());
+    off.extend([0, 0x00, 0x18, 1, 0, 0, 0, 1, 0, 0, 0]);
+    assert!(d.load(&off).is_err());
+    assert_eq!(d.save(), good);
+}
+
+#[test]
+fn disks_and_media_out_of_range_are_refused() {
+    let r = rom(DriveModel::D1541, &[], &[]);
+    for (rpm, wander, index) in [
+        (1e-9, (0.0, 1.0), 0.02),
+        (f64::NAN, (0.0, 1.0), 0.02),
+        (300.0, (300.0, 1.0), 0.02),
+        (300.0, (0.0, 0.0), 0.02),
+        (300.0, (0.0, 1.0), 1.0),
+    ] {
+        let disk = Disk {
+            rpm,
+            wander,
+            index_fraction: index,
+            ..Disk::default()
+        };
+        assert!(Drive::new(DriveModel::D1541, &r, 8, Some(disk.clone())).is_err());
+        let mut d = Drive::new(DriveModel::D1541, &r, 8, None).expect("a drive");
+        assert!(d.insert_disk(disk).is_err());
+    }
+}
+
+#[test]
+fn faults_act_on_cpu_accesses_and_are_saved() {
+    let code = [
+        0xA9, 0x01, 0x8D, 0x10, 0x05, 0xAD, 0x42, 0x06, 0x85, 0x20, 0x4C, 0x0A, 0xC0,
+    ];
+    let mut d = drive(DriveModel::D1541, &code, &[], None);
+    d.add_fault(Fault::Stuck {
+        addr: 0x2642,
+        mask: 0x80,
+        value: 0x80,
+    })
+    .expect("stuck");
+    d.add_fault(Fault::Coupling {
+        aggressor: 0x0510,
+        bit: 0x01,
+        victim: 0x0511,
+    })
+    .expect("coupling");
+    assert_eq!(
+        d.faults()[0],
+        Fault::Stuck {
+            addr: 0x0642,
+            mask: 0x80,
+            value: 0x80
+        }
+    );
+    d.run_to(40);
+    assert_eq!((d.peek(0x20), d.peek(0x0511)), (0x80, 0x01));
+    let state = d.save();
+    let mut e = drive(DriveModel::D1541, &code, &[], None);
+    e.load(&state).expect("load");
+    assert_eq!(e.faults(), d.faults());
+    e.clear_faults();
+    assert!(e.faults().is_empty() && e.peek(0x0642) == 0);
+    assert!(e.add_mirror(0x0400, 0x0800, 0).is_err());
+    e.add_mirror(0x0400, 0x0800, 0x200).expect("mirror");
+    e.clear_faults();
+    e.poke(0x0700, 5);
+    assert_eq!(e.peek(0x0500), 5);
+}
+
+#[test]
+fn run_until_a_time_stops_short_of_reaching_the_wires_then() {
+    let code = [0xAD, 0x00, 0x18, 0x8D, 0x00, 0x02, 0x4C, 0x00, 0xC0];
+    let mut s = Standalone::new(drive(DriveModel::D1541, &code, &[], None));
+    s.run(100);
+    let until = s.now() + 30_250;
+    let (why, at) = s.run_until_at(&[0], 0, 1 << 40, Some(until));
+    assert_eq!(why, Stop::Until);
+    let span = s.drives[0].next_span();
+    assert!(s.seen(0) + (span - 1) * 1000 >= until && s.tick(0) < until);
+    assert_eq!(at, s.drives[0].cpu().cycles);
+    assert_eq!(
+        s.run_until_at(&[0], 0, 1 << 40, Some(until)),
+        (Stop::Until, at)
+    );
+    assert_eq!(
+        s.run_until_at(&[0], 0, 5, Some(until + 100_000)).0,
+        Stop::Limit
+    );
+    s.drives[0].set_halted(true);
+    assert_eq!(s.drives[0].next_span(), 1);
+}
+
+#[test]
+fn the_cia_delay_is_bounded_and_kept() {
+    let mut d = drive(DriveModel::D1571, &[], &[], None);
+    assert!(d.set_cia_delay(CIA_DELAY_MAX + 1).is_err());
+    d.set_cia_delay(5).expect("delay");
+    d.reset();
+    assert_eq!(d.cia_delay(), 5);
+}

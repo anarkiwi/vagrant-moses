@@ -337,3 +337,41 @@ def test_a_recorder_armed_at_a_parked_pc_gives_that_instruction_its_writes():
     assert list(stores["pc"]) == [labels["first"] + 3, labels["second"]]
     assert list(stores["value"]) == [5, 6]
     assert rec.writer(0x2000).pc == labels["first"] + 3
+
+
+TARGETED = """
+        LDA #$02
+        STA $D020
+        LDA #$05
+        STA $D020
+        LDA #$07
+        STA $D418
+        LDA #$3F
+        STA $DC02
+        STA $DD02
+        STA $2000
+spin:   JMP spin
+"""
+
+
+@native
+def test_watch_rows_name_the_chip_a_store_reached_and_its_register_before():
+    m = Machine(backend="native")
+    labels = place(m.ram, TARGETED, 0x4000)
+    start = m.reset(0x4000)
+    rec = smc.Recorder(m, bytes(m.ram))
+    io, ram = rec.watch(0xD000, 0xDFFF), rec.watch(0x2000, 0x2000)
+    m.run(start + 60)
+    rec.finish()
+    log = rec.writes(io).log
+    assert [smc.TARGETS[t] for t in log["target"]] == [
+        "vic",
+        "vic",
+        "sid",
+        "cia1",
+        "cia2",
+    ]
+    assert list(log["value"]) == [2, 5, 7, 0x3F, 0x3F]
+    assert log["old"][1] == 0xF2 and log["old"][3] == 0
+    row = rec.writes(ram).log
+    assert smc.TARGETS[row["target"][0]] == "ram" and row["pc"][0] == labels["spin"] - 3

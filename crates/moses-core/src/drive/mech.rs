@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use crate::wire::Wire;
 
 use super::via::NEVER;
+pub use super::wd1772::INDEX_FRACTION;
 
 pub const CPU_HZ: f64 = 1_000_000.0;
 /// Media time units (half microseconds) per second.
@@ -34,9 +35,14 @@ pub const SENSOR_EDGE: i8 = 5;
 /// A sensor edge that covers every halftrack, and one that covers none.
 pub const SENSOR_STUCK_ON: i8 = HT_MAX as i8;
 pub const SENSOR_STUCK_OFF: i8 = HT_STOP as i8 - 1;
+/// The spindle speeds a disk may turn at, which keep every revolution's cells few.
+pub const RPM_MIN: f64 = 30.0;
+pub const RPM_MAX: f64 = 3000.0;
+/// The shortest period of the speed's wander, in seconds.
+pub const WANDER_PERIOD_MIN: f64 = 1e-6;
 const CLOCK_HZ: f64 = 16_000_000.0;
 const ZONE_BOUNDARIES: [u8; 3] = [18, 25, 31];
-const EXTRA_LEN: usize = 16 + Clock::SAVE_LEN + 8 + 2 + 8;
+const EXTRA_LEN: usize = 16 + Clock::SAVE_LEN + 8 + 2 + 8 + 8;
 
 /// The density zone DOS formats whole track `track` at (3 is the fastest).
 pub fn speed_zone(track: u8) -> u8 {
@@ -52,6 +58,31 @@ pub fn bit_rate(zone: u8) -> f64 {
 pub fn noise_cells(halftrack: u8, rpm: f64) -> usize {
     let zone = speed_zone((halftrack / 2).max(1));
     (bit_rate(zone) * 60.0 / rpm).round_ties_even() as usize
+}
+
+/// Why a spindle cannot turn at `rpm` with `wander` (amplitude rpm, period s), if it
+/// cannot: the speed in [`RPM_MIN`, `RPM_MAX`] and always positive.
+pub fn check_speed(rpm: f64, wander: (f64, f64)) -> Result<(), String> {
+    if !(RPM_MIN..=RPM_MAX).contains(&rpm) {
+        return Err(format!("{rpm} rpm is not {RPM_MIN} to {RPM_MAX}"));
+    }
+    let (amp, period) = wander;
+    if !(amp.is_finite() && amp.abs() < rpm) {
+        return Err(format!("a wander of {amp} rpm at {rpm} rpm"));
+    }
+    if !(period.is_finite() && period >= WANDER_PERIOD_MIN) {
+        return Err(format!("a wander period of {period} s"));
+    }
+    Ok(())
+}
+
+/// Why `fraction` cannot be the index pulse's share of a turn, if it cannot.
+pub fn check_index(fraction: f64) -> Result<(), String> {
+    if (0.0..1.0).contains(&fraction) {
+        Ok(())
+    } else {
+        Err(format!("an index fraction of {fraction}"))
+    }
 }
 
 /// A splitmix64 step.
@@ -185,6 +216,8 @@ pub struct Mech {
     pub rpm: f64,
     /// Sinusoidal speed variation: amplitude (rpm) and period (s).
     pub wander: (f64, f64),
+    /// The part of a revolution the index hole covers its sensor for.
+    pub index_fraction: f64,
     pub clock: Clock,
     pub seed: u64,
     pub write_protect: bool,
@@ -233,6 +266,7 @@ impl Mech {
             tracks,
             rpm,
             wander: (0.0, 1.0),
+            index_fraction: INDEX_FRACTION,
             clock: Clock::new(CPU_HZ as u64),
             seed,
             write_protect,
@@ -601,8 +635,8 @@ impl Mech {
     }
 
     /// The index hole is under its sensor on cycle `t`, the motor turning.
-    pub fn index(&self, t: u64, fraction: f64) -> bool {
-        self.motor() && self.turns(t) % 1.0 < fraction
+    pub fn index(&self, t: u64) -> bool {
+        self.motor() && self.turns(t) % 1.0 < self.index_fraction
     }
 
     pub const SAVE_LEN: usize =
@@ -639,6 +673,7 @@ impl Mech {
         [self.inner_stops, self.underruns].put(out);
         [self.armed, self.written].put(out);
         self.sync_start.to_bits().put(out);
+        self.index_fraction.to_bits().put(out);
     }
 
     pub fn load(&mut self, r: &mut &[u8]) {
@@ -666,6 +701,7 @@ impl Mech {
         [self.inner_stops, self.underruns] = Wire::take(r);
         [self.armed, self.written] = Wire::take(r);
         self.sync_start = f64::from_bits(u64::take(r));
+        self.index_fraction = f64::from_bits(u64::take(r));
     }
 }
 
@@ -801,7 +837,7 @@ mod tests {
         let mut again = Vec::new();
         m2.save(&mut again);
         assert_eq!(out, again);
-        assert!(m.index(0, 0.02) == m.motor());
+        assert!(m.index(0) == m.motor());
     }
 
     #[test]
