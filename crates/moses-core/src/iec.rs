@@ -22,7 +22,7 @@ pub const fn own(slot: u32, line: u32) -> u32 {
     OWN + 4 * slot + line - CLK
 }
 
-/// Slot `slot`'s halt line, held low while its drive is halted.
+/// Slot `slot`'s halt line, flipped each time its drive halts (resuming leaves it be).
 pub const fn halt(slot: u32) -> u32 {
     OWN + 4 * slot + 3
 }

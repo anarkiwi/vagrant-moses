@@ -29,6 +29,11 @@ pub const PB_PHASE: u8 = 0x03;
 pub const PB_MOTOR: u8 = 0x04;
 pub const PB_WPS: u8 = 0x10;
 pub const PB_SYNC: u8 = 0x80;
+/// The 1571 track 0 sensor's default edge: it covers halftracks up to this one.
+pub const SENSOR_EDGE: i8 = 5;
+/// A sensor edge that covers every halftrack, and one that covers none.
+pub const SENSOR_STUCK_ON: i8 = HT_MAX as i8;
+pub const SENSOR_STUCK_OFF: i8 = HT_STOP as i8 - 1;
 const CLOCK_HZ: f64 = 16_000_000.0;
 const ZONE_BOUNDARIES: [u8; 3] = [18, 25, 31];
 const EXTRA_LEN: usize = 16 + Clock::SAVE_LEN + 8 + 2 + 8;
@@ -185,6 +190,8 @@ pub struct Mech {
     pub write_protect: bool,
     pub halftrack: u8,
     pub side: u8,
+    /// The 1571 track 0 sensor covers the head at halftracks up to this one.
+    pub sensor_edge: i8,
     /// VIA2 port B's output pins as last applied.
     pub pins: u8,
     pub writing: bool,
@@ -231,6 +238,7 @@ impl Mech {
             write_protect,
             halftrack: 36,
             side: 0,
+            sensor_edge: SENSOR_EDGE,
             pins: 0,
             writing: false,
             wbyte: 0xFF,
@@ -569,6 +577,29 @@ impl Mech {
         self.update(t, on_byte);
     }
 
+    /// Whether the 1571's track 0 sensor covers the head.
+    pub fn track0(&self) -> bool {
+        self.halftrack as i16 <= self.sensor_edge as i16
+    }
+
+    /// Put the sensor's edge at `edge`, from [`SENSOR_STUCK_OFF`] to [`SENSOR_STUCK_ON`].
+    pub fn set_sensor_edge(&mut self, edge: i8) -> Result<(), String> {
+        if !(SENSOR_STUCK_OFF..=SENSOR_STUCK_ON).contains(&edge) {
+            return Err(format!("a sensor edge of {edge}"));
+        }
+        self.sensor_edge = edge;
+        Ok(())
+    }
+
+    /// Swap the media at cycle `t`: `change` alters the tracks, and the head reads on from
+    /// the cell now under it, the shift register and SYNC kept.
+    pub fn swap(&mut self, t: u64, mut on_byte: impl FnMut(Byte), change: impl FnOnce(&mut Self)) {
+        self.update(t, &mut on_byte);
+        change(self);
+        self.active = false;
+        self.update(t, on_byte);
+    }
+
     /// The index hole is under its sensor on cycle `t`, the motor turning.
     pub fn index(&self, t: u64, fraction: f64) -> bool {
         self.motor() && self.turns(t) % 1.0 < fraction
@@ -593,7 +624,8 @@ impl Mech {
         .put(out);
         self.writing.put(out);
         self.active.put(out);
-        [0u8; 2].put(out);
+        // The edge as its offset from the default: a zero byte loads the default.
+        [(self.sensor_edge - SENSOR_EDGE) as u8, 0].put(out);
         [self.n, self.k, self.pos].put(out);
         self.ones.put(out);
         self.count.put(out);
@@ -618,7 +650,8 @@ impl Mech {
         self.key = (k0, k1);
         self.writing = bool::take(r);
         self.active = bool::take(r);
-        let _: [u8; 2] = Wire::take(r);
+        let [edge, _]: [u8; 2] = Wire::take(r);
+        self.sensor_edge = (edge as i8).wrapping_add(SENSOR_EDGE);
         [self.n, self.k, self.pos] = Wire::take(r);
         self.ones = u32::take(r);
         self.count = u32::take(r);

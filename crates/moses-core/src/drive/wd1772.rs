@@ -41,33 +41,44 @@ pub const RNF: i64 = 0x10;
 pub const RT: i64 = 0x20;
 pub const WPROT: i64 = 0x40;
 pub const MO: i64 = 0x80;
-const IP: i64 = DRQ;
-const T0: i64 = LD;
-const SU: i64 = RT;
-const H_FLAG: i64 = 0x08;
-const V_FLAG: i64 = 0x04;
-const E_FLAG: i64 = 0x04;
-const U_FLAG: i64 = 0x10;
-const M_FLAG: i64 = 0x10;
+pub const IP: i64 = DRQ;
+pub const T0: i64 = LD;
+pub const SU: i64 = RT;
+pub const H_FLAG: i64 = 0x08;
+pub const V_FLAG: i64 = 0x04;
+pub const E_FLAG: i64 = 0x04;
+pub const U_FLAG: i64 = 0x10;
+pub const M_FLAG: i64 = 0x10;
 pub const T0_OK: i64 = 0;
+pub const T0_NEVER: i64 = 1;
 pub const T0_ALWAYS: i64 = 2;
 const STEP_MS: [[i64; 4]; 2] = [[6, 12, 2, 3], [6, 12, 20, 30]];
-const SETTLE: i64 = 15 * CPU_HZ / 1000;
-const IP_LIMIT: i64 = 6;
-const SPINUP_IP: i64 = 6;
-const MO_IDLE_IP: i64 = 9;
-const DAM_WINDOW: i64 = 43;
-const WSEC_DRQ: i64 = 2;
-const WSEC_GAP: i64 = 22;
+/// Cycles between step pulses by chip (WD1772, WD1770) and the command's rate bits.
+pub const STEP_CYCLES: [[i64; 4]; 2] = {
+    let mut out = STEP_MS;
+    let mut i = 0;
+    while i < 8 {
+        out[i / 4][i % 4] *= CPU_HZ / 1000;
+        i += 1;
+    }
+    out
+};
+pub const SETTLE: i64 = 15 * CPU_HZ / 1000;
+pub const IP_LIMIT: i64 = 6;
+pub const SPINUP_IP: i64 = 6;
+pub const MO_IDLE_IP: i64 = 9;
+pub const DAM_WINDOW: i64 = 43;
+pub const WSEC_DRQ: i64 = 2;
+pub const WSEC_GAP: i64 = 22;
 /// Cycles a read byte waits in the data register before it is lost.
 pub const DRQ_WINDOW: i64 = 41;
-const WSEC_LD: i64 = WSEC_DRQ + 9;
-const WT_FIRST: i64 = 3;
-const BUSY_VALID: i64 = 24 * CPU_HZ / 1_000_000;
-const STATUS_VALID: i64 = 32 * CPU_HZ / 1_000_000;
-const EARLY: i64 = 16 * CPU_HZ / 1_000_000;
-const FORCE_GAP: i64 = EARLY;
-const DIR_SETUP: i64 = 24 * CPU_HZ / 1_000_000;
+pub const WSEC_LD: i64 = WSEC_DRQ + 9;
+pub const WT_FIRST: i64 = 3;
+pub const BUSY_VALID: i64 = 24 * CPU_HZ / 1_000_000;
+pub const STATUS_VALID: i64 = 32 * CPU_HZ / 1_000_000;
+pub const EARLY: i64 = 16 * CPU_HZ / 1_000_000;
+pub const FORCE_GAP: i64 = EARLY;
+pub const DIR_SETUP: i64 = 24 * CPU_HZ / 1_000_000;
 /// The DOS polls for BUSY after each command and a type I command that steps nowhere ends
 /// as BUSY becomes valid; BUSY reads set this long after that so the DOS sees it.
 pub const BUSY_MIN: i64 = STATUS_VALID - BUSY_VALID;
@@ -87,6 +98,58 @@ pub const OUTER_STOP: i64 = -1;
 pub const INNER_STOP: i64 = 83;
 pub const CYLINDERS: i64 = INNER_STOP + 1;
 const SYNC_BYTE_CELLS: i64 = 7;
+
+/// The integer constants by nybulah's `simwd` names, in its units (cycles at [`CPU_HZ`]).
+pub const NAMED: &[(&str, i64)] = &[
+    ("CPU_HZ", CPU_HZ),
+    ("MFM_BPS", MFM_BPS),
+    ("NEVER", NEVER),
+    ("MARK", MARK as i64),
+    ("WEAK", WEAK as i64),
+    ("BUSY", BUSY),
+    ("DRQ", DRQ),
+    ("LD", LD),
+    ("CRCE", CRCE),
+    ("RNF", RNF),
+    ("RT", RT),
+    ("WPROT", WPROT),
+    ("MO", MO),
+    ("IP", IP),
+    ("T0", T0),
+    ("SU", SU),
+    ("H_FLAG", H_FLAG),
+    ("V_FLAG", V_FLAG),
+    ("E_FLAG", E_FLAG),
+    ("U_FLAG", U_FLAG),
+    ("M_FLAG", M_FLAG),
+    ("T0_OK", T0_OK),
+    ("T0_NEVER", T0_NEVER),
+    ("T0_ALWAYS", T0_ALWAYS),
+    ("SETTLE", SETTLE),
+    ("IP_LIMIT", IP_LIMIT),
+    ("SPINUP_IP", SPINUP_IP),
+    ("MO_IDLE_IP", MO_IDLE_IP),
+    ("DAM_WINDOW", DAM_WINDOW),
+    ("WSEC_DRQ", WSEC_DRQ),
+    ("WSEC_GAP", WSEC_GAP),
+    ("DRQ_WINDOW", DRQ_WINDOW),
+    ("WSEC_LD", WSEC_LD),
+    ("WT_FIRST", WT_FIRST),
+    ("BUSY_VALID", BUSY_VALID),
+    ("STATUS_VALID", STATUS_VALID),
+    ("EARLY", EARLY),
+    ("FORCE_GAP", FORCE_GAP),
+    ("DIR_SETUP", DIR_SETUP),
+    ("PA_SIDE", PA_SIDE as i64),
+    ("PA_RDY", PA_RDY as i64),
+    ("PA_MOTOR", PA_MOTOR as i64),
+    ("PA_CHNG", PA_CHNG as i64),
+    ("OUTER_STOP", OUTER_STOP),
+    ("INNER_STOP", INNER_STOP),
+    ("CYLINDERS", CYLINDERS),
+    ("BUSY_MIN", BUSY_MIN),
+    ("RA_TAIL", RA_TAIL),
+];
 const SYNC_CELLS: [i64; 2] = [0x4489, 0x5224];
 
 const fn crc_table() -> [u16; 256] {
@@ -403,6 +466,47 @@ impl Wd {
         Ok(())
     }
 
+    /// Replace track `(cylinder, head)` at cycle `c` with `data` and its `flags`, no longer
+    /// than the longest track; over that track the head reads on from the byte under it.
+    pub fn set_track(
+        &mut self,
+        c: i64,
+        (cyl, head): (u8, u8),
+        data: &[u8],
+        flags: &[u8],
+    ) -> Result<(), String> {
+        if self.w.disk == 0 {
+            return Err("no disk is in".into());
+        }
+        let cap = self.w.cap as usize;
+        if cyl as i64 >= CYLINDERS || head > 1 {
+            return Err(format!("no track {cyl}/{head}"));
+        }
+        if data.is_empty() || data.len() > cap || data.len() != flags.len() {
+            return Err(format!(
+                "a track of {} bytes and {} flags, at most {cap}",
+                data.len(),
+                flags.len()
+            ));
+        }
+        self.sync(c);
+        let mut s = MfmSurface {
+            data: vec![0; cap],
+            flags: vec![WEAK; cap],
+            len: data.len(),
+        };
+        s.data[..data.len()].copy_from_slice(data);
+        s.flags[..data.len()].copy_from_slice(flags);
+        let key = 2 * cyl as i64 + head as i64;
+        let was = self.tlen(key);
+        self.tracks.insert(key, s);
+        if self.w.ph >= SPIN && self.tkey() == key && self.tlen(key) != was {
+            let index = self.w.ph <= WTWAIT;
+            self.cursor(c, index);
+        }
+        Ok(())
+    }
+
     fn write_len(rpm: f64) -> i64 {
         (MFM_BPS as f64 / 8.0 * 60.0 / rpm).round_ties_even() as i64
     }
@@ -680,7 +784,7 @@ impl Wd {
 
     fn step_event(&mut self, t: i64) {
         let cmd = self.w.cmd;
-        let rate = STEP_MS[self.w.chip as usize][(cmd & 3) as usize] * (CPU_HZ / 1000);
+        let rate = STEP_CYCLES[self.w.chip as usize][(cmd & 3) as usize];
         if cmd >= 0x20 {
             if self.w.n != 0 {
                 self.t1_end(t);
