@@ -36,6 +36,7 @@ __all__ = [
     "WATCH_LIMIT",
     "WRITERS",
     "WRITER_FIELDS",
+    "TARGETS",
     "WRITE_FIELDS",
     "Writer",
     "Writes",
@@ -78,7 +79,12 @@ WRITERS = (
 #: ``(name, little-endian numpy type)`` of a byte's last writer (12 bytes): the cycle the
 #: writing instruction was decoded on (-1: no writer), its pc and opcode, and the kind.
 WRITER_FIELDS = [("cycle", "<i8"), ("pc", "<u2"), ("op", "u1"), ("kind", "u1")]
-#: ``(name, little-endian numpy type)`` of a logged write (16 bytes).
+#: Where a logged write landed (the ``target`` field of :data:`WRITE_FIELDS` indexes it):
+#: RAM, or the I/O chip a store in the I/O window reached.
+TARGETS = ("ram", "vic", "sid", "colour", "cia1", "cia2", "io1", "io2")
+#: ``(name, little-endian numpy type)`` of a logged write (17 bytes); for an I/O store
+#: ``old`` is the register as a read just before it returned (the RAM byte under SID and
+#: the I/O expansion areas, which have no such read).
 WRITE_FIELDS = [
     ("cycle", "<i8"),
     ("addr", "<u2"),
@@ -87,6 +93,7 @@ WRITE_FIELDS = [
     ("old", "u1"),
     ("op", "u1"),
     ("kind", "u1"),
+    ("target", "u1"),
 ]
 #: The writes a watch keeps by default.
 WATCH_LIMIT = 4096
