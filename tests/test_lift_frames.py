@@ -11,7 +11,7 @@ pytest.importorskip("pebble")
 
 # pylint: disable=wrong-import-position,wrong-import-order
 from deity_informant import NATIVE, wholeprog  # noqa: E402
-from pysidtracker.header import write_psid  # noqa: E402
+from pypsid import write_psid  # noqa: E402
 
 from vagrant_moses.lift import frames  # noqa: E402
 from vagrant_moses.lift import host as c64  # noqa: E402

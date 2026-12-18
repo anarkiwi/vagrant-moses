@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from device_proxy import Proxy, Scheduling
 
-from vagrant_moses.psid import driven, reference
+from pysidtracker.psid import driven, reference
 
 #: Players whose tunes a survey found reading I/O, by players.tsv name.
 PLAYERS = ("MoN/FutureComposer", "Master_Composer", "Soundmonitor", "CyberTracker")

@@ -226,3 +226,29 @@ def test_install_irq_entry_succeeds_when_image_is_clear():
     vm = VM()
     c64.install_irq_entry(vm, 0x4567, True, img=(0x8000, 0x9000))
     assert vm.mem[0xEA31] == 0xEA
+
+
+#: Each band of ``psiddrv::iomap``: its first address and the ``$01`` it banks in.
+PSID_BANDS = [(0x0000, 0x37), (0xA000, 0x36), (0xD000, 0x34), (0xE000, 0x35)]
+
+
+@pytest.mark.parametrize(
+    "addr,port",
+    [(0x0000, 0x37), (0x9FFF, 0x37), (0xA000, 0x36), (0xCFFF, 0x36)]
+    + [(0xD000, 0x34), (0xDFFF, 0x34), (0xE000, 0x35), (0xFFFF, 0x35)],
+)
+def test_psid_iomap_bands(addr, port):
+    assert c64.psid_iomap(addr) == port
+
+
+def test_psid_iomap_is_its_band_everywhere():
+    want = [
+        next(p for lo, p in reversed(PSID_BANDS) if a >= lo) for a in range(0x10000)
+    ]
+    assert [c64.psid_iomap(a) for a in range(0x10000)] == want
+
+
+def test_psid_iomap_banks_init_and_play_roms():
+    init, play = 0x1000, 0xA800  # init under BASIC ROM, play in RAM behind it
+    assert c64.psid_iomap(init) & 0x03 == 0x03  # BASIC and KERNAL in
+    assert c64.psid_iomap(play) & 0x03 == 0x02  # BASIC out, KERNAL in

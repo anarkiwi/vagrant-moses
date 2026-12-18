@@ -11,7 +11,7 @@ pytest.importorskip("pebble")
 # pylint: disable=wrong-import-position,wrong-import-order
 from deity_informant.smc.oracle import Run  # noqa: E402
 from deity_informant.smc.space import Cell  # noqa: E402
-from pysidtracker.header import write_psid  # noqa: E402
+from pypsid import write_psid  # noqa: E402
 
 from vagrant_moses.lift import oracle as machine  # noqa: E402
 from vagrant_moses.lift.oracle import MachineOracle, native_cells  # noqa: E402

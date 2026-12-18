@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from pysidtracker.header import write_psid
+from pypsid import write_psid
 
 pytest.importorskip("deity_informant")
 pytest.importorskip("pebble")
