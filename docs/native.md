@@ -104,7 +104,8 @@ them, so a write through a view the caller holds never reaches another machine. 
 - Each `NativeSid` is copied into a new `NativeSid` with the same bus value, `last` and
   `on_read`, and empty write logs; a Python SID device object is shared by both machines.
 - The clone has no `on_event` sink (its events collect in `events`, which starts as a copy
-  of the original's), no `on_io`, no trap, decode or port hook, and fresh views.
+  of the original's), no `on_io`, no trap, decode or port hook, no
+  [watchpoints](#watchpoints), and fresh views.
 - A [segment profiler](#segment-profile) is armed on the clone afresh, with the same
   boundaries and nothing recorded.
 - It is refused with `RuntimeError` while the machine runs (also from its own hooks or
@@ -135,7 +136,7 @@ kept relative to it: scheduled events and inputs, the beam's clock, the CIA time
 ICR access windows, the SID bus's time to live. Machines a whole number of frames apart in the
 same state digest equal and run alike; a cycle apart, their beams differ and so do the digests.
 Left out as well: the ROMs and the SID devices' objects (machines compared share them), the
-event log, the write logs, hooks, watches, the recorder and profiler, and the driver's parked
+event log, the write logs, hooks, watches, watchpoints, the recorder and profiler, and the driver's parked
 flag (`Program` state, not the machine's).
 
 The layout, version 1, all little-endian (`bool` one byte):
@@ -225,8 +226,8 @@ not parked: a later program (or `run`) continues exactly as if the run had not s
 no clone kept to back out of (`tests/test_program.py`). The cycles a program took are
 `outcome.cycle` minus the machine's cycle before it.
 `cycle` is the machine's cycle at the end, `frames` the marker count, `outputs` the values
-appended, also those before a fault. The trap, decode and port hooks and `arm_at` are set
-aside while the program runs and restored after; `on_event` and `on_io` keep being called.
+appended, also those before a fault. The trap, decode and port hooks, `arm_at` and the
+[watchpoints](#watchpoints) are set aside while the program runs and restored after; `on_event` and `on_io` keep being called.
 A SID callback's exception ends the program and is raised. `run_program` is refused while the
 machine runs or the SMC recorder is armed.
 Inputs scheduled with `schedule_inputs` ([c64.md](c64.md#joysticks-restore-and-the-input-schedule))
@@ -360,6 +361,69 @@ for free.
 - Any hook may set `machine.stop = True`; `run` returns after the cycle that decoded (the
   Python machine's `run` honours `stop` too).
   An exception from a hook, device or sink ends the run and is raised from `run`.
+
+## Watchpoints
+
+Data watchpoints stop the native machine's run at the CPU's own data accesses (no
+pure-Python equivalent: the Python `Machine` raises `NotImplementedError` from `watchpoint`).
+
+```python
+w = m.watchpoint(0xD020, 0xD021, "w")              # writes of $D020-$D021 inclusive
+m.watchpoint(0x00A2, 0x00A2, "w", changed=True)     # writes that change the byte
+m.watchpoint(0xC000, 0xC0FF, "r", value=0x80, mask=0x80)  # reads of a byte with bit 7 set
+m.run(limit)
+m.last_stop     # Stop(reason='watch', pc, addr, value, old, target, cycle, dummy) or None
+m.watchpoints() # [Watchpoint(id, lo, hi, kind, value, mask, changed), ...]
+m.clear_watchpoint(w)
+```
+
+- `watchpoint(lo, hi, kind="rw", value=None, mask=0xFF, changed=False)` watches `lo..hi`
+  **inclusive** (as `smc.Recorder.watch`), `kind` `"r"`, `"w"` or `"rw"`, and returns the id
+  (ids count up from 0 per machine). With `value`, only a byte `b` with
+  `(b & mask) == (value & mask)` meets it; `changed` passes only writes that change the byte
+  (reads are not affected). `clear_watchpoint(id)` clears one (`ValueError` for an id not set)
+  and drops its hits not yet stopped at. `watchpoints()` lists those set, oldest first, as
+  `vagrant_moses.machine.Watchpoint`.
+- The accesses watched are the CPU's data accesses: loads, stores and read-modify-writes,
+  the `(zp),Y` and `(zp,X)` pointer bytes, the `JMP (ind)` pointer bytes, stack pushes and
+  pulls (`PHA`/`PHP`/`PLA`/`PLP`, `JSR`, `RTS`, `RTI`), and an interrupt's or `BRK`'s three
+  pushes and two vector reads. Opcode and operand fetches never hit, nor do the throw-away
+  reads of the instruction stream (an implied instruction's read of the byte after its opcode,
+  a branch's reads, `RTS`'s read of the byte it returns past, an interrupt's first cycle), REU
+  DMA, or the host (`machine[...]`, `ram`, hooks).
+- Dummy accesses count with `dummy=True`: an indexed mode's read at the uncarried address
+  (`abs,X`, `abs,Y` and `(zp),Y` loads across a page, every such store or read-modify-write).
+  The zero-page indexed modes' reads of the unindexed address are not modelled and never hit. A read-modify-write of an I/O register gives two write hits, the dummy write
+  of the old byte (`dummy=True`) and the real write; one of RAM gives one, the real write:
+  the RAM dummy write is not modelled.
+- A hit is a `vagrant_moses.machine.Stop`: `reason` `"watch"`, `pc` the accessing
+  instruction's (for an interrupt sequence's pushes and vector reads, the pc it pushes),
+  `addr`, `value` the byte read or written, `old` the byte a write replaces (`None` for a read;
+  an I/O register's as a read just before would return it, the RAM byte under SID and the
+  expansion areas), `target` the watchpoint's id, `cycle` the cycle of the access's own bus
+  cycle, `dummy` as above. An access meeting several watchpoints hits once, for the one set
+  first.
+- The run stops at the **next decode after the access**, the instruction boundary every hook
+  stop uses: the accessing instruction completes (all its writes included) and the next is
+  decoded but not run, `m.mpu.pc` its pc and `m.cycle` one past its opcode fetch. When an
+  interrupt is taken before that decode, the stop is at its handler's first decode, after
+  the entry's pushes. `stop` is set and `last_stop` holds the hit; a run that ends any other
+  way (limit, trap or hook stop) leaves `last_stop` `None`. The decode hook and trap still
+  run at that decode, once. Every hit is a stop of its own: an instruction that makes several
+  (`INC` of a watched byte with `"rw"`, a `JSR` pushing two watched bytes) stops at that one
+  decode once per hit, each later `run` returning at once with the next, oldest first.
+- `cycle` is computed for accesses inside the instruction's execution: the core runs an
+  instruction's RAM accesses together on one of its cycles, not each on its own. Each is
+  placed on its bus cycle by jennings' `access_offset` (the 6510's documented cycle order):
+  cycles already run as they ran, RDY stalls included, later ones counted on (writes do not
+  stall). I/O writes, dummy reads, interrupt pushes and vector reads are checked on the cycle
+  they are made.
+- Watchpoints are checked by a second instance of the run loop, which `Core::run` dispatches
+  to only while one is set (`wp::Watched`, a host with `Host::WATCH`, as the segment profiler's
+  `seg::Profiled`): with none set, a run pays one branch. The first watchpoint set from a hook,
+  while none was, takes effect from the next `run` at the latest. Drive runs (`Bus::run`) stop at a hit as for any
+  hook stop ([drives.md](drives.md)). A clone carries no watchpoints, and driver programs set
+  them aside.
 
 ## SMC recorder
 

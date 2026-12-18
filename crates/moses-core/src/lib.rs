@@ -23,6 +23,7 @@ pub mod sys;
 pub mod trace;
 pub mod vic;
 pub mod wire;
+pub mod wp;
 
 pub use calls::Calls;
 pub use frames::Frames;
