@@ -136,3 +136,39 @@ def test_the_lines_at_t_include_serial_port_edges_past_the_stop():
         d = shifting()
         d.run_until((), until_us=t)
         assert d.lines_at(t) == want
+
+
+def first_serial_edge() -> tuple[int, int]:
+    """The cycle of the serial port's first change of SRQ or DATA on the bus, and the
+    first instruction start after it, from the drive's own traces."""
+    d = shifting()
+    base = d.lines_low & 0b1100
+    d.set_trace(True)
+    d.run(200)
+    tr = d.take_trace()
+    edge = next(int(c) for c, low in tr["lines"] if int(low) & 0b1100 != base)
+    starts = [int(c) for c in tr["inst"]["cycle"]]
+    return edge, next(c for c in starts if c > edge)
+
+
+@pytest.mark.parametrize("dt", [0.0, 0.5, 2.0, 7.25, 40.0])
+def test_a_serial_port_edge_stops_a_run_at_the_next_instruction_start(dt):
+    edge, stop = first_serial_edge()
+    assert shifting().cycles < edge
+    d = shifting()
+    assert d.run_until(("srq", "data"))[:2] == ("changed", stop)
+    if dt:
+        d = shifting()
+        until = d.now_us + (stop - d.cycles) / d.hz * 1e6 + dt
+        assert d.run_until(("srq", "data"), until_us=until)[:2] == ("changed", stop)
+
+
+def test_stepping_one_cycle_at_a_time_reports_a_serial_port_edge():
+    _, stop = first_serial_edge()
+    d = shifting()
+    while True:
+        why, cycle, _ = d.run_until(("srq", "data"), limit=1)
+        if why == "changed":
+            break
+        assert why == "limit" and cycle < stop
+    assert cycle == stop
