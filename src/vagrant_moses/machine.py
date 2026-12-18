@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Optional, Tuple
 
+from . import digest as _digest
+from . import iec
 from . import memmap as mm
 from .bus import Bus
 from .c64 import poweron_ram
@@ -379,6 +381,10 @@ class Machine(Bus, Inputs):
         self.cia2.reset()
         self.vic.reset()
 
+    def attach_drive(self, unit=8, model="1541", disk=None, rom=None):
+        """Disk drives run on the native machine only (``vagrant_moses.drive.attach``)."""
+        raise NotImplementedError("disk drives need the native backend")
+
     @staticmethod
     def from_vsf(data, ram, regs, roms=None, sids=None, backend=None):
         """A machine resumed from VICE snapshot ``data`` (:func:`~vagrant_moses.vsf.machine`):
@@ -422,6 +428,20 @@ class Machine(Bus, Inputs):
         out.bits = -1
         out.remap()
         return out
+
+    def digest(self) -> bytes:
+        """A 16-byte digest of the machine's whole state, the cycle aside (``docs/native.md``,
+        Digest): equal on both backends for the same state."""
+        return _digest.digest(self)
+
+    def canonical_state(self) -> bytes:
+        """The canonical bytes :meth:`digest` hashes (``docs/native.md``, Digest)."""
+        return _digest.canonical(self)
+
+    @staticmethod
+    def digest_bytes(data) -> bytes:
+        """The digest of ``data`` as :meth:`digest` hashes canonical bytes."""
+        return _digest.hash_bytes(data)
 
     @property
     def cycle(self) -> int:
@@ -502,8 +522,13 @@ class Machine(Bus, Inputs):
                 value = dev.read(self.sched.time(PHI1), addr & 0x1F)
         elif page < 0xDC:
             value = self.colour[addr & 0x3FF]
+        elif page == 0xDC:
+            value = self.cia1.read(addr)
         else:
-            value = (self.cia1 if page == 0xDC else self.cia2).read(addr)
+            value = self.cia2.read(addr)
+            if not addr & 0x0F:
+                regs = self.cia2.regs
+                value = value & 0x3F | iec.loopback(regs[0] | ~regs[2])
         self.last_read = value
         if self._obs:
             self._obs(addr, value, False)

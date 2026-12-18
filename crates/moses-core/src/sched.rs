@@ -145,6 +145,15 @@ impl Sched {
             .collect()
     }
 
+    /// The queue in firing order as its length (`u8`) then `(event, trigger - now)` each.
+    pub fn put_queue(&self, out: &mut Vec<u8>) {
+        (self.len as u8).put(out);
+        for &e in &self.queue[..self.len] {
+            e.put(out);
+            (self.trigger[e as usize] - self.now).put(out);
+        }
+    }
+
     /// The scheduler's whole state as bytes ([`Sched::load`] puts it back).
     pub fn save(&self, out: &mut Vec<u8>) {
         self.now.put(out);

@@ -6,6 +6,8 @@
 //! it runs, other threads are refused and only a hook (which is handed the core the run
 //! loop paused) may touch the machine.
 
+mod drive;
+
 use std::cell::UnsafeCell;
 use std::ffi::{c_int, c_void};
 use std::ptr;
@@ -103,6 +105,11 @@ impl Drop for Claim<'_> {
 struct CorePtr(*mut Core);
 // SAFETY: the pointee outlives the detached run, which the caller joins.
 unsafe impl Send for CorePtr {}
+
+/// The machine's bus, moved into a detached run as [`CorePtr`] is.
+struct BusPtr(*mut Option<moses_core::bus::Bus>);
+// SAFETY: as for `CorePtr`.
+unsafe impl Send for BusPtr {}
 
 #[derive(Default)]
 struct Hooks {
@@ -344,6 +351,10 @@ pub struct Machine {
     active: AtomicPtr<Core>,
     ntsc: bool,
     views: Mutex<[Option<Py<Memory>>; 6]>,
+    /// The serial bus and the drives on it, once one is attached.
+    bus: UnsafeCell<Option<moses_core::bus::Bus>>,
+    /// The unit number of each drive on the bus, in core order.
+    units: UnsafeCell<Vec<u8>>,
 }
 
 // SAFETY: every access holds the GIL; while a run is detached, `owner` refuses all threads
@@ -522,7 +533,23 @@ impl Machine {
             active: AtomicPtr::new(ptr::null_mut()),
             ntsc,
             views: Default::default(),
+            bus: UnsafeCell::new(None),
+            units: UnsafeCell::new(Vec::new()),
         }
+    }
+
+    /// The drive attached as `unit`, while no run holds the bus.
+    #[allow(clippy::mut_from_ref)]
+    fn attached(&self, unit: u8) -> PyResult<&mut moses_core::drive::Drive> {
+        self.core()?;
+        // SAFETY: `core` refuses while a run holds the machine; reached under the GIL.
+        let (bus, units) = unsafe { (&mut *self.bus.get(), &*self.units.get()) };
+        let i = units
+            .iter()
+            .position(|&u| u == unit)
+            .ok_or_else(|| PyValueError::new_err(format!("no drive {unit}")))?;
+        let peer = bus.as_mut().expect("units are on the bus").peers[i].as_any();
+        Ok(peer.downcast_mut().expect("a drive"))
     }
 
     /// The hook a port write dispatches to, once the write is made.
@@ -677,6 +704,25 @@ impl Machine {
     /// again there first.
     fn moved(&self) -> PyResult<bool> {
         Ok(self.core()?.moved())
+    }
+
+    /// A 16-byte digest of the machine's whole state, the cycle aside (docs/native.md, Digest).
+    fn digest<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let d = moses_core::digest::digest(self.core()?);
+        Ok(PyBytes::new(py, &d.to_le_bytes()))
+    }
+
+    /// The canonical bytes `digest` hashes (docs/native.md, Digest).
+    fn canonical_state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let mut out = Vec::new();
+        moses_core::digest::canonical(self.core()?, &mut out);
+        Ok(PyBytes::new(py, &out))
+    }
+
+    /// The digest of `data` as `digest` hashes canonical bytes: 16 bytes, little-endian.
+    #[staticmethod]
+    fn digest_bytes<'py>(py: Python<'py>, data: &[u8]) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &moses_core::digest::hash(data).to_le_bytes())
     }
 
     #[getter]
@@ -1032,10 +1078,16 @@ impl Machine {
         host.hooks = me.hooks().clone_ref(py);
         // SAFETY: claimed above; the claim is dropped only after the run returns.
         let core = CorePtr(unsafe { &mut **me.core.get() });
+        // SAFETY: as for the core: the bus is reached only under the claim.
+        let bus = BusPtr(unsafe { &mut *me.bus.get() });
         let err = py.detach(|| {
-            let core = core;
-            // SAFETY: as above; the pointee outlives this closure.
-            unsafe { &mut *core.0 }.run(&mut host, limit);
+            let (core, bus) = (core, bus);
+            // SAFETY: as above; the pointees outlive this closure.
+            let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
+            match bus {
+                Some(bus) => bus.run(core, &mut host, limit),
+                None => core.run(&mut host, limit),
+            }
             host.err.take()
         });
         err.map_or(Ok(()), Err)
@@ -1050,6 +1102,10 @@ impl Machine {
     fn clone(slf: &Bound<'_, Self>) -> PyResult<Py<Machine>> {
         let me = slf.get();
         let _claims = me.claim()?;
+        // SAFETY: claimed above.
+        if unsafe { &*me.bus.get() }.is_some() {
+            return Err(PyRuntimeError::new_err("a machine with drives attached"));
+        }
         // SAFETY: claimed above, so no run or hook holds the core.
         let mut core = unsafe { &*me.core.get() }
             .fork()
@@ -1337,6 +1393,116 @@ impl Machine {
         py.import("vagrant_moses.vsf")?
             .getattr("machine")?
             .call((data, ram, regs), Some(&kwargs))
+    }
+
+    /// Attach a 1541 or 1571 as `unit` (see `vagrant_moses.drive.attach`).
+    #[pyo3(signature = (unit=8, model="1541", disk=None, rom=None))]
+    fn attach_drive<'py>(
+        slf: &Bound<'py, Self>,
+        unit: u8,
+        model: &str,
+        disk: Option<&Bound<'py, PyAny>>,
+        rom: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<()> {
+        slf.py()
+            .import("vagrant_moses.drive")?
+            .getattr("attach")?
+            .call1((slf, unit, model, disk, rom))?;
+        Ok(())
+    }
+
+    /// Put a drive on the serial bus: `model`'s `rom` as `unit`, the disk's tracks given
+    /// as `vagrant_moses._core.Drive` takes them.
+    #[pyo3(signature = (model, rom, unit, tracks=None, rpm=300.0, seed=0, write_protect=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn _attach_drive(
+        &self,
+        model: &str,
+        rom: &[u8],
+        unit: u8,
+        tracks: Option<Vec<drive::TrackArg<'_>>>,
+        rpm: f64,
+        seed: u64,
+        write_protect: bool,
+    ) -> PyResult<()> {
+        let _claims = self.claim()?;
+        // SAFETY: claimed above, so no run holds the bus.
+        let (bus, units) = unsafe { (&mut *self.bus.get(), &mut *self.units.get()) };
+        if units.contains(&unit) {
+            return Err(PyValueError::new_err(format!("unit {unit} is attached")));
+        }
+        let disk = drive::disk_in(tracks, rpm, seed, write_protect);
+        let d = moses_core::drive::Drive::new(drive::model_of(model)?, rom, unit, disk)
+            .map_err(PyValueError::new_err)?;
+        let (hz, quantum) = if self.ntsc {
+            (1_022_727, 263 * 65)
+        } else {
+            (985_248, 312 * 63)
+        };
+        let next = match bus.take() {
+            Some(b) => b.with(Box::new(d)),
+            None => moses_core::bus::Bus::new(hz, vec![Box::new(d)], quantum),
+        }
+        .map_err(PyRuntimeError::new_err)?;
+        *bus = Some(next);
+        units.push(unit);
+        Ok(())
+    }
+
+    /// The unit numbers of the drives attached, in the order attached.
+    #[getter]
+    fn drives(&self) -> Vec<u16> {
+        // SAFETY: read under the GIL; only an attach, under its claim, changes it.
+        unsafe { &*self.units.get() }
+            .iter()
+            .map(|&u| u.into())
+            .collect()
+    }
+
+    /// The serial bus lines held low now, one bit per line number (`vagrant_moses.iec`).
+    #[getter]
+    fn iec_low(&self) -> PyResult<u32> {
+        let core = self.core()?;
+        // SAFETY: as for `drives`.
+        Ok(match unsafe { &*self.bus.get() } {
+            Some(bus) => bus.low(core),
+            None => moses_core::bus::held(core.s.cia[1].pa_pins()),
+        })
+    }
+
+    /// `n` bytes of drive `unit`'s memory from `addr`, as its CPU reads them.
+    fn drive_read<'py>(
+        &self,
+        py: Python<'py>,
+        unit: u8,
+        addr: u16,
+        n: usize,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let d = self.attached(unit)?;
+        let bytes: Vec<u8> = (0..n)
+            .map(|i| d.peek(addr.wrapping_add(i as u16)))
+            .collect();
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// Write `data` into drive `unit`'s memory from `addr`.
+    fn drive_write(&self, unit: u8, addr: u16, data: &[u8]) -> PyResult<()> {
+        let d = self.attached(unit)?;
+        for (i, &v) in data.iter().enumerate() {
+            d.poke(addr.wrapping_add(i as u16), v);
+        }
+        Ok(())
+    }
+
+    /// Drive `unit`'s PC, A, X, Y, SP, P and cycle count.
+    fn drive_cpu(&self, unit: u8) -> PyResult<(u16, u8, u8, u8, u8, u8, u64)> {
+        let c = self.attached(unit)?.cpu();
+        Ok((c.pc, c.a, c.x, c.y, c.sp, c.p(), c.cycles))
+    }
+
+    /// Drive `unit`'s disk as `vagrant_moses._core.Drive.disk` gives it.
+    fn _drive_disk<'py>(&self, py: Python<'py>, unit: u8) -> PyResult<drive::DiskOut<'py>> {
+        Ok(drive::disk_out(py, self.attached(unit)?))
     }
 
     /// Fetch the opcode at `pc` on the current cycle with these registers, between
@@ -2136,11 +2302,17 @@ fn op(t: &Bound<'_, PyTuple>, marker: Option<u16>) -> PyResult<Op> {
                 }
                 (Watch::Set(watch.into()), Watch::Set(target.into()))
             };
+            let limit = if t.len() > 5 && n(5)? >= 0 {
+                Some(src(n(5)?, n(6)?)?)
+            } else {
+                None
+            };
             Op::Run {
                 watch,
                 target,
                 n: src(n(2)?, n(3)?)?,
                 here: n(4)? != 0,
+                limit,
             }
         }
         "LD" => {
@@ -2654,6 +2826,7 @@ impl Chip {
 
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    drive::register(m)?;
     m.add_class::<Machine>()?;
     m.add_class::<Memory>()?;
     m.add_class::<Registers>()?;

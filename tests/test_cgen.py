@@ -428,6 +428,8 @@ def mos_build(name, c, h):
 
 def c64_run(prg, syms, song, frames):
     """``(calls, mpu, mem)``: the PRG's SID writes per call on :func:`flat_mpu`."""
+    # pylint: disable-next=import-outside-toplevel
+    from jennings.devices.mpu6502 import Breakpoints
     from vagrant_moses.cpu import flat_mpu  # pylint: disable=import-outside-toplevel
 
     ram = bytearray(poweron_ram())
@@ -439,10 +441,12 @@ def c64_run(prg, syms, song, frames):
     calls = [[]]
     mem.subscribe_to_write(SID, lambda a, v: calls[-1].append(("w", a, v)))
     mpu.pc = syms["_start"]
-    assert mpu.run_until(max_cycles=100_000, stop_pcs=[syms["main"]]) == "pc"
+    assert mpu.run_until(max_cycles=100_000, breaks=Breakpoints([syms["main"]])) == "pc"
     mem[syms["song_number"]] = song
     for _ in range(frames + 1):
-        reason = mpu.run_until(max_cycles=1_000_000, stop_pcs=[syms["frame_wait"]])
+        reason = mpu.run_until(
+            max_cycles=1_000_000, breaks=Breakpoints([syms["frame_wait"]])
+        )
         if reason != "pc":
             return calls, mpu, mem
         calls.append([])

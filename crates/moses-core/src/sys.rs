@@ -136,6 +136,8 @@ pub struct Sys {
     pub seg: Option<Box<Segs>>,
     /// Inputs the run loop applies at their cycles.
     pub inputs: Inputs,
+    /// The serial bus's wires, while a [`crate::bus::Bus`] runs the machine.
+    pub iec: Option<crate::bus::Iec>,
 }
 
 impl Sys {
@@ -170,6 +172,7 @@ impl Sys {
             rec,
             seg,
             inputs,
+            iec: _,
         } = self;
         if rec.is_some() {
             return None;
@@ -220,6 +223,7 @@ impl Sys {
             rec: None,
             seg: seg.as_ref().map(|g| Box::new(g.spawn())),
             inputs: inputs.clone(),
+            iec: None,
         })
     }
 
@@ -385,9 +389,18 @@ impl Sys {
             }
         } else if page < 0xDC {
             self.colour[(addr & 0x3FF) as usize]
+        } else if page == 0xDC {
+            if addr & 0x0F == 0x0D {
+                self.srq_poll();
+            }
+            self.cia[0].read(addr, &mut self.sched, &mut self.ln)
         } else {
-            let cia = &mut self.cia[(page != 0xDC) as usize];
-            cia.read(addr, &mut self.sched, &mut self.ln)
+            let v = self.cia[1].read(addr, &mut self.sched, &mut self.ln);
+            if addr & 0x0F == 0 {
+                v & 0x3F | self.serial_in()
+            } else {
+                v
+            }
         };
         self.last_read = value;
         value
@@ -419,6 +432,30 @@ impl Sys {
         } else {
             let cia = &mut self.cia[(page != 0xDC) as usize];
             cia.write(addr, value, &mut self.sched, &mut self.ln);
+            if page == 0xDD && addr & 0x0D == 0 {
+                let (out, t) = (self.cia[1].pa_pins(), self.sched.now >> 1);
+                if let Some(iec) = self.iec.as_mut() {
+                    iec.drive(out, t);
+                }
+            }
+        }
+    }
+
+    /// CIA 2's PA6 (CLK) and PA7 (DATA) as the bus sets them now.
+    pub fn serial_in(&self) -> u8 {
+        match &self.iec {
+            Some(iec) => iec.read(self.sched.now >> 1),
+            None => crate::bus::loopback(self.cia[1].pa_pins()),
+        }
+    }
+
+    /// Sample SRQ into CIA 1's FLAG.
+    pub fn srq_poll(&mut self) {
+        let t = self.sched.now >> 1;
+        if let Some(iec) = self.iec.as_mut() {
+            if iec.srq_fell(t) {
+                self.cia[0].flag(&mut self.sched, &mut self.ln);
+            }
         }
     }
 

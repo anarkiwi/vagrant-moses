@@ -456,11 +456,12 @@ def compare(seed: int, cycles: int, logged: bool = False) -> Optional[str]:
     )
 
 
-def _probe(seed: int, cycles: int):
-    """``(start, pcs decoded, cut)`` of program ``seed`` run natively with no trap: the
-    pcs in decode order up to ``cut``, the cycle of its first risky fetch (or the end).
-    """
-    machine = _machine(seed, "native", vm.NativeSid("6581", Sid().read), None)
+def _probe(seed: int, cycles: int, reu: Optional[int] = None, logged: bool = True):
+    """``(start, pcs decoded, cut)`` of program ``seed`` run natively with no trap (an REU
+    of ``reu`` KiB, a NativeSid if ``logged`` else a device): the pcs in decode order up to
+    ``cut``, the cycle of its first risky fetch (or the end)."""
+    dev = vm.NativeSid("6581", Sid().read) if logged else Sid()
+    machine = _machine(seed, "native", dev, reu)
     start = load(machine, seed)
     pcs = []
 
@@ -537,4 +538,42 @@ def program_divergence(seed: int, cycles: int, forks: int = 3) -> Optional[str]:
     for name, x, y in zip(("forks", "fork states", "program", "state"), *got):
         if x != y:
             return f"{name} differ"
+    return None
+
+
+def _first_byte_diff(a: bytes, b: bytes) -> str:
+    at = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    return f"canonical bytes differ at {at} (lengths {len(a)}, {len(b)})"
+
+
+def digest_divergence(
+    seed: int, cycles: int, logged: bool = False, points: int = 4
+) -> Optional[str]:
+    """Run program ``seed`` with no trap on both backends, stopping at ``points`` cycles
+    before its first risky fetch; ``None`` if their canonical states and digests agree
+    at each."""
+    reu = 128 if seed & 1 else None
+    start, _, cut = _probe(seed, cycles, reu, logged)
+    stops = sorted({start + (cut - start) * (k + 1) // points for k in range(points)})
+    machines = {}
+    for backend in ("python", "native"):
+        dev = Sid()
+        if logged:
+            dev = (PyNativeSid if backend == "python" else vm.NativeSid)(
+                "6581", dev.read
+            )
+        machine = _machine(seed, backend, dev, reu)
+        load(machine, seed)
+        machines[backend] = machine
+    python, native = machines["python"], machines["native"]
+    for stop in stops:
+        _run(python, stop)
+        _run(native, stop)
+        if python.t != native.t:
+            return f"cycles {python.t} vs {native.t}"
+        a, b = python.canonical_state(), native.canonical_state()
+        if a != b:
+            return f"at cycle {python.t}: {_first_byte_diff(a, b)}"
+        if python.digest() != native.digest():
+            return f"at cycle {python.t}: digests differ over equal canonical bytes"
     return None

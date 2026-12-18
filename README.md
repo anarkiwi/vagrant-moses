@@ -68,12 +68,13 @@ vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $lo
 
 ## Docs
 
-- [The machine model: memory map, bus, ROMs, chips, machine, REU, VICE snapshots, KERNAL and IRQ dispatch](docs/c64.md)
+- [The machine model: memory map, bus, ROMs, chips, machine, REU, VICE snapshots, KERNAL (boot, load, typing) and IRQ dispatch](docs/c64.md)
 - [Devices: the libresidfp SID, canonical device state, external inputs and the jennings device](docs/devices.md)
-- [The native machine: Rust port, hooks, clone, driver programs and batched forks, the segment profiler, the SMC recorder, native call queue and interrupt frames with budgets, threading, verification](docs/native.md)
+- [The native machine: Rust port, hooks, clone, state digest, driver programs and batched forks, the segment profiler, the SMC recorder, native call queue and interrupt frames with budgets, threading, verification](docs/native.md)
 - [SID write order and hard restart: event patterns, the order cover, the settled hard restart](docs/sidorder.md)
 - [C64 programs as C: the I/O model and host over deity-informant's 6502 → C translator](docs/cgen.md)
 - [The C64 host of deity-informant's lifter: devices, machine description, oracle, checks, SMC scenarios](docs/lift.md)
+- [1541 and 1571 drives: Python and Rust API, tracks, bus lines, what is modelled, differences from nybulah](docs/drives.md)
 - [Hardware register names: SID, VIC-II, CIA1, CIA2 and the 1541/1571/1581 drives' chips and job queue](docs/regnames.md)
 - [Release media: nested containers, disk geometries, tapes, charsets, and the CLI](docs/media.md)
 

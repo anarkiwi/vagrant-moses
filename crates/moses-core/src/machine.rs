@@ -16,6 +16,7 @@ use crate::seg::{self, Profiled, END_EVENT, END_IRQ};
 use crate::smc;
 use crate::sys::{BusRef, Host, SidDev, Sys, RAM};
 use crate::vic::Vic;
+use crate::wire::Wire;
 
 // Entry kinds of libsidplayfp's per-opcode cycle tables; those below `R` write.
 pub const W: u8 = 0;
@@ -179,6 +180,7 @@ impl Core {
             rec: None,
             seg: None,
             inputs: Inputs::default(),
+            iec: None,
         };
         s.remap();
         let mut layouts = cfg.layouts;
@@ -339,6 +341,24 @@ impl Core {
         v
     }
 
+    /// The registers and the cycle sequencer as canonical bytes (`docs/native.md`, Digest):
+    /// a `BRK` opcode's layout counts as the interrupt sequence's, which it equals.
+    pub fn canon_cpu(&self, out: &mut Vec<u8>) {
+        let c = &self.cpu;
+        [c.a, c.x, c.y, c.sp, c.p()].put(out);
+        c.pc.put(out);
+        let layout = if self.layout == 0 {
+            BRK_LAYOUT
+        } else {
+            self.layout
+        };
+        (layout as u16).put(out);
+        [self.idx, self.base, self.exec_at].put(out);
+        [self.rmw, self.taken, self.cross].put(out);
+        [self.op_pc, self.dummy, self.vec_addr, self.target].put(out);
+        [self.d1x1, self.jammed].put(out);
+    }
+
     /// `machine[addr] = value` from the host.
     pub fn poke(&mut self, addr: u16, value: u8) {
         self.s.wr(addr, value);
@@ -350,6 +370,12 @@ impl Core {
 
     /// Fetch the opcode at PC (`fetchNextOpcode`) and lay out its cycles.
     fn decode<H: Host>(&mut self, h: &mut H) {
+        if let Some(iec) = &self.s.iec {
+            iec.started(self.t);
+            if self.s.cia[0].icr_mask() & 0x10 != 0 {
+                self.s.srq_poll();
+            }
+        }
         let mut regs = None;
         if H::SEG {
             let pc = self.cpu.pc;
@@ -475,6 +501,9 @@ impl Core {
                 if let Some(g) = self.s.seg.as_deref_mut() {
                     g.interrupt(seg::regs(&self.cpu), self.t);
                 }
+            }
+            if let Some(iec) = &self.s.iec {
+                iec.started(self.t);
             }
             self.s.look(h, self.cpu.pc);
             self.layout = BRK_LAYOUT;
@@ -711,6 +740,17 @@ impl Core {
         } else {
             self.cycles(h, limit);
         }
+    }
+
+    /// Whether the CPU stands at an instruction's first cycle: its opcode fetched on the
+    /// cycle before `t`, nothing else of it run.
+    pub fn boundary(&self) -> bool {
+        self.idx == 0
+    }
+
+    /// The cycle the next instruction to run starts on: its opcode fetch.
+    pub fn start(&self) -> i64 {
+        self.t - self.boundary() as i64
     }
 
     /// Whether the host moved `pc` since the CPU stopped at a decode.

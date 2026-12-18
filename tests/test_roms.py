@@ -287,7 +287,12 @@ def test_local_rom_dirs_order(monkeypatch, tmp_path):
     monkeypatch.setattr(roms, "VICE_DIRS", ("~/vice",))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("C64_ROMS", "/a" + os.pathsep + "/b")
-    assert roms.local_rom_dirs() == [Path("/a"), Path("/b"), tmp_path / "vice"]
+    assert roms.local_rom_dirs() == [
+        Path("/a"),
+        Path("/b"),
+        tmp_path / "vice",
+        tmp_path / "DRIVES",
+    ]
 
 
 def _word(mem, a):
@@ -346,3 +351,20 @@ def test_basic_routines_include_the_vectored_bodies(mem):
         mm.BASIC_BASE <= a < 0xC000 or 0xE000 <= a < 0xE4D3 for a in BASIC_ROUTINES
     )
     assert all(0xE4D3 <= a for a in KERNAL_ROUTINES)
+
+
+def test_drive_rom_fetches_verifies_and_refuses(monkeypatch, tmp_path):
+    """Drive ROMs come from their pinned URL, verified; unknown and offline ones raise."""
+    data = bytes(range(256)) * 64
+    spec = roms.DRIVE_ROMS["dos1541"]
+    digest = hashlib.sha256(data).hexdigest()
+    monkeypatch.setitem(roms.DRIVE_ROMS, "dos1541", spec._replace(sha256=digest))
+    urls = []
+    monkeypatch.setattr(roms, "_download", lambda url, **_kw: urls.append(url) or data)
+    assert roms.drive_rom("1541", cache_dir=tmp_path) == data
+    assert urls == [spec.url] and "/DRIVES/" in spec.url
+    with pytest.raises(RomFetchError, match="no DOS ROM"):
+        roms.drive_rom("1581")
+    monkeypatch.setattr(roms, "_download", _offline)
+    with pytest.raises(RomFetchError, match="unavailable"):
+        roms.drive_rom("1571", cache_dir=tmp_path)

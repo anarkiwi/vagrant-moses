@@ -53,12 +53,14 @@ pub enum Op {
         down: bool,
     },
     /// Run until `n` more decodes at a pc in `target` (`watch` is `target` and the marker);
-    /// with `here`, none when parked at a pc in `target` already.
+    /// with `here`, none when parked at a pc in `target` already. With `limit`, the program
+    /// ends ([`ST_LIMIT`]) after that many cycles without them.
     Run {
         watch: Watch,
         target: Watch,
         n: Src,
         here: bool,
+        limit: Option<Src>,
     },
     /// `r = mem[addr + idx]` in view `mode` ([`LD_CPU`], [`LD_RAM`], [`LD_IO`]).
     Ld {
@@ -114,7 +116,8 @@ pub const ST_BUDGET: u8 = 1;
 pub const ST_JAM: u8 = 2;
 pub const ST_OPS: u8 = 3;
 pub const ST_FAULT: u8 = 4;
-pub const STATUSES: [&str; 5] = ["halt", "budget", "jam", "ops", "fault"];
+pub const ST_LIMIT: u8 = 5;
+pub const STATUSES: [&str; 6] = ["halt", "budget", "jam", "ops", "fault", "limit"];
 pub const REGS: usize = 16;
 
 /// A validated program: ops, the cycle budget, the frame marker and the op budget.
@@ -143,7 +146,8 @@ impl Prog {
         let ok = ops.iter().all(|op| match *op {
             Op::KeyR { r, .. } | Op::Frames(r) | Op::Out(r) => reg(r),
             Op::Key { row, col, .. } => row < 8 && col < 8,
-            Op::Run { n, .. } | Op::Halt(n) => src(n),
+            Op::Run { n, limit, .. } => src(n) && limit.is_none_or(src),
+            Op::Halt(n) => src(n),
             Op::Ld { r, idx, mode, .. } => reg(r) && idx.is_none_or(reg) && mode <= LD_IO,
             Op::Alu { d, s, .. } => reg(d) && src(s),
             Op::Cyc { lo, hi } => reg(lo) && reg(hi),
@@ -173,9 +177,14 @@ pub fn peek_io(s: &Sys, addr: u16) -> Option<u8> {
         0xD8..=0xDB => s.colour[(addr & 0x3FF) as usize],
         0xDC | 0xDD => {
             let (mut sched, mut ln) = copies();
-            s.cia[(addr >> 8 != 0xDC) as usize]
+            let v = s.cia[(addr >> 8 != 0xDC) as usize]
                 .clone()
-                .read(addr, &mut sched, &mut ln)
+                .read(addr, &mut sched, &mut ln);
+            if addr >> 8 == 0xDD && addr & 0x0F == 0 {
+                v & 0x3F | s.serial_in()
+            } else {
+                v
+            }
         }
         _ => return None,
     })
@@ -294,14 +303,16 @@ pub fn run<H: Host>(core: &mut Core, h: &mut H, prog: &Prog) -> Outcome {
                 target,
                 n,
                 here,
+                limit: cap,
             } => {
                 let n = val(*n, &reg);
                 if n == 0 || *here && core.parked && !core.moved() && target.contains(core.cpu.pc) {
                     continue;
                 }
+                let cap_at = cap.map_or(limit, |c| core.t.saturating_add(val(c, &reg) as i64));
                 core.watch = watch.clone();
                 (d.target, d.left) = (target, n);
-                core.run(&mut d, limit);
+                core.run(&mut d, limit.min(cap_at));
                 d.target = &none;
                 if d.h.failed() {
                     break (ST_HALT, 0);
@@ -310,7 +321,12 @@ pub fn run<H: Host>(core: &mut Core, h: &mut H, prog: &Prog) -> Outcome {
                     break (ST_JAM, pc as u32 - 1);
                 }
                 if d.left != 0 {
-                    break (ST_BUDGET, pc as u32 - 1);
+                    let status = if cap.is_some() && cap_at <= limit {
+                        ST_LIMIT
+                    } else {
+                        ST_BUDGET
+                    };
+                    break (status, pc as u32 - 1);
                 }
             }
             &Op::Ld { r, addr, idx, mode } => {

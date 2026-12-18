@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vagrant-moses"
-version = "0.35.0"
+version = "0.36.0"
 description = "Standalone C64 machine model: memory map, banked bus and ROMs, VIC-II and CIAs over a two-phase scheduler, a cycle-exact 6510 machine, KERNAL traps, IRQ dispatch, and native d64/d71/d81/t64 media extraction"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -46,7 +46,7 @@ dev = [
     "tqdm>=4",
     # tools/mtrace.py's instruction text; dejennings depends on vagrant-moses, so dev only.
     "dejennings>=0.1.2",
-    "jennings>=0.40.0",
+    "jennings>=0.43.1",
     "awhbitahl>=0.7.0",
     "cloudchaymber>=0.13.0",
     "numpy>=1.23",
