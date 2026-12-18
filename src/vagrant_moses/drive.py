@@ -46,6 +46,14 @@ def _cells(a) -> np.ndarray:
     return np.ascontiguousarray(np.asarray(a, np.uint8) != 0, np.uint8)
 
 
+def _keyed(tracks, kind, make) -> dict:
+    """``tracks`` with integer keys, each value a ``kind`` (``make`` builds one from data)."""
+    return {
+        (int(a), int(b)): t if isinstance(t, kind) else make(t)
+        for (a, b), t in tracks.items()
+    }
+
+
 @dataclass
 class Track:
     """A halftrack's cells, one 0/1 each with the index at cell 0, and its weak cells."""
@@ -73,10 +81,7 @@ class Disk:
     write_protect: bool = False
 
     def __post_init__(self):
-        self.tracks = {
-            (int(s), int(h)): t if isinstance(t, Track) else Track(t)
-            for (s, h), t in self.tracks.items()
-        }
+        self.tracks = _keyed(self.tracks, Track, Track)
 
     @classmethod
     def from_image(cls, data_or_path, kind=None, **kw) -> "Disk":
@@ -126,10 +131,7 @@ class MfmDisk:
     write_protect: bool = False
 
     def __post_init__(self):
-        self.tracks = {
-            (int(c), int(h)): t if isinstance(t, MfmTrack) else MfmTrack(*t)
-            for (c, h), t in self.tracks.items()
-        }
+        self.tracks = _keyed(self.tracks, MfmTrack, lambda t: MfmTrack(*t))
 
     @classmethod
     def from_image(cls, data_or_path, kind=None, **kw) -> "MfmDisk":
