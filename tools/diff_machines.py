@@ -1,6 +1,7 @@
 """Run random programs on the Python and native machines and report any divergence, on
-each machine a clone taken halfway that does not end as the original, and random driver
-programs run alone and as forks (``run_forks``) that differ between the machines.
+each machine a clone taken halfway that does not end as the original, canonical states
+(``digest``) that differ between the machines, and random driver programs run alone and as
+forks (``run_forks``) that differ between the machines.
 
 python tools/diff_machines.py --programs 500 --cycles 2000000 --jobs 24 [--sid logged]
 """
@@ -25,6 +26,8 @@ def _one(args):
     for backend in ("python", "native"):
         clone = machine_diff.clone_divergence(seed, cycles, backend, logged)
         why = why or (clone and f"{backend} clone: {clone}")
+    digest = machine_diff.digest_divergence(seed, cycles, logged)
+    why = why or (digest and f"canonical state: {digest}")
     if drive:
         drove = machine_diff.program_divergence(seed, cycles)
         why = why or (drove and f"driver program: {drove}")

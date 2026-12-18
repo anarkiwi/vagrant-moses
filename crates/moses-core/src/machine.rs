@@ -16,6 +16,7 @@ use crate::seg::{self, Profiled, END_EVENT, END_IRQ};
 use crate::smc;
 use crate::sys::{BusRef, Host, SidDev, Sys, RAM};
 use crate::vic::Vic;
+use crate::wire::Wire;
 
 // Entry kinds of libsidplayfp's per-opcode cycle tables; those below `R` write.
 pub const W: u8 = 0;
@@ -337,6 +338,24 @@ impl Core {
         let v = self.s.look(h, addr);
         self.s.flush(h);
         v
+    }
+
+    /// The registers and the cycle sequencer as canonical bytes (`docs/native.md`, Digest):
+    /// a `BRK` opcode's layout counts as the interrupt sequence's, which it equals.
+    pub fn canon_cpu(&self, out: &mut Vec<u8>) {
+        let c = &self.cpu;
+        [c.a, c.x, c.y, c.sp, c.p()].put(out);
+        c.pc.put(out);
+        let layout = if self.layout == 0 {
+            BRK_LAYOUT
+        } else {
+            self.layout
+        };
+        (layout as u16).put(out);
+        [self.idx, self.base, self.exec_at].put(out);
+        [self.rmw, self.taken, self.cross].put(out);
+        [self.op_pc, self.dummy, self.vec_addr, self.target].put(out);
+        [self.d1x1, self.jammed].put(out);
     }
 
     /// `machine[addr] = value` from the host.

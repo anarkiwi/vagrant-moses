@@ -1,8 +1,8 @@
 """A C64 program host with the KERNAL's file and keyboard calls serviced in Python.
 
-:class:`KernalHost` runs a 6510 over a :class:`~vagrant_moses.bus.Bus` and traps
-the real KERNAL jump-table entries, mapping logical files onto a host directory
-as ``host_dir/<device>/<name>``. :func:`sys_addr` finds a BASIC stub's SYS target.
+:class:`KernalHost` traps the real KERNAL's jump table onto files in a host directory;
+:func:`sys_addr` finds a BASIC stub's SYS target; :func:`boot`, :func:`load_prg` and
+:func:`type` boot a real-ROM :class:`~vagrant_moses.machine.Machine`, load and type at it.
 """
 
 from __future__ import annotations
@@ -14,9 +14,24 @@ from typing import Callable, Dict, Optional, Tuple
 
 from . import memmap as mm
 from .bus import Bus
+from .inputs import key_events, petscii
 
 SYS_TOKEN = 0x9E
 ST = 0x90
+#: Zero page: BASIC's TXTTAB, VARTAB, ARYTAB, STREND, FRETOP and MEMSIZ; LOAD's end (EAL).
+TXTTAB, VARTAB, ARYTAB, STREND, FRETOP, MEMSIZ, EAL = (
+    0x2B,
+    0x2D,
+    0x2F,
+    0x31,
+    0x33,
+    0x37,
+    0xAE,
+)
+#: The keyboard buffer, its length (NDX) and its size.
+KEYD, NDX, KEYD_SIZE = 0x0277, 0xC6, 10
+#: The cycles :func:`boot` allows the KERNAL from reset to ``READY.``.
+BOOT_BUDGET = 5_000_000
 #: The screen editor's keyboard wait (Commodore's ``LOOP3``, ``LDA NDX``): where a booted C64
 #: idles at BASIC's ``READY.`` prompt until a key is in the buffer.
 READY = 0xE5CD
@@ -124,6 +139,102 @@ def sys_addr(mem, base: int = 0x0801) -> int:
     raise ValueError(f"no numeric SYS in the BASIC program at ${base:04X}")
 
 
+def place_prg(store, prg, start: Optional[int] = None) -> Tuple[int, int]:
+    """Hand PRG ``prg``'s bytes to ``store(addr, data)`` from ``start`` (default its
+    header address) in runs that do not wrap past ``$FFFF``; ``(start, end)``, ``end``
+    the address after the last byte as LOAD returns it."""
+    prg = bytes(prg)
+    if len(prg) < 2:
+        raise ValueError("a PRG starts with its 2-byte load address")
+    start = prg[0] | prg[1] << 8 if start is None else start
+    body = prg[2:]
+    first = body[: 0x10000 - start]
+    store(start, first)
+    if len(body) > len(first):
+        store(0, body[len(first) :])
+    return start, (start + len(body)) & 0xFFFF
+
+
+def _word(ram, at: int) -> int:
+    return ram[at] | ram[at + 1] << 8
+
+
+def _put_word(ram, at: int, value: int) -> None:
+    ram[at], ram[at + 1] = value & 0xFF, value >> 8 & 0xFF
+
+
+def link_lines(ram) -> None:
+    """Rewrite each BASIC line's link from ``TXTTAB`` on, as BASIC's ``LINKPRG`` does."""
+    line, seen = _word(ram, TXTTAB), set()
+    while ram[(line + 1) & 0xFFFF] and line not in seen:
+        seen.add(line)
+        end = next((y for y in range(5, 0x100) if not ram[(line + y) & 0xFFFF]), None)
+        if end is None:
+            return
+        nxt = (line + end + 1) & 0xFFFF
+        _put_word(ram, line, nxt)
+        line = nxt
+
+
+def boot(machine, budget: int = BOOT_BUDGET):
+    """Reset ``machine`` (real ROMs, power-on) through the reset vector and run it to
+    :data:`READY`; ``machine``. :class:`KernalHostError` if ``budget`` cycles run out first.
+    """
+    # pylint: disable-next=import-outside-toplevel
+    from .program import Program
+
+    vector = machine[mm.CPU_RESET_VECTOR] | machine[mm.CPU_RESET_VECTOR + 1] << 8
+    machine.reset(vector)
+    out = machine.run_program(Program(budget).run_to(READY))
+    if out.status != "halt":
+        raise KernalHostError(f"the KERNAL did not reach READY: {out}")
+    return machine
+
+
+def load_prg(machine, prg) -> int:
+    """Put PRG ``prg`` in RAM at its header address as BASIC's direct-mode ``LOAD"NAME",8,1``
+    leaves it: ``EAL``, ``VARTAB``, ``ARYTAB`` and ``STREND`` at the end, ``FRETOP`` at
+    ``MEMSIZ``, the lines relinked (``LINKPRG``); the end address."""
+    ram = machine.ram
+
+    def store(addr: int, data: bytes) -> None:
+        ram[addr : addr + len(data)] = data
+
+    _, end = place_prg(store, prg)
+    for at in (EAL, VARTAB, ARYTAB, STREND):
+        _put_word(ram, at, end)
+    _put_word(ram, FRETOP, _word(ram, MEMSIZ))
+    link_lines(ram)
+    return end
+
+
+def jiffy(machine) -> int:
+    """The cycles between the KERNAL's keyboard scans: CIA 1 Timer A's period."""
+    return machine.cia1.timer(0)[1] + 1
+
+
+def type_text(machine, text, hold: Optional[int] = None) -> int:
+    """Type ``text`` (ASCII ``str`` or PETSCII ``bytes``, :func:`~vagrant_moses.inputs.petscii`)
+    at ``machine``: into the keyboard buffer when it fits and nothing is scheduled, else as
+    keys held and released ``hold`` cycles each (default two scans); the last release's cycle.
+    """
+    codes = petscii(text)
+    ram, queued = machine.ram, machine.inputs
+    count = ram[NDX]
+    if not queued and count + len(codes) <= KEYD_SIZE:
+        ram[KEYD + count : KEYD + count + len(codes)] = codes
+        ram[NDX] = count + len(codes)
+        return machine.cycle
+    hold = 2 * jiffy(machine) if hold is None else hold
+    start = max([machine.cycle] + [event[0] + hold for event in queued])
+    events = key_events(codes, start, hold, hold)
+    machine.schedule_inputs(events)
+    return events[-1][0]
+
+
+type = type_text  # pylint: disable=redefined-builtin
+
+
 class KernalHostError(RuntimeError):
     """A hosted program ran past its step budget."""
 
@@ -184,11 +295,13 @@ class KernalHost:
         """The default text screen RAM ``$0400-$07FF``."""
         return bytes(self.ram[mm.SCREEN_RAM : mm.SCREEN_RAM + 0x400])
 
+    def _store(self, addr: int, data: bytes) -> None:
+        for i, byte in enumerate(data):
+            self.bus[addr + i] = byte
+
     def load_prg(self, prg: bytes) -> int:
         """Place a PRG at its header address and reset the CPU to start there."""
-        load = prg[0] | prg[1] << 8
-        for i, byte in enumerate(prg[2:]):
-            self.bus[(load + i) & 0xFFFF] = byte
+        load, _ = place_prg(self._store, prg)
         mpu = self.mpu
         mpu.a = mpu.x = mpu.y = mpu.p = 0
         mpu.sp, mpu.pc = 0xFF, load
@@ -386,15 +499,13 @@ class KernalHost:
         if len(data) < 2:
             self._err(FILE_NOT_FOUND)
             return
-        start = mpu.x | mpu.y << 8 if self.lfs[2] == 0 else data[0] | data[1] << 8
-        verify = mpu.a != 0
-        for i, byte in enumerate(data[2:]):
-            addr = (start + i) & 0xFFFF
-            if not verify:
-                bus[addr] = byte
-            elif bus[addr] != byte:
+        start = mpu.x | mpu.y << 8 if self.lfs[2] == 0 else None
+
+        def verify(addr: int, body: bytes) -> None:
+            if any(bus[addr + i] != byte for i, byte in enumerate(body)):
                 self.ram[ST] |= ST_VERIFY
-        end = (start + len(data) - 2) & 0xFFFF
+
+        _, end = place_prg(verify if mpu.a else self._store, data, start)
         mpu.x, mpu.y = end & 0xFF, end >> 8
         self._ok()
 
@@ -413,8 +524,18 @@ class KernalHost:
 
 
 __all__ = [
+    "BOOT_BUDGET",
     "JUMP_TABLE",
+    "KEYD",
+    "NDX",
     "READY",
+    "boot",
+    "jiffy",
+    "link_lines",
+    "load_prg",
+    "place_prg",
+    "type",
+    "type_text",
     "SERVICED",
     "ST",
     "SYS_TOKEN",

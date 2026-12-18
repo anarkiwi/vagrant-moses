@@ -152,6 +152,54 @@ def test_budget_jam_ops_and_fault(backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_run_to_with_a_limit_ends_resumable(backend):
+    m, labels = _load(backend, "a: INC $C000\n  JMP a\nb: NOP")
+    start = m.t
+    o = m.run_program(Program(1000).run_to(labels["b"], limit=300))
+    assert (o.status, o.code, o.cycle, o.reached) == ("limit", 0, start + 300, False)
+    o = m.run_program(Program(200).mov(R[2], 500).run_to(labels["b"], limit=R[2]))
+    assert (o.status, o.code, o.cycle) == ("budget", 1, start + 500)
+    o = m.run_program(Program(1000).run_to(labels["b"], limit=1000))
+    assert (o.status, o.cycle) == ("limit", start + 1500)
+    o = m.run_program(Program(1000).run_to(labels["a"], limit=0))
+    assert o.status == "limit" and o.cycle == start + 1500
+    o = m.run_program(Program(1000).run_to(labels["a"], limit=50).run_to(labels["a"]))
+    assert o.reached and m.mpu.pc == labels["a"]
+    o = m.run_program(Program(1000).run_to(labels["a"], limit=0))
+    assert o.reached and o.cycle == m.t
+    with pytest.raises(ValueError):
+        Program(10).run_to(0, limit=-1)
+
+
+def _split_run(machine, target, limit):
+    """Run to ``target`` in programs of ``limit`` cycles each; the statuses seen."""
+    statuses = []
+    while True:
+        o = machine.run_program(Program(1 << 40).run_to(target, limit=limit))
+        statuses.append(o.status)
+        if o.status != "limit":
+            return statuses
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("seed", range(3))
+def test_a_run_split_by_limits_equals_the_whole_run(backend, seed):
+    _, pcs, _ = md._probe(seed, 150_000, 128)  # pylint: disable=protected-access
+    target = pcs[len(pcs) * 3 // 4]
+    whole = md._machine(
+        seed, backend, md.Sid(), 128
+    )  # pylint: disable=protected-access
+    start = md.load(whole, seed)
+    split = whole.clone()
+    o = whole.run_program(Program(1 << 40).run_to(target))
+    assert o.reached
+    statuses = _split_run(split, target, (o.cycle - start) // 6 + 13 * seed + 1)
+    assert statuses[-1] == "halt" and statuses.count("limit") == len(statuses) - 1 > 0
+    assert md.state(split) == md.state(whole)
+    assert split.digest() == whole.digest()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_the_three_driver_loops(backend):
     m, labels = d.game("angle", backend, angle=250, limit=0x80)
     o = m.run_program(d.steer(labels, 5))

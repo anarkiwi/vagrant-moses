@@ -340,6 +340,7 @@ fn a_program_runs_to_pcs_counts_the_marker_and_forks_agree() {
             target: at(&[0x1005]),
             n: Src::Imm(3),
             here: false,
+            limit: None,
         },
         Op::Frames(1),
         Op::Alu {
@@ -371,6 +372,7 @@ fn a_program_runs_to_pcs_counts_the_marker_and_forks_agree() {
                 target: Watch::All,
                 n: Src::Imm(1 << 20),
                 here: false,
+                limit: None,
             }],
             500,
             None,
@@ -395,6 +397,41 @@ fn a_program_runs_to_pcs_counts_the_marker_and_forks_agree() {
         assert_eq!(f.as_ref().unwrap().t, a.cycle);
     }
     assert!(Prog::new(vec![Op::Jmp(2)], 1, None, 1).is_none());
+    let capped = |n: u32| {
+        Arc::new(
+            Prog::new(
+                vec![Op::Run {
+                    watch: Watch::All,
+                    target: Watch::All,
+                    n: Src::Imm(1 << 20),
+                    here: false,
+                    limit: Some(Src::Imm(n)),
+                }],
+                500,
+                None,
+                100,
+            )
+            .unwrap(),
+        )
+    };
+    let mut f = c.fork().unwrap();
+    let o = prog::run(&mut f, &mut host, &capped(200));
+    assert_eq!((o.status, o.code, o.cycle), (prog::ST_LIMIT, 0, t + 200));
+    let o = prog::run(&mut f, &mut host, &capped(600));
+    assert_eq!((o.status, o.cycle), (ST_BUDGET, t + 700));
+    assert!(Prog::new(
+        vec![Op::Run {
+            watch: Watch::All,
+            target: Watch::All,
+            n: Src::Imm(1),
+            here: false,
+            limit: Some(Src::Reg(16))
+        }],
+        1,
+        None,
+        1
+    )
+    .is_none());
 }
 
 #[test]
@@ -435,6 +472,7 @@ fn segments_key_on_what_they_read_and_forks_fold_into_the_base() {
         target: Watch::All,
         n: Src::Imm(40),
         here: false,
+        limit: None,
     };
     let p = Arc::new(Prog::new(vec![run], 1000, None, 10).unwrap());
     prog::run_forks(&mut c, &[Arc::clone(&p), p], 2, false, |_| Log::default());

@@ -112,6 +112,60 @@ them, so a write through a view the caller holds never reaches another machine. 
 
 A clone is idle and unclaimed, so clones run in parallel threads.
 
+## Digest
+
+`machine.digest()` is a 16-byte digest (little-endian `u128`) of the machine's whole state on
+either backend, the same for the same state: machines with equal digests behave alike from
+here on, and a difference in anything they model gives a different digest (but for hash
+collisions). A clone digests equal to its original. It keys search forks: two forks reached
+at different cycles in the same state digest equal. It is conservative: values the CPU's
+cycle sequencer keeps from an earlier instruction (`dummy`, `taken`, `cross`) count, so two
+machines that differ only there behave alike but digest apart.
+`machine.canonical_state()` is the bytes it hashes, and `Machine.digest_bytes(data)` the hash,
+jennings' `FlatMemory.digest` (`jennings_core::flat::Digest`) over `data` as one span.
+`crates/moses-core/src/digest.rs` builds them natively, `vagrant_moses.digest` from the Python
+machine; `tests/test_digest.py` and `tools/diff_machines.py` check that the two agree.
+
+Neither changes the machine: the VIC-II and both CIAs are brought to the CPU's cycle, as a
+CPU access would bring them, on copies (the native core's scheduler, chips and lines; a clone
+on the Python machine). The SIDs' chips are clocked to it as a read would.
+
+The absolute cycle is left out: no later behaviour depends on it. Every time in the state is
+kept relative to it: scheduled events and inputs, the beam's clock, the CIA timers' pauses and
+ICR access windows, the SID bus's time to live. Machines a whole number of frames apart in the
+same state digest equal and run alike; a cycle apart, their beams differ and so do the digests.
+Left out as well: the ROMs and the SID devices' objects (machines compared share them), the
+event log, the write logs, hooks, watches, the recorder and profiler, and the driver's parked
+flag (`Program` state, not the machine's).
+
+The layout, version 1, all little-endian (`bool` one byte):
+
+| Part | Bytes |
+| --- | --- |
+| header | version `u8` (1), NTSC `bool` |
+| CPU | `a x y sp p` `u8`, `pc` `u16`; the cycle sequencer: layout `u16` (the opcode, 256 for the interrupt sequence, which `BRK` shares), `idx base exec_at` `i32`, `rmw taken cross` `bool`, `op_pc dummy vec_addr target` `u16`, `d1x1 jammed` `bool` |
+| bus | `port_dir port_data last_read` `u8`, open-bus seed `u32`, DMA pending `bool`, pending I/O writes: count `u16`, then `addr u16, value u8` each |
+| lines | `ic i32`, `pin nmi iflag rdy bool`, `cc i32`, `asserted` 4 `bool`, `irq_cause u8`, `irq_count i32`, `nmi_cia restore bool` (`Lines::save`) |
+| VIC-II | `Vic::canon`: NTSC, the 64 registers, sprite DMA (`exp_flop dma u8`, `mc_base mc` 8 `u8`), `irq_flags irq_mask yscroll u8`, `raster_y u16`, `line_cycle u8`, `bad_lines_enabled bad_line raster_cond vblanking bool`, BA `bool`, `raster_clk` minus the CPU's cycle `i64`, then its 3 events |
+| CIA 1, CIA 2 | `Cia::canon` with the ports: `PRA PRB DDRA DDRB SDR CRA CRB`; per timer `counter latch u16, state u32, last_control u8, pb_toggle bool, pause i64` (relative when positive); `new bool, icr idr idr_temp u8, scheduled asserted bool`, the cycles since the last ICR read and write `i64` (capped at 2); its 9 events. Then the 16 registers as written, the 8 key-matrix rows and the 2 joystick bytes |
+| scheduler | count `u8`, then each pending event in firing order: id `u8`, trigger minus now `i64` (half-cycles) |
+| inputs | count `u32`, then each scheduled input in order: cycle minus the CPU's cycle `i64` (0 when due), kind `u8` (key 0, joy 1, restore 2), its arguments as 3 `u8` (zero-padded) |
+| REU | present `bool`; then `size_kb u32`, `status command u8`, `c64 c64_shadow base base_shadow u16`, `bank bank_shadow u8`, `length length_shadow u16`, `int_mask control latch u8`, `armed busy line bool`, `kind u8`, `left u32`, `host u16`, `raddr u32`, `hstep u16`, `rstep u32`, `phase after_write bool`, `delay u8`, `last over tail bool`, `phantom mask value rv u8` |
+| SIDs | count `u8`, then by base: base `u32`, logged `bool`; a `NativeSid` (or any device with `state_bytes`) adds its canonical state's length `u32` and bytes ([devices.md](devices.md)) at the CPU's PHI1 cycle; a Python device adds nothing |
+| padding | zeros to a multiple of 16 bytes |
+| memories | the REU's RAM (if any), the colour RAM (1 KiB), the RAM (64 KiB) |
+
+A chip's events are listed as `(index, trigger - now)` in firing order, padded with `(0xFF, 0)`
+to one slot each (`sched::put_relative`). Event ids: VIC-II 0, badline 1, raster edge 2, IRQ
+clear 3; CIA `n` from `4 + 9n`: timer A, A's skip, timer B, B's skip, interrupt, IDR update,
+IRQ set, IRQ clear, Timer B's cascade tick.
+
+The native digest hashes the memories where they lie, so its cost is about that of jennings'
+`mem.digest` of the 64 KiB RAM, plus the REU's RAM when there is one;
+`tests/test_digest.py::test_digest_timing_is_reported` prints it (`pytest -rP`). The Python
+machine's takes milliseconds and, as it works on a clone, is refused while the machine runs;
+the native machine's may also be taken from a hook.
+
 ## Driver programs
 
 `vagrant_moses.program.Program(budget, marker=None, max_ops=1 << 24)` is a program for a
@@ -133,7 +187,7 @@ once-per-frame pc makes `FRAMES` a frame counter). `max_ops` caps the ops execut
 | `KEYS rows` (`keys`), `KEYS_CLEAR` (`clear`) | CIA 1's matrix = the 8 row bytes (as `keymatrix`); all released |
 | `KEY row col down` (`key`) | hold or release the key at PA line `row`, PB line `col` |
 | `KEYR r down` (`keyr`) | the same for key `r & 63` = `row * 8 + col` |
-| `RUN_TO pcs [leave]` (`run_to`) | run until the CPU is about to execute a pc in `pcs`; nothing when parked at one already, unless `leave` |
+| `RUN_TO pcs [leave] [limit]` (`run_to`) | run until the CPU is about to execute a pc in `pcs`; nothing when parked at one already, unless `leave`. With `limit` (an immediate or a register), the program ends with status `limit` after `limit` cycles without one |
 | `COUNT_TO pc n` (`count_to`) | run until the CPU has been about to execute `pc` `n` more times (`n` = 0: nothing) |
 | `STEP n` (`step`) | run `n` decodes on: `n` instructions (an interrupt entry is not one; its handler's first instruction is) |
 | `LD r addr [idx]` (`ld`) | `r` = the byte at `addr + idx` (16-bit wrap) as the CPU sees it under the live banking, with no side effect; the I/O page as `LDIO` |
@@ -160,9 +214,16 @@ recorder as an arrival there would; a run op does not count the old pc as parked
 backends do this. `n` of `COUNT_TO` and `STEP` may be a register.
 
 `status` is `halt` (`code` the `HALT` code), `budget` (a run op reached `start + budget`;
-`code` its op index), `jam` (the CPU jammed; `code` the run op's index), `ops` (`max_ops`
-executed; `code` the next op's index) or `fault` (an `LD`, `LDIO` or `OUTMEM` met an address
-with no side-effect-free view, the SID and expansion pages under I/O; `code` the address).
+`code` its op index), `limit` (a `RUN_TO` ran its `limit` cycles, ending no later than the
+budget; `code` its op index), `jam` (the CPU jammed; `code` the run op's index), `ops`
+(`max_ops` executed; `code` the next op's index) or `fault` (an `LD`, `LDIO` or `OUTMEM` met
+an address with no side-effect-free view, the SID and expansion pages under I/O; `code` the
+address). `outcome.reached` is `status == "halt"`: every run op reached its target.
+A `budget` or `limit` stop leaves the machine at that cycle, mid-instruction if need be, and
+not parked: a later program (or `run`) continues exactly as if the run had not stopped, so
+`run_to(pcs, limit=n)` repeated until it is not `limit` ends where `run_to(pcs)` does, with
+no clone kept to back out of (`tests/test_program.py`). The cycles a program took are
+`outcome.cycle` minus the machine's cycle before it.
 `cycle` is the machine's cycle at the end, `frames` the marker count, `outputs` the values
 appended, also those before a fault. The trap, decode and port hooks and `arm_at` are set
 aside while the program runs and restored after; `on_event` and `on_io` keep being called.
@@ -510,9 +571,10 @@ comparison at the first such fetch.
 `tests/test_native.py` for the Python surface and hooks, `tests/test_sid.py` for `NativeSid`,
 `tests/test_clone.py` for `clone()` on both backends, `tests/test_program.py` for driver
 programs and `run_forks` on both backends, `tests/test_segments.py` for the segment profiler,
-and six differential programs per SID kind.
+`tests/test_digest.py` for `digest()`, and six differential programs per SID kind.
 `tools/diff_machines.py` also clones each program halfway on both backends and checks the clone
-ends as the original, and runs random driver programs alone and as forks on both backends. For the full gate:
+ends as the original, compares the two backends' canonical states at points of each program,
+and runs random driver programs alone and as forks on both backends. For the full gate:
 
 ```bash
 python tools/diff_machines.py --programs 500 --cycles 2000000 --sid both
