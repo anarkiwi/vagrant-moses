@@ -77,6 +77,7 @@ vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $lo
 - [1541 and 1571 drives: Python and Rust API, tracks, bus lines, what is modelled, differences from nybulah](docs/drives.md)
 - [Hardware register names: SID, VIC-II, CIA1, CIA2 and the 1541/1571/1581 drives' chips and job queue](docs/regnames.md)
 - [Release media: nested containers, disk geometries, tapes, charsets, and the CLI](docs/media.md)
+- [Disk images: D64/D71/D81/G64/NIB/NBZ/P64 to and from drive media, GCR/MFM codecs, track statistics, nybulah names](docs/images.md)
 
 ## Licence
 

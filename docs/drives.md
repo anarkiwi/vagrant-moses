@@ -82,8 +82,9 @@ reads as seeded noise, one revolution at its zone's density. A cell passes the h
 `floor(turns * n + 1e-6)`, `turns = rpm * t / 60e6`; the byte boundary after cell `k`
 comes at `ceil((k / n) * 60e6 / rpm)`. Entering write mode resamples the track to the
 density VIA2 PB5-6 selects (`round(60 * bit_rate(zone) / rpm)` cells, `bit_rate(zone) =
-16e6 / (4 * (16 - zone))`). Image formats (G64, D64, NIB, P64) stay outside: tracks come
-in as cells. `tests/gcr.py` builds GCR tracks and whole 1541 disks for the tests.
+16e6 / (4 * (16 - zone))`). `Disk.from_image`/`to_image` and `MfmDisk.from_image`/`to_image`
+convert disk images ([images.md](images.md)). `tests/gcr.py` builds GCR tracks and whole
+1541 disks for the tests.
 
 ## Lines
 

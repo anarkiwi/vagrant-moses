@@ -78,6 +78,20 @@ class Disk:
             for (s, h), t in self.tracks.items()
         }
 
+    @classmethod
+    def from_image(cls, data_or_path, kind=None, **kw) -> "Disk":
+        """The disk of a D64/D71/G64/G71/NIB/NB2/NBZ/P64 image (bytes or a path);
+        ``kind`` None sniffs it. ``kw``: ``rpm``, ``seed``, ``write_protect``."""
+        from .images import disks  # pylint: disable=import-outside-toplevel
+
+        return _media(disks.load(data_or_path, kind, **kw), cls)
+
+    def to_image(self, kind: str = "g64") -> bytes:
+        """The disk as image bytes: ``d64``, ``d71``, ``g64``, ``nib``, ``nbz``, ``p64``."""
+        from .images import disks  # pylint: disable=import-outside-toplevel
+
+        return disks.from_disk(self, kind)
+
 
 #: :class:`MfmTrack` flag bits: an address mark byte (``$A1``/``$C2`` with a missing clock)
 #: and a byte that reads at random.
@@ -116,6 +130,27 @@ class MfmDisk:
             (int(c), int(h)): t if isinstance(t, MfmTrack) else MfmTrack(*t)
             for (c, h), t in self.tracks.items()
         }
+
+    @classmethod
+    def from_image(cls, data_or_path, kind=None, **kw) -> "MfmDisk":
+        """The disk of a D81 image (bytes or a path), its error bytes as bad sectors."""
+        from .images import disks  # pylint: disable=import-outside-toplevel
+
+        return _media(disks.load(data_or_path, kind, **kw), cls)
+
+    def to_image(self, kind: str = "d81") -> bytes:
+        """The disk as a D81, with error bytes when a sector reads badly."""
+        from .images import disks  # pylint: disable=import-outside-toplevel
+
+        return disks.from_disk(self, kind)
+
+
+def _media(disk, cls):
+    if not isinstance(disk, cls):
+        raise ValueError(
+            f"the image holds a {type(disk).__name__}, not a {cls.__name__}"
+        )
+    return disk
 
 
 def _disk_args(disk: Disk) -> list:

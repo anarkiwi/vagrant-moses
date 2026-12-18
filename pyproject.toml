@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
 authors = [{ name = "Josh Bailey" }]
-keywords = ["c64", "6510", "mos6510", "c64k", "irq", "interrupt", "sid", "retrocomputing", "d64", "d81", "t64"]
+keywords = ["c64", "6510", "mos6510", "c64k", "irq", "interrupt", "sid", "retrocomputing", "d64", "d81", "t64", "g64", "nib", "p64"]
 classifiers = [
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
@@ -25,6 +25,8 @@ vagrant-moses = "vagrant_moses.cli:main"
 
 [project.optional-dependencies]
 cli = ["tqdm>=4"]
+# vagrant_moses.images: disk image codecs, GCR/MFM tracks and track statistics.
+images = ["numba>=0.60", "tqdm>=4"]
 # flat_mpu steps jennings' native 6510; the Python Machine and KernalHost cloudchaymber's P-Code one.
 cpu = ["jennings>=0.39.0", "cloudchaymber>=0.9.0"]
 # vagrant_moses.sidorder judges envelopes with libresidfp.
@@ -44,6 +46,7 @@ lift = [
 ]
 dev = [
     "tqdm>=4",
+    "numba>=0.60",
     # tools/mtrace.py's instruction text; dejennings depends on vagrant-moses, so dev only.
     "dejennings>=0.1.2",
     "jennings>=0.43.1",
@@ -124,3 +127,5 @@ behaviour = true
 
 [tool.pysayme.allow]
 "src/vagrant_moses/machine.py:Machine.dma_read -> src/vagrant_moses/program.py:_peek" = "bus read versus driver-program memory peek"
+"src/vagrant_moses/images/p64.py:_decode_bit -> src/vagrant_moses/images/p64.py:_encode_bit" = "range coder decode and encode halves mirror each other"
+"src/vagrant_moses/images/p64.py:_decode_flag -> src/vagrant_moses/images/p64.py:_encode_flag" = "range coder decode and encode halves mirror each other"

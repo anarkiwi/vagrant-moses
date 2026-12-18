@@ -11,61 +11,50 @@ from typing import Dict, List, Tuple
 
 import numpy as np
 
-GCR = np.array(
-    [0x0A, 0x0B, 0x12, 0x13, 0x0E, 0x0F, 0x16, 0x17]
-    + [0x09, 0x19, 0x1A, 0x1B, 0x0D, 0x1D, 0x1E, 0x15],
-    np.uint8,
+from vagrant_moses.images import d64 as d64fmt
+from vagrant_moses.images.gcr import (
+    GCR_DECODE as DECODE,
+    GCR_ENCODE as GCR,
+    bits_per_revolution,
+    decode_bits,
+    encode_bits as gcr_bits,
+    sectors_per_track,
+    speed_zone,
+    to_bits,
 )
-DECODE = np.full(32, -1, np.int16)
-DECODE[GCR] = np.arange(16)
-SYNC_BYTES = 5
-HEADER_GAP = 9
-GAP = 0x55
+from vagrant_moses.images.sector import (
+    GAP_BYTE as GAP,
+    HEADER_GAP_BYTES as HEADER_GAP,
+    SYNC_BYTES,
+    data_blocks,
+    header_blocks,
+)
+
 TRACKS = 35
 DIR_TRACK = 18
 INTERLEAVE = 10
 DIR_INTERLEAVE = 3
 PRG = 0x82
 PAD = 0xA0
-ZONE_BOUNDARIES = (18, 25, 31)
-SECTORS = (17, 18, 19, 21)
-
-
-def speed_zone(track: int) -> int:
-    """The density zone of whole track ``track`` (3 the fastest)."""
-    return 3 - int(np.searchsorted(ZONE_BOUNDARIES, track, side="right"))
-
-
-def sectors_per_track(track: int) -> int:
-    """Sectors DOS formats on ``track``."""
-    return SECTORS[speed_zone(track)]
+__all__ = ["DECODE", "GCR", "gcr_bits", "speed_zone", "sectors_per_track"]
 
 
 def track_cells(track: int, rpm: float = 300.0) -> int:
     """Cells in one revolution of ``track`` at its zone's density."""
-    rate = 16_000_000 / (4 * (16 - speed_zone(track)))
-    return int(round(rate * 60.0 / rpm))
+    return int(round(bits_per_revolution(speed_zone(track), rpm)))
 
 
 def raw_bits(data) -> np.ndarray:
     """Bytes as cells, MSB first, uncoded."""
-    return np.unpackbits(np.asarray(bytearray(data), np.uint8))
-
-
-def gcr_bits(data) -> np.ndarray:
-    """Bytes GCR-coded: ten cells each, high nibble first."""
-    d = np.asarray(bytearray(data), np.uint8)
-    nib = np.stack((d >> 4, d & 15), axis=-1).reshape(-1)
-    return (GCR[nib][:, None] >> np.arange(4, -1, -1) & 1).astype(np.uint8).ravel()
+    return to_bits(bytes(bytearray(data)))
 
 
 def gcr_decode(cells: np.ndarray) -> bytes:
     """GCR cells (ten per byte) back to bytes; raises on a code GCR never makes."""
-    five = cells[: len(cells) // 10 * 10].reshape(-1, 5) @ (1 << np.arange(4, -1, -1))
-    nib = DECODE[five]
-    if (nib < 0).any():
+    data, valid = decode_bits(np.asarray(cells, np.uint8)[: len(cells) // 10 * 10])
+    if not valid.all():
         raise ValueError("not GCR")
-    return bytes((nib[0::2] << 4 | nib[1::2]).astype(np.uint8))
+    return bytes(data)
 
 
 def sync(n: int = SYNC_BYTES) -> np.ndarray:
@@ -75,17 +64,14 @@ def sync(n: int = SYNC_BYTES) -> np.ndarray:
 
 def header_block(track: int, sector: int, disk_id: bytes) -> bytes:
     """A sector header: ``$08``, checksum, sector, track, the ID's two bytes reversed."""
-    id1, id2 = disk_id[0], disk_id[1]
-    check = sector ^ track ^ id2 ^ id1
-    return bytes([0x08, check, sector, track, id2, id1, 0x0F, 0x0F])
+    return bytes(header_blocks(track, [sector], disk_id)[0])
 
 
 def data_block(data: bytes) -> bytes:
     """A data block: ``$07``, the 256 bytes, their XOR and two padding bytes."""
     if len(data) != 256:
         raise ValueError("a sector holds 256 bytes")
-    check = int(np.bitwise_xor.reduce(np.frombuffer(data, np.uint8)))
-    return bytes([0x07]) + bytes(data) + bytes([check, 0, 0])
+    return bytes(data_blocks(np.frombuffer(bytes(data), np.uint8))[0])
 
 
 def sector_cells(track: int, sector: int, data: bytes, disk_id: bytes) -> np.ndarray:
@@ -159,13 +145,13 @@ class _Bam:
         return bytes(b)
 
 
-def disk_1541(
+def d64_image(
     files: Dict[str, bytes],
     name: str = "TEST",
     id: str = "01",  # pylint: disable=redefined-builtin
-) -> Dict[Tuple[int, int], np.ndarray]:
-    """A formatted 1541 disk holding ``files`` as PRG files (each with its load address),
-    its BAM and directory on track 18: ``{(0, halftrack): cells}``."""
+) -> d64fmt.D64:
+    """A formatted 35-track D64 holding ``files`` as PRG files (each with its load
+    address), its BAM and directory on track 18."""
     disk_id = id.encode("ascii")[:2].ljust(2, b" ")
     data = {t: [bytes(256)] * sectors_per_track(t) for t in range(1, TRACKS + 1)}
     bam = _Bam()
@@ -191,4 +177,22 @@ def disk_1541(
         block[0:2] = bytes(nxt)
         data[DIR_TRACK][s] = bytes(block)
     data[DIR_TRACK][0] = bam.sector(name, disk_id)
-    return {(0, 2 * t): track_bits(t, data[t], disk_id) for t in range(1, TRACKS + 1)}
+    rows = [np.frombuffer(b, np.uint8) for t in range(1, TRACKS + 1) for b in data[t]]
+    return d64fmt.D64(np.stack(rows))
+
+
+def disk_1541(
+    files: Dict[str, bytes],
+    name: str = "TEST",
+    id: str = "01",  # pylint: disable=redefined-builtin
+) -> Dict[Tuple[int, int], np.ndarray]:
+    """A formatted 1541 disk holding ``files`` as PRG files (each with its load address),
+    its BAM and directory on track 18: ``{(0, halftrack): cells}``."""
+    image = d64_image(files, name, id)
+    disk_id = image.disk_id
+    return {
+        (0, 2 * t): track_bits(
+            t, [bytes(r) for r in image.data[image.span(t)]], disk_id
+        )
+        for t in range(1, TRACKS + 1)
+    }
