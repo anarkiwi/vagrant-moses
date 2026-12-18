@@ -415,9 +415,13 @@ the byte since arming. A byte's writer is the last write that changed it.
 `watch(lo, hi, limit=4096)` logs every CPU store, interrupt or BRK push and DMA write to
 `lo..hi` from then on, a store of the value already held included, keeping the latest `limit`
 (0: none, only counted); it returns the watch's index. `writes(i)` returns `Writes(log,
-dropped)` and empties the log: `log` holds `smc.WRITE_FIELDS` rows (16 bytes: `cycle` `<i8`,
-`addr` `<u2`, `pc` `<u2`, `value`, `old`, `op`, `kind`), oldest first, and `dropped` counts the
-writes the watch has dropped since it was set. Host writes are not logged. Watches cost one
+dropped)` and empties the log: `log` holds `smc.WRITE_FIELDS` rows (17 bytes: `cycle` `<i8`,
+`addr` `<u2`, `pc` `<u2`, `value`, `old`, `op`, `kind`, `target`), oldest first, and `dropped`
+counts the writes the watch has dropped since it was set. `target` indexes `smc.TARGETS`:
+`ram`, or the chip a store in the I/O window reached (`vic`, `sid`, `colour`, `cia1`, `cia2`,
+`io1`, `io2`). For an I/O store `value` is the byte stored and `old` the register as a read
+just before it would have returned; SID and the expansion areas have no such read, so their
+`old` is the RAM byte under them. Host writes are not logged. Watches cost one
 range check per write while any is set; stops at an address are jennings' breakpoints, not
 these.
 

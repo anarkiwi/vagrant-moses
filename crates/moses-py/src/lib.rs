@@ -1785,12 +1785,12 @@ impl Machine {
             .watches
             .get_mut(i)
             .ok_or_else(|| PyValueError::new_err("no such watch"))?;
-        let mut out = Vec::with_capacity(w.log.len() * 16);
-        for (t, addr, pc, value, old, op, kind) in w.log.drain(..) {
+        let mut out = Vec::with_capacity(w.log.len() * 17);
+        for (t, addr, pc, value, old, op, kind, target) in w.log.drain(..) {
             out.extend(t.to_le_bytes());
             out.extend(addr.to_le_bytes());
             out.extend(pc.to_le_bytes());
-            out.extend([value, old, op, kind]);
+            out.extend([value, old, op, kind, target]);
         }
         Ok((PyBytes::new(py, &out), w.dropped))
     }

@@ -167,8 +167,34 @@ struct Prev {
 /// -1 when nothing wrote it since the recorder was armed.
 pub type Writer = (u8, u16, u8, i64);
 
-/// A logged write: `(cycle, addr, pc, value, old, opcode, kind)`.
-pub type Write = (i64, u16, u16, u8, u8, u8, u8);
+/// A logged write: `(cycle, addr, pc, value, old, opcode, kind, target)`.
+pub type Write = (i64, u16, u16, u8, u8, u8, u8, u8);
+
+/// A write awaiting attribution: `(addr, old RAM byte, push, (I/O value, register before))`.
+type Pending = (u16, u8, bool, Option<(u8, u8)>);
+
+/// Where a store landed: RAM, or the I/O chip that took it.
+pub const T_RAM: u8 = 0;
+pub const T_VIC: u8 = 1;
+pub const T_SID: u8 = 2;
+pub const T_COLOUR: u8 = 3;
+pub const T_CIA1: u8 = 4;
+pub const T_CIA2: u8 = 5;
+pub const T_IO1: u8 = 6;
+pub const T_IO2: u8 = 7;
+
+/// The chip an I/O-window store to `addr` reaches.
+pub fn io_target(addr: u16) -> u8 {
+    match addr >> 8 & 0x0F {
+        0x0..=0x3 => T_VIC,
+        0x4..=0x7 => T_SID,
+        0x8..=0xB => T_COLOUR,
+        0xC => T_CIA1,
+        0xD => T_CIA2,
+        0xE => T_IO1,
+        _ => T_IO2,
+    }
+}
 
 /// A bounded log of the writes to `lo..=hi`, the latest `limit` kept.
 pub struct WatchLog {
@@ -284,7 +310,7 @@ pub struct Recorder {
     port: Owner,
     bits: i32,
     prev: Option<Prev>,
-    win: [(u16, u8, bool, Option<u8>); WINDOW],
+    win: [Pending; WINDOW],
     nwin: usize,
     /// The writer kind of the interrupt entry whose pushes the window holds.
     pub entry: u8,
@@ -460,14 +486,24 @@ impl Recorder {
         (self.frame_cycles, self.t0) = (frame_cycles, -1);
     }
 
-    /// A CPU write (`push` for an entry or BRK push) of `addr`, which held `old` in RAM;
-    /// `io` is the value of a store the I/O window took, which leaves RAM alone.
+    /// Whether a watch covers `addr`.
     #[inline(always)]
-    pub fn note(&mut self, addr: u16, old: u8, push: bool, io: Option<u8>) {
+    pub fn watching(&self, addr: u16) -> bool {
+        self.watches.iter().any(|w| (w.lo..=w.hi).contains(&addr))
+    }
+
+    /// A CPU write (`push` for an entry or BRK push) of `addr`, which held `old` in RAM;
+    /// `io` is `(value, register before)` of a store the I/O window took, which leaves RAM
+    /// alone.
+    #[inline(always)]
+    pub fn note(&mut self, addr: u16, old: u8, push: bool, io: Option<(u8, u8)>) {
         for w in &mut self.win[..self.nwin] {
             if w.0 == addr {
                 w.2 |= push;
-                w.3 = io.or(w.3);
+                w.3 = match (io, w.3) {
+                    (Some((v, _)), Some((_, before))) => Some((v, before)),
+                    (io, kept) => io.or(kept),
+                };
                 return;
             }
         }
@@ -482,7 +518,7 @@ impl Recorder {
     /// A DMA write of `addr` from `old` to `value` under port bits `bits` on cycle `t`.
     pub fn dma(&mut self, addr: u16, old: u8, value: u8, bits: i32, t: i64) {
         let pc = self.prev.map_or(0, |p| p.pc);
-        self.watched((t, addr, pc, value, old, 0, W_DMA));
+        self.watched((t, addr, pc, value, old, 0, W_DMA, T_RAM));
         if old != value {
             self.owners[addr as usize] = Owner {
                 call: self.call,
@@ -634,7 +670,11 @@ impl Recorder {
             let kind = if !push { W_CPU } else { self.entry };
             let (op, when) = if kind == W_CPU { (p.op, p.t) } else { (0, t) };
             if !self.watches.is_empty() {
-                self.watched((when, addr, p.pc, io.unwrap_or(value), old, op, kind));
+                let (shown, before, target) = match io {
+                    Some((v, reg)) => (v, reg, io_target(addr)),
+                    None => (value, old, T_RAM),
+                };
+                self.watched((when, addr, p.pc, shown, before, op, kind, target));
             }
             if value == old {
                 continue;
@@ -896,7 +936,7 @@ mod tests {
         let mut r = Recorder::new(Box::new([0; 0x10000]), [0; 256], false);
         let (w, none) = (r.watch(0x10, 0x11, 2), r.watch(0x10, 0x10, 0));
         for (t, addr) in [(1, 0x10), (2, 0x12), (3, 0x11), (4, 0x10)] {
-            r.watched((t, addr, 0x1000, 1, 0, 0x8D, W_CPU));
+            r.watched((t, addr, 0x1000, 1, 0, 0x8D, W_CPU, T_RAM));
         }
         let got: Vec<_> = r.watches[w].log.iter().map(|x| (x.0, x.1)).collect();
         assert_eq!(got, [(3, 0x11), (4, 0x10)]);
