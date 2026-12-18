@@ -1,8 +1,9 @@
-"""Native 1541 and 1571 drives on their own serial bus, for running drive code alone.
+"""Native 1541, 1571 and 1581 drives on their own serial bus, for running drive code alone.
 
 :class:`Drive` is a drive core (``moses_core::drive``) and the host end of its IEC lines on a
-two-core jennings system; :class:`Disk` holds its media as plain numpy cell arrays by
-``(side, halftrack)``. ``docs/drives.md`` has the model, the trace records and the limits.
+two-core jennings system; :class:`Disk` holds GCR media as plain numpy cell arrays by
+``(side, halftrack)`` and :class:`MfmDisk` a 1581's MFM tracks by ``(cylinder, head)``.
+``docs/drives.md`` has the model, the trace records and the limits.
 """
 
 from __future__ import annotations
@@ -36,10 +37,16 @@ ACCESS_DTYPE = np.dtype(
 )
 #: One change of the bus: cycle and the lines low, one bit per :data:`iec.LINES` number.
 LINE_DTYPE = np.dtype([("cycle", "<u8"), ("low", "u1")])
+#: One read chain event: ``kind`` (:data:`MECH_BYTE` with ``t0 == t1`` and the byte, or
+#: :data:`MECH_SYNC` with its start, end and run of ones), times in media microseconds.
+MECH_DTYPE = np.dtype([("kind", "u1"), ("t0", "<f8"), ("t1", "<f8"), ("value", "<u4")])
+MECH_BYTE, MECH_SYNC = 0, 1
 
 #: Where :meth:`Drive.call` returns to; reaching it halts the CPU.
 RETURN_TRAP = 0xFFF0
-MODELS = ("1541", "1571")
+MODELS = ("1541", "1571", "1581")
+#: The lines :meth:`Drive.run_until` watches by default.
+WATCHED = ("atn", "clk", "data", "srq")
 
 
 def _cells(a) -> np.ndarray:
@@ -69,6 +76,11 @@ class Track:
                 raise ValueError("weak cells must match the cells in length")
 
 
+def _arrays(*raw: bytes) -> list:
+    """Writable uint8 copies of ``raw`` (None for empty)."""
+    return [np.frombuffer(r, np.uint8).copy() if r else None for r in raw]
+
+
 @dataclass
 class Disk:
     """Tracks by ``(side, halftrack)`` (track ``n`` is halftrack ``2n``), the spindle speed,
@@ -79,6 +91,8 @@ class Disk:
     rpm: float = 300.0
     seed: int = 0
     write_protect: bool = False
+    #: Sinusoidal speed variation: amplitude (rpm) and period (seconds).
+    wander: Tuple[float, float] = (0.0, 1.0)
 
     def __post_init__(self):
         self.tracks = _keyed(self.tracks, Track, Track)
@@ -89,7 +103,7 @@ class Disk:
         ``kind`` None sniffs it. ``kw``: ``rpm``, ``seed``, ``write_protect``."""
         from .images import disks  # pylint: disable=import-outside-toplevel
 
-        return _media(disks.load(data_or_path, kind, **kw), cls)
+        return _loaded_as(disks.load(data_or_path, kind, **kw), cls)
 
     def to_image(self, kind: str = "g64") -> bytes:
         """The disk as image bytes: ``d64``, ``d71``, ``g64``, ``nib``, ``nbz``, ``p64``."""
@@ -138,7 +152,7 @@ class MfmDisk:
         """The disk of a D81 image (bytes or a path), its error bytes as bad sectors."""
         from .images import disks  # pylint: disable=import-outside-toplevel
 
-        return _media(disks.load(data_or_path, kind, **kw), cls)
+        return _loaded_as(disks.load(data_or_path, kind, **kw), cls)
 
     def to_image(self, kind: str = "d81") -> bytes:
         """The disk as a D81, with error bytes when a sector reads badly."""
@@ -147,7 +161,7 @@ class MfmDisk:
         return disks.from_disk(self, kind)
 
 
-def _media(disk, cls):
+def _loaded_as(disk, cls):
     if not isinstance(disk, cls):
         raise ValueError(
             f"the image holds a {type(disk).__name__}, not a {cls.__name__}"
@@ -162,24 +176,55 @@ def _disk_args(disk: Disk) -> list:
     ]
 
 
-def _drive_args(model: str, unit: int, disk, rom) -> tuple:
-    """``(model, rom, unit, tracks, rpm, seed, write_protect)`` as the native side takes them."""
+def _mfm_args(disk: MfmDisk) -> tuple:
+    tracks = [
+        (c, h, t.data.tobytes(), t.flags.tobytes())
+        for (c, h), t in sorted(disk.tracks.items())
+    ]
+    return (
+        tracks,
+        float(disk.rpm),
+        float(disk.index_fraction),
+        int(disk.seed),
+        bool(disk.write_protect),
+    )
+
+
+def _media(disk, wd: Optional[Dict[str, int]]) -> Optional[dict]:
+    """The native side's media dict for ``disk`` and the WD1772 settings ``wd``."""
+    media: dict = {} if wd is None else {"wd": {k: int(v) for k, v in wd.items()}}
+    if isinstance(disk, MfmDisk):
+        media["mfm"] = _mfm_args(disk)
+    elif disk is not None:
+        media.update(
+            tracks=_disk_args(disk),
+            rpm=float(disk.rpm),
+            seed=int(disk.seed),
+            write_protect=bool(disk.write_protect),
+            wander=tuple(map(float, disk.wander)),
+        )
+    return media or None
+
+
+def _drive_args(model: str, unit: int, disk, rom, wd=None) -> tuple:
+    """``(model, rom, unit, media)`` as the native side takes them."""
     if model not in MODELS:
         raise ValueError(f"unknown drive model {model!r}")
     if isinstance(disk, dict):
         disk = Disk(disk)
+    if isinstance(disk, MfmDisk) != (model == "1581") and disk is not None:
+        raise ValueError(f"a {model} takes {'an' if model == '1581' else 'no'} MfmDisk")
     rom = roms.drive_rom(model) if rom is None else bytes(rom)
-    if disk is None:
-        return model, rom, unit, None, 300.0, 0, False
-    return (
-        model,
-        rom,
-        unit,
-        _disk_args(disk),
-        float(disk.rpm),
-        int(disk.seed),
-        bool(disk.write_protect),
-    )
+    return model, rom, unit, _media(disk, wd)
+
+
+def line_mask(lines) -> int:
+    """A mask of ``lines``: an int as it is, else line names (one bit per line number)."""
+    if isinstance(lines, (int, np.integer)):
+        return int(lines)
+    if isinstance(lines, str):
+        lines = (lines,)
+    return sum(1 << LINES[name] for name in set(lines))
 
 
 def _named(low: int) -> Dict[str, bool]:
@@ -187,27 +232,58 @@ def _named(low: int) -> Dict[str, bool]:
     return {name: bool(low >> n & 1) for name, n in LINES.items()}
 
 
-class Drive:  # pylint: disable=too-many-public-methods
-    """A 1541 or 1571 running its DOS ROM (or ``rom``) as ``unit``, ``disk`` inserted.
+class WdView:
+    """The 1581's WD1772 and mechanism as nybulah's ``simwd.Wd`` shows them: ``cylinder``
+    (the carriage, which may pass the track register), ``head``, ``track``, ``sector``,
+    ``busy``, ``motor``, ``changed``, ``pulses``, ``bumps``, ``inner_stops``, ``violations``,
+    ``early``; ``write_protect``, ``drq_slack`` and ``drq_wait`` may be set."""
 
-    ``expansion`` adds RAM at ``[lo, hi)`` spans (``hi`` 0 for ``$10000``); ``trace``
-    records each instruction, device access and bus change for :meth:`take_trace`.
+    SETTABLE = ("write_protect", "drq_slack", "drq_wait")
+
+    def __init__(self, core):
+        object.__setattr__(self, "_core", core)
+
+    def __getattr__(self, name):
+        stats = self._core.wd_stats()
+        if name not in stats:
+            raise AttributeError(name)
+        value = stats[name]
+        return (
+            bool(value)
+            if name in ("busy", "motor", "write_protect", "changed")
+            else value
+        )
+
+    def __setattr__(self, name, value):
+        if name not in self.SETTABLE:
+            raise AttributeError(f"{name} is read-only")
+        self._core.set_wd(name, int(value))
+
+
+class Drive:  # pylint: disable=too-many-public-methods
+    """A 1541, 1571 or 1581 running its DOS ROM (or ``rom``) as ``unit``, ``disk`` in (an
+    :class:`MfmDisk` for the 1581).
+
+    ``expansion`` adds RAM at ``[lo, hi)`` (``hi`` 0: ``$10000``); ``trace`` records for
+    :meth:`take_trace`; ``wd`` takes nybulah's ``simwd.Wd`` keywords, ``outer_stop``,
+    ``inner_stop``, ``busy_min`` and ``ra_tail`` (``docs/drives.md``).
     """
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments
         self,
         model: str = "1541",
         unit: int = 8,
-        disk: Disk | dict | None = None,
+        disk: Disk | MfmDisk | dict | None = None,
         rom: Optional[bytes] = None,
         expansion: Iterable[Tuple[int, int]] = (),
         trace: bool = False,
+        wd: Optional[Dict[str, int]] = None,
     ):
         if _core is None:  # pragma: no cover
             raise ImportError("vagrant_moses._core is not built")
         self.model = model
         self._core = _core.Drive(
-            *_drive_args(model, unit, disk, rom),
+            *_drive_args(model, unit, disk, rom, wd),
             [(int(lo), int(hi)) for lo, hi in expansion],
             trace,
         )
@@ -243,6 +319,55 @@ class Drive:  # pylint: disable=too-many-public-methods
         while not self.halted and self.cycles < end:
             self._core.run(min(step, end - self.cycles))
         return self.halted
+
+    def run_until(
+        self, lines_change=WATCHED, limit: int = 1 << 62
+    ) -> Tuple[str, int, Dict[str, bool]]:
+        """Run until the drive changes a line it drives in ``lines_change`` (a mask or
+        names), a :meth:`call` returns, or ``limit`` drive cycles pass.
+
+        Stops at the instruction boundary after the change and runs at least one
+        instruction unless halted or ``limit`` is 0. The host's own changes never stop it.
+        ``(reason, cycle, lines)``: ``"changed"``, ``"halted"`` or ``"limit"``, the drive's
+        cycle count, and :attr:`lines`.
+        """
+        why, cycle = self._core.run_until(line_mask(lines_change), int(limit))
+        return why, cycle, self.lines
+
+    @property
+    def hz(self) -> int:
+        """The CPU's clock in Hz (a 1571 switches through VIA1 PA5)."""
+        return self._core.hz
+
+    @property
+    def wd(self) -> WdView:
+        """The 1581's WD1772 and mechanism counters."""
+        return WdView(self._core)
+
+    def insert(self, disk: Optional[MfmDisk], changed: bool = True) -> None:
+        """Put ``disk`` in the 1581 (None ejects); ``changed`` latches /DISK CHNG."""
+        self._core.insert(None if disk is None else _mfm_args(disk), bool(changed))
+
+    @property
+    def bumps(self) -> int:
+        """Steps against the outer stop (1541/1571)."""
+        return self._core.mech_stats()["bumps"]
+
+    @property
+    def inner_stops(self) -> int:
+        """Steps against the inner stop (1541/1571)."""
+        return self._core.mech_stats()["inner_stops"]
+
+    @property
+    def underruns(self) -> int:
+        """Write mode byte boundaries with no VIA2 port A write since the last (armed by
+        such a write while writing)."""
+        return self._core.mech_stats()["underruns"]
+
+    @property
+    def writing(self) -> bool:
+        """Whether the 1541/1571 head is in write mode."""
+        return self._core.mech_stats()["writing"]
 
     @property
     def cycles(self) -> int:
@@ -305,39 +430,35 @@ class Drive:  # pylint: disable=too-many-public-methods
 
     def take_trace(self) -> Dict[str, np.ndarray]:
         """The trace since last taken: ``inst``, ``access`` and ``lines`` record arrays."""
-        inst, access, lines = self._core.take_trace()
+        inst, access, lines, mech = self._core.take_trace()
         return {
             "inst": np.frombuffer(inst, INST_DTYPE),
             "access": np.frombuffer(access, ACCESS_DTYPE),
             "lines": np.frombuffer(lines, LINE_DTYPE),
+            "mech": np.frombuffer(mech, MECH_DTYPE),
         }
 
-    def disk(self) -> Disk:
-        """The disk as it now is: the tracks given and every track written."""
+    def disk(self) -> Disk | MfmDisk | None:
+        """The disk as it now is: the tracks given and every track written (the 1581's
+        :class:`MfmDisk`, or None with none in)."""
+        if self.model == "1581":
+            return _disk_out(self._core.mfm_disk(), MfmDisk, MfmTrack)
         return _disk_out(self._core.disk())
 
 
-def _disk_out(raw) -> Disk:
-    tracks, rpm, seed, wp = raw
-    return Disk(
-        {
-            (s, h): Track(
-                np.frombuffer(c, np.uint8).copy(),
-                np.frombuffer(w, np.uint8).copy() if w else None,
-            )
-            for s, h, c, w in tracks
-        },
-        rpm,
-        seed,
-        wp,
-    )
+def _disk_out(raw, disk=Disk, track=Track):
+    """The ``disk`` the native side's ``raw`` tuple describes (None for None)."""
+    if raw is None:
+        return None
+    tracks, *rest = raw
+    return disk({(a, b): track(*_arrays(x, y)) for a, b, x, y in tracks}, *rest)
 
 
 def attach(
     machine,
     unit: int = 8,
     model: str = "1541",
-    disk: Disk | dict | None = None,
+    disk: Disk | MfmDisk | dict | None = None,
     rom: Optional[bytes] = None,
 ) -> None:
     """Put a ``model`` drive on native ``machine``'s serial bus as ``unit``, ``disk`` in.
@@ -348,8 +469,13 @@ def attach(
     machine._attach_drive(*_drive_args(model, unit, disk, rom))
 
 
-def disk_of(machine, unit: int = 8) -> Disk:
+def disk_of(machine, unit: int = 8) -> Disk | MfmDisk:
     """The disk in ``machine``'s drive ``unit`` as it now is."""
+    mfm = _disk_out(
+        machine._drive_mfm_disk(unit), MfmDisk, MfmTrack
+    )  # pylint: disable=protected-access
+    if mfm is not None:
+        return mfm
     return _disk_out(machine._drive_disk(unit))  # pylint: disable=protected-access
 
 
@@ -367,6 +493,12 @@ for _reg in ("pc", "a", "x", "y", "sp", "p"):
     setattr(Drive, _reg, _register(_reg))
 
 __all__ = [
+    "MECH_BYTE",
+    "MECH_DTYPE",
+    "MECH_SYNC",
+    "WATCHED",
+    "WdView",
+    "line_mask",
     "MARK",
     "MfmDisk",
     "MfmTrack",

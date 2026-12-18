@@ -1,6 +1,6 @@
-# 1541 and 1571 drives
+# 1541, 1571 and 1581 drives
 
-Native Commodore 1541 and 1571 drives in `moses_core::drive`, run on jennings' shared
+Native Commodore 1541, 1571 and 1581 drives in `moses_core::drive`, run on jennings' shared
 wires: as a peer of the C64 on `moses_core::bus::Bus`, or alone with the host end of the
 serial bus through `vagrant_moses.drive.Drive`.
 
@@ -20,7 +20,7 @@ m.drive_read(8, 0x77, 2); m.drive_write(8, addr, data); m.drive_cpu(8)
 disk_of(m, 8)                                  # the disk as it now is
 ```
 
-- `attach_drive(unit=8, model="1541" | "1571", disk=None, rom=None)` puts the drive on the
+- `attach_drive(unit=8, model="1541" | "1571" | "1581", disk=None, rom=None)` puts the drive on the
   machine's `Bus` (`moses_core::bus`), the C64 leading and catching the drives up at least
   once a frame and at every serial bus access. The drive runs as from the machine's cycle 0,
   so its first run catches it up (DOS boots). Several units may be attached.
@@ -31,6 +31,14 @@ disk_of(m, 8)                                  # the disk as it now is
   CLK (PA6) and DATA (PA7). Without a drive the C64 reads its own lines back, as VICE does,
   on both backends. CIA 1's FLAG takes SRQ's falling edges, sampled at reads of its ICR
   and, while FLAG's interrupt is enabled, at each instruction start.
+- `run_until_lines(lines, limit)` (`lines` a mask or line names) runs until the wired
+  level of one of those lines changes, or the first instruction start at or after cycle
+  `limit`: `(reason, cycle, low)`, `reason` `"changed"` or `"limit"`, `cycle` the C64's,
+  `low` the lines held low. The C64 stops at its first instruction start after the change
+  (an instruction in flight finishes, and the drives catch up to its reads); with one
+  drive the drive stops at its first instruction start from the change on, with more they
+  run to the C64's time. It lives in `Bus::run_until`, one function to swap for jennings'
+  `System::run_until`. `drive_wd(unit)` gives a 1581's WD1772 counters.
 
 ## Standalone
 
@@ -46,10 +54,10 @@ state = d.save(); d.load(state)
 d.disk()                          # Disk: the tracks given and every track written
 ```
 
-- `Drive(model="1541" | "1571", unit=8..11, disk=None, rom=None, expansion=(), trace=False)`.
-  `rom=None` fetches the DOS ROM through `roms.drive_rom(model)` (VICE's
-  `dos1541-325302-01+901229-05.bin` or `dos1571-310654-05.bin`, SHA-256 checked, cached,
-  never in the repository). `expansion` adds RAM at `[lo, hi)` spans (`hi` 0 for
+- `Drive(model="1541" | "1571" | "1581", unit=8..11, disk=None, rom=None, expansion=(),
+  trace=False, wd=None)`. `rom=None` fetches the DOS ROM through `roms.drive_rom(model)`
+  (VICE's `dos1541-325302-01+901229-05.bin`, `dos1571-310654-05.bin` or
+  `dos1581-318045-02.bin`, SHA-256 checked, cached, never in the repository). `expansion` adds RAM at `[lo, hi)` spans (`hi` 0 for
   `$10000`); a span in ROM space covers whole 4 KiB pages.
 - `pc a x y sp p` read and set the CPU; `peek/poke` and `read(addr, n)/write(addr, data)`
   go through the drive's memory map (a write to a register has its side effects).
@@ -60,22 +68,44 @@ d.disk()                          # Disk: the tracks given and every track writt
 - `halftrack` reads and places the head.
 - `trace=True` (or `set_trace(True)`) records, for `take_trace()`, numpy record arrays:
   `inst` (`cycle pc a x y sp p`, each instruction as it starts), `access` (`cycle addr
-  value write dummy`, each access to a chip register or unmapped I/O) and `lines`
-  (`cycle low`, the bus after each change, `low` one bit per line number).
+  value write dummy`, each access to a chip register or unmapped I/O), `lines`
+  (`cycle low`, the bus after each change, `low` one bit per line number) and `mech`
+  (`MECH_DTYPE`: the 1541/1571 read chain, `MECH_BYTE` with the byte's media time in
+  `t0 == t1` and `MECH_SYNC` with its start, end and run of ones; times in media
+  microseconds as nybulah logs them).
+- `run_until(lines_change=WATCHED, limit=1 << 62)` runs until the drive changes a line it
+  drives among `lines_change` (a mask or names; ATN, CLK, DATA and SRQ by default),
+  compared after each instruction, and stops at the instruction boundary after it; or
+  until a `call` returns, or `limit` drive cycles pass. Host changes never stop it. It
+  runs at least one instruction unless halted or `limit` is 0, and returns `(reason,
+  cycle, lines)`: `"changed"`, `"halted"` or `"limit"`, the drive's cycle count and
+  `lines`.
+- `hz` is the CPU clock (the 1571's follows VIA1 PA5, the 1581 runs at 2 MHz).
+- `bumps`, `inner_stops`, `underruns` and `writing` count the 1541/1571 mechanism's steps
+  against the outer and inner stops and write-mode byte boundaries with no VIA2 port A
+  write since the last (armed by a port A write while writing, disarmed by a PCR write),
+  as nybulah's `simdisk` does.
+- 1581: `wd` shows the WD1772 as nybulah's `simwd.Wd` does (`cylinder`, `head`, `track`,
+  `sector`, `busy`, `motor`, `changed`, `pulses`, `bumps`, `inner_stops`, `violations`,
+  `early`, `drq_slack`, `drq_wait`; `write_protect`, `drq_slack` and `drq_wait` settable),
+  its pending events run first. `insert(disk_or_None, changed=True)` swaps the disk,
+  latching /DISK CHNG.
 
 The 2-core system behind it has a host core 0 that only advances time and holds the lines
-`set_lines` asserts, and the drive as core 1.
+`set_lines` asserts, clocked at the drive's fastest clock, and the drive as core 1;
+`run`/`run_until` run the drive alone, the host's time following.
 
 ## Rust
 
 `Drive::new(model, rom, unit, disk)` (`Drive::with_expansion` adds RAM spans) implements
-`bus::Peer`: `clocks()` (`[1 MHz]`; the 1571 `[1 MHz, 2 MHz]`), `connect(wires, index)`
-and `core(index)`. `save/load`, `reset`, `peek/poke`, `call`, `disk()`, `cpu/cpu_mut`
+`bus::Peer`: `clocks()` (`[1 MHz]`; the 1571 `[1 MHz, 2 MHz]`; the 1581 `[2 MHz]`),
+`connect(wires, index)`, `core(index)` and `watch` (for `Bus::run_until`).
+`Drive::with_media` adds a 1581's `MfmDisk` and `WdConfig`. `save/load`, `reset`, `peek/poke`, `call`, `disk()`, `cpu/cpu_mut`
 work on it directly; `drive::standalone::Standalone` is the runner the Python class wraps.
 
 ## Tracks
 
-`Disk(tracks, rpm=300.0, seed=0, write_protect=False)` holds `{(side, halftrack): Track}`;
+`Disk(tracks, rpm=300.0, seed=0, write_protect=False, wander=(0.0, 1.0))` holds `{(side, halftrack): Track}`;
 `Track(cells, weak=None)` is one revolution of 0/1 cells from the index, `weak` the cells
 that read at random (from `seed`). Track `n` is halftrack `2n`. A halftrack never given
 reads as seeded noise, one revolution at its zone's density. A cell passes the head at
@@ -86,14 +116,34 @@ density VIA2 PB5-6 selects (`round(60 * bit_rate(zone) / rpm)` cells, `bit_rate(
 convert disk images ([images.md](images.md)). `tests/gcr.py` builds GCR tracks and whole
 1541 disks for the tests.
 
+Media time is kept in microseconds as an f64, as nybulah does: with `wander = (amp,
+period)` the spindle turns `(rpm * t + amp * (1 - cos(w t)) / w) / 60e6` times by `t`,
+`w = 2 pi / (period * 1e6)`, and the time of a turn count comes back by four Newton steps.
+The CPU's cycles map to media time through the drive's clock, so the 1571's switches
+between 1 and 2 MHz (VIA1 PA5, from the cycle after the write) keep the disk's timing.
+
+`MfmDisk(tracks, rpm=300.0, index_fraction=0.02, seed=0, write_protect=False)` holds a
+1581's `{(cylinder, head): MfmTrack}`; `MfmTrack(data, flags=None)` is a track's bytes from
+the index and per byte `MARK` (an `$A1`/`$C2` address mark) or `WEAK` (reads at random
+from `seed`). A track never given (or written) reads weak, one turn long.
+`tests/mfm.py` builds DOS-formatted tracks and whole 1581 disks (header, BAM, directory,
+PRG files) for the tests, or a disk from a D81 image's bytes.
+
 ## Lines
 
 Line numbers are `moses_core::iec` / `vagrant_moses.iec.LINES`: ATN 0, CLK 1, DATA 2,
-SRQ 3, RESET 4. VIA1 port B drives DATA (PB1) and CLK (PB3) through inverters and reads
+SRQ 3, RESET 4. On the 1541 and 1571 VIA1 port B drives DATA (PB1) and CLK (PB3) through inverters and reads
 DATA (PB0), CLK (PB2) and ATN (PB7); ATN drives CA1 inverted. The acknowledge gate holds
 DATA while ATN and ATNA (PB4) differ. PB5-6 read the unit jumpers (`unit - 8`). On the 1571
 VIA1 PA1 (FSDIR) set lets the 6526's CNT and SP drive SRQ and DATA; with it clear SRQ's
 rising edges shift DATA into the 6526.
+
+On the 1581 the 8520's port B drives DATA (PB1) and CLK (PB3) and reads DATA (PB0), CLK
+(PB2), ATN (PB7) and /WPRT (PB6); the acknowledge gate holds DATA while PB4 and ATN are
+both set; ATN's assertion sets ICR FLAG. PB5 (FSDIR) set lets CNT and SP drive SRQ and DATA;
+clear, SRQ's rising edges shift DATA in. Port A drives side select (PA0) and the motor
+(PA2), reads /RDY (PA1), the unit (PA3-4) and /DISK CHNG (PA7), latched by an insert and
+cleared by a step pulse with a disk in.
 
 ## Modelled
 
@@ -112,27 +162,53 @@ rising edges shift DATA into the 6526.
 - The 1571's 6526 (timers A and B, serial port, ICR) and WD1770 as nybulah's `simwd71`
   has it: status, index, registers; type I commands end at once, type II and III find no
   MFM and stay busy until a Force Interrupt.
+- The 1571 at 2 MHz: VIA1 PA5 set switches the CPU, through jennings' `Wire::clock`, from
+  the cycle after the write; reset returns it to 1 MHz.
+- The 1581: 8 KiB RAM, the 8520 at `$4000-$5FFF` (registers every 16 bytes), the WD1772
+  every 4 bytes over `$6000-$7FFF`, 32 KiB ROM at `$8000`, open bus at `$2000-$3FFF`, the
+  CPU at 2 MHz. The 8520 as the 1571's 6526 (TOD registers hold what is written and do not
+  count). The WD1772 and its mechanism are a port of nybulah's `simwd` state machine with
+  its constants: all type I-IV commands, the status bits' validity delays (`early` counts
+  reads before them), spin-up and motor timeout, the index pulse (`index_fraction`), the
+  DRQ window (`DRQ_WINDOW` 41) and slack, step rates and the stops (cylinders -1 and 83),
+  weak bytes, CRCs, Read Track byte for byte, and `violations` (WD accesses by an
+  instruction at an address that is a multiple of 4, nybulah's WDTEST rule).
 - Lazily: nothing runs between accesses but the next IRQ or byte-ready event.
 - `save/load` of the whole drive, canonical and deterministic: the same state and inputs
   give the same run.
 
 ## Not modelled
 
-- The 1571's 2 MHz mode (VIA1 PA5): the drive stays at 1 MHz. Its `clocks()` lists 2 MHz
-  so a bus built for it needs no change when it comes.
+- Several drives on one standalone bus (one drive per `Drive`); on a C64 bus several
+  drives stop at the C64's time, not at the change, in `run_until_lines`.
+- The 8520's TOD counting, and MFM on the 1571's WD1770.
 - The 1571's BYTE READY on VIA1 PA7, the 6522 shift registers, MFM under the WD1770, the
   bus RESET line.
+
+## The 1581 DOS and nybulah's WD timing
+
+`WdConfig` (Python: `wd=`) has two settings beyond nybulah's, on by default because the
+1581 DOS ROM needs them and 0 in nybulah's model: `busy_min` keeps BUSY set until
+`STATUS_VALID` after a command write, since the DOS polls for BUSY set after each
+command (`wdbusy`) and a command that ends at once would never show it; `ra_tail` keeps
+BUSY a byte time past Read Address's last DRQ, since the DOS's loop tests BUSY before DRQ
+and would leave the last CRC byte unread. With `busy_min` 0 the DOS waits for BUSY
+forever; with `ra_tail` 0 it reads no ID and finds no file. nybulah drives its 1581 with its own code (`WDISSUE`), which
+does not meet either case.
 
 ## Known differences from nybulah
 
 `tools/nybulah_drive.py --nybulah PATH` runs the same drive code on nybulah's simulated
-1541/1571 (py65) and on this drive, from the same RAM, nybulah's seeded ROM fill and the
+1541/1571/1581 (py65) and on this drive, from the same RAM, nybulah's seeded ROM fill and the
 same tracks, and reports the first instruction, I/O access, bus state and RAM byte that
 differ. nybulah runs with py65's `DEC abs` as 6 cycles and with V from a byte ready inside
 an instruction set after it. With those, the programs (VIA timers, the IEC handshake, GCR
 `BVC` read loops with SYNC waits, stepping and a write, the 1571's 6526 and WD1770,
-nybulah's `track_1541` and `track_1571` capture code) run the same instructions, accesses,
-bus levels and RAM but for these:
+nybulah's `track_1541` and `track_1571` capture code; on the 1581 with nybulah's
+`DOS_CIA` state and `busy_min = ra_tail = 0`, the 8520's timers and ICR, the IEC
+handshake through port B, fast serial out on SRQ and DATA, and every WD1772 command with
+reads, writes, Read Track on formatted and never-written cylinders, the inner stop and
+Force Interrupt) run the same instructions, accesses, bus levels and RAM but for these:
 
 - Accesses happen on their bus cycle, where nybulah takes VIA1 at the instruction's start
   (and VIA2, the 6526 and the WD1770 three cycles in): every access is three cycles later
@@ -148,3 +224,7 @@ bus levels and RAM but for these:
   are whole.
 - Noise on halftracks never written comes from another generator; the tool gives every
   halftrack's cells to both.
+- nybulah's 8520 timer A has no one-shot mode (CRA bit 3): it reloads and runs on, where
+  the 8520 stops at the underflow; the tool's 1581 timer program runs continuous.
+- nybulah's WD1772 drops BUSY too soon for the 1581 DOS (above): oracle limits, kept out
+  of the comparison by `busy_min = ra_tail = 0`.

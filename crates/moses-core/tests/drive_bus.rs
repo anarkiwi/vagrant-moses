@@ -132,6 +132,33 @@ fn catching_up_every_cycle_or_every_frame_gives_one_timeline() {
     let base = run(1, &[2_000]);
     assert_eq!(run(19_656, &[2_000]), base);
     assert_eq!(run(7, &[300, 1, 699, 1_000]), base);
+    assert_eq!(run(19_656, &[6, 4, 8, 129, 2_000]).0, base.0);
+}
+
+#[test]
+fn run_until_stops_both_sides_at_the_first_change() {
+    let mut core = c64(48);
+    let drive = Drive::new(DriveModel::D1541, &rom(), 8, None).unwrap();
+    let mut bus = Bus::new(985_248, vec![Box::new(drive)], 19_656).unwrap();
+    let mut h = Quiet;
+    let limit = core.t + 50_000;
+    let mut seen = Vec::new();
+    while bus.run_until(&mut core, &mut h, 1 << 2, limit) {
+        let lag = bus.peers[0].core(1).cycles() as f64;
+        let at = core.start() as f64 * 1e6 / 985_248.0;
+        assert!(lag <= at + 8.0, "{lag} {at}");
+        seen.push((core.start(), bus.low(&core) & 1 << 2));
+    }
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert!(seen.windows(2).all(|w| w[0].1 != w[1].1), "{seen:?}");
+    assert_eq!(seen.last().unwrap().1, 1 << 2);
+    let stop = seen.last().unwrap().0;
+    assert!(stop < limit - 40_000, "{stop}");
+    let (base, ..) = run(19_656, &[2_000]);
+    let limit = core.t + 1_000;
+    assert!(!bus.run_until(&mut core, &mut h, 1 << 1, limit));
+    assert!(core.start() >= limit);
+    assert_eq!(core.s.ram[0x2000..0x2030], base[..]);
 }
 
 #[test]

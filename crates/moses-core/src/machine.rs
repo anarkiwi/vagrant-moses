@@ -371,7 +371,7 @@ impl Core {
     /// Fetch the opcode at PC (`fetchNextOpcode`) and lay out its cycles.
     fn decode<H: Host>(&mut self, h: &mut H) {
         if let Some(iec) = &self.s.iec {
-            iec.started(self.t);
+            self.stop |= iec.started(self.t);
             if self.s.cia[0].icr_mask() & 0x10 != 0 {
                 self.s.srq_poll();
             }
@@ -503,7 +503,7 @@ impl Core {
                 }
             }
             if let Some(iec) = &self.s.iec {
-                iec.started(self.t);
+                let _ = iec.started(self.t);
             }
             self.s.look(h, self.cpu.pc);
             self.layout = BRK_LAYOUT;

@@ -79,6 +79,13 @@ DRIVE_ROMS: Dict[str, Rom] = {
         "1fd73459b54a72a737609a879c283645acc37835de2c121633153db9fac81d45",
         f"{DRIVE_ROM_MIRROR}/dos1571-310654-05.bin",
     ),
+    "dos1581": Rom(
+        "dos1581-318045-02.bin",
+        0x8000,
+        0x8000,
+        "8f689277f36be357f5f105e6e606c35c42e73c581cdeec14b58f31850dfbcfcb",
+        f"{DRIVE_ROM_MIRROR}/dos1581-318045-02.bin",
+    ),
 }
 
 # libsidplayfp's RLE image of the RAM a booted KERNAL leaves at $0000-$03FF.
@@ -474,7 +481,7 @@ def rom_image(names: Iterable[str] = DEFAULT_ROMS, **kwargs) -> bytearray:
 
 
 def drive_rom(model: str, **kwargs) -> bytes:
-    """The DOS ROM of drive ``model`` (``"1541"`` or ``"1571"``); ``kwargs`` go to
+    """The DOS ROM of drive ``model`` (``"1541"``, ``"1571"`` or ``"1581"``); ``kwargs`` go to
     :func:`resolve_rom`.
 
     Raises:

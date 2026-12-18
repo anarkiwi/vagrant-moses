@@ -162,3 +162,116 @@ fn atn_raises_the_ca1_irq_and_the_acknowledge_holds_data() {
     s.run(500);
     assert_eq!(s.save(), after);
 }
+
+/// Port B's outputs low (FSDIR in, the bus released), timer A off, then wait for the serial port's flag and keep
+/// the byte in `$10`.
+const SERIAL_IN: [u8; 28] = [
+    0xA9, 0x3A, 0x8D, 0x03, 0x40, 0xA9, 0x00, 0x8D, 0x01, 0x40, 0x8D, 0x0E, 0x40, 0xAD, 0x0D, 0x40,
+    0x29, 0x08, 0xF0, 0xF9, 0xAD, 0x0C, 0x40, 0x85, 0x10, 0x4C, 0x19, 0xC0,
+];
+
+fn mfm_drive(code: &[u8]) -> Drive {
+    let m = DriveModel::D1581;
+    let disk = MfmDisk {
+        tracks: vec![((0, 1), (vec![0x4E; 6250], vec![0; 6250]))],
+        ..MfmDisk::default()
+    };
+    Drive::with_media(
+        m,
+        &rom(m, code, &[]),
+        9,
+        None,
+        Some(disk),
+        WdConfig::default(),
+        &[],
+    )
+    .expect("a 1581")
+}
+
+#[test]
+fn the_1581_map_ports_and_disk_change() {
+    let mut d = mfm_drive(&[0x4C, 0x00, 0xC0]);
+    assert_eq!(d.hz(), HZ2);
+    d.poke(0x1FFF, 0x5A);
+    assert_eq!(d.peek(0x1FFF), 0x5A);
+    assert_eq!(d.peek(0x2345), 0x23);
+    assert_eq!(d.peek(0x8000), 0xEA);
+    let pa = d.peek(0x4000);
+    assert_eq!(pa & 0x18, 1 << 3);
+    assert_eq!(pa & 0x80, 0);
+    d.poke(0x6001, 7);
+    assert_eq!(d.peek(0x6001), 7);
+    assert!(d.mfm_disk().is_some());
+    d.insert(None, false).expect("eject");
+    assert!(d.mfm_disk().is_none());
+    let mut g = drive(DriveModel::D1541, &[], &[], None);
+    assert!(g.insert(None, true).is_err());
+    let r = rom(DriveModel::D1541, &[], &[]);
+    let m = Some(MfmDisk::default());
+    assert!(
+        Drive::with_media(DriveModel::D1541, &r, 8, None, m, WdConfig::default(), &[]).is_err()
+    );
+}
+
+#[test]
+fn host_srq_rises_clock_data_into_the_1581_cia() {
+    let mut s = Standalone::new(mfm_drive(&SERIAL_IN));
+    assert_eq!(s.hz(), HZ2);
+    s.run(100);
+    for i in (0..8).rev() {
+        s.set_line(DATA, 0xA5 >> i & 1 == 0);
+        s.set_line(SRQ, true);
+        s.run(20);
+        s.set_line(SRQ, false);
+        s.run(20);
+    }
+    s.set_line(DATA, false);
+    s.run(100);
+    assert_eq!(s.drive.peek(0x10), 0xA5);
+}
+
+#[test]
+fn run_until_stops_after_the_change_or_at_the_limit() {
+    let mut code = ATN_SETUP.to_vec();
+    code.extend([0x16, 0xC0]);
+    let irq = [0xE6, 0x10, 0xAD, 0x01, 0x18, 0x40];
+    let mut s = Standalone::new(drive(DriveModel::D1541, &code, &irq, None));
+    s.run(100);
+    let (why, at) = s.run_until(1 << DATA, 300);
+    assert_eq!((why, at >= 400), (Stop::Limit, true));
+    s.set_line(ATN, true);
+    let (why, at) = s.run_until(1 << DATA, 10_000);
+    assert_eq!(why, Stop::Changed);
+    assert!(at < 800);
+    assert_eq!(s.bus_low() & 1 << DATA, 1 << DATA);
+    let (why, _) = s.run_until(1 << CLK, 500);
+    assert_eq!(why, Stop::Limit);
+    let (why, at2) = s.run_until(1 << CLK, 0);
+    assert_eq!((why, at2 - s.drive.cpu().cycles), (Stop::Limit, 0));
+}
+
+/// VIA1 PA5 out and high, a 2 MHz loop, then back to 1 MHz.
+const FAST: [u8; 20] = [
+    0xA9, 0x20, 0x8D, 0x03, 0x18, 0x8D, 0x01, 0x18, 0xE6, 0x10, 0xD0, 0xFC, 0xA9, 0x00, 0x8D, 0x01,
+    0x18, 0x4C, 0x11, 0xC0,
+];
+
+#[test]
+fn the_1571_switches_to_2_mhz_and_back() {
+    let mut s = Standalone::new(drive(DriveModel::D1571, &FAST, &[], Some(gcr_disk())));
+    assert_eq!(s.hz(), HZ2);
+    s.run(20);
+    assert_eq!(s.drive.hz(), HZ2);
+    let turns = s.drive.mech().turns(s.drive.cpu().cycles);
+    s.run(1000);
+    let fast = s.drive.mech().turns(s.drive.cpu().cycles) - turns;
+    s.run(5000);
+    assert_eq!(s.drive.hz(), HZ);
+    let turns = s.drive.mech().turns(s.drive.cpu().cycles);
+    s.run(1000);
+    let slow = s.drive.mech().turns(s.drive.cpu().cycles) - turns;
+    assert!((slow / fast - 2.0).abs() < 0.02, "{slow} {fast}");
+    let mid = s.save();
+    s.load(&mid).expect("load");
+    assert_eq!(s.save(), mid);
+}

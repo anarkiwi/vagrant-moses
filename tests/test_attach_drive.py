@@ -8,10 +8,11 @@ import numpy as np
 import pytest
 
 from vagrant_moses import iec, kernal, roms
-from vagrant_moses.drive import Disk, disk_of
+from vagrant_moses.drive import Disk, MfmDisk, disk_of
 from vagrant_moses.machine import Machine
 
 import gcr
+import mfm
 
 pytestmark = pytest.mark.roms
 
@@ -92,3 +93,36 @@ def test_speed_is_reported(c64):
     dt = time.perf_counter() - t0
     combined = (c64.cycle - start) + (c64.drive_cpu(8)[-1] - drive0)
     print(f"{combined / dt / 1e6:.2f} M combined cycles/s")
+
+
+@pytest.fixture(scope="module", name="dos81")
+def fixture_dos81():
+    """The 1581's DOS ROM, fetched and verified."""
+    try:
+        return roms.drive_rom("1581")
+    except roms.RomFetchError as e:
+        pytest.skip(f"drive ROMs unavailable ({e})")
+
+
+def test_a_1581_lists_and_loads_an_mfm_disk(real, dos81):
+    m = kernal.boot(Machine(roms=real, backend="native"))
+    m.attach_drive(8, "1581", mfm.disk({"HELLO": PRG}, "MFM", "81"), rom=dos81)
+    _command(m, 'LOAD"$",8\r')
+    listing = bytes(m.ram[0x0801:0x0A00])
+    assert b'"MFM' in listing and b'"HELLO"' in listing
+    _command(m, 'LOAD"HELLO",8,1\r')
+    assert bytes(m.ram[0xC000 : 0xC000 + len(PRG) - 2]) == PRG[2:]
+    assert m.drive_wd(8)["cylinder"] == 0 and isinstance(disk_of(m, 8), MfmDisk)
+
+
+def test_run_until_lines_stops_at_the_first_bus_change(c64, real):
+    kernal.type(c64, 'LOAD"$",8\r')
+    why, cycle, low = c64.run_until_lines("atn", c64.cycle + 40_000_000)
+    assert why == "changed" and low & 1 << iec.ATN
+    assert abs(c64.cycle - cycle) < 10
+    why, _, _ = c64.run_until_lines(["data", "clk"], c64.cycle + 5_000_000)
+    assert why == "changed"
+    why, end, _ = c64.run_until_lines("srq", c64.cycle + 1_000)
+    assert why == "limit" and end >= cycle
+    with pytest.raises(ValueError, match="no drive"):
+        Machine(roms=real, backend="native").run_until_lines("atn", 1_000)
