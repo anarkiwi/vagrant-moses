@@ -59,6 +59,28 @@ ROMS: Dict[str, Rom] = {
     ),
 }
 
+# VICE's drive DOS ROMs at the same mirror tag, each at its base in the drive's map.
+DRIVE_ROM_MIRROR = (
+    "https://raw.githubusercontent.com/VICE-Team/svn-mirror/r46192/vice/data/DRIVES"
+)
+
+DRIVE_ROMS: Dict[str, Rom] = {
+    "dos1541": Rom(
+        "dos1541-325302-01+901229-05.bin",
+        0xC000,
+        0x4000,
+        "d1d45afb46fd4e2b48d93ca367b889d75654a3b7acf73044e51f6d880c09369e",
+        f"{DRIVE_ROM_MIRROR}/dos1541-325302-01+901229-05.bin",
+    ),
+    "dos1571": Rom(
+        "dos1571-310654-05.bin",
+        0x8000,
+        0x8000,
+        "1fd73459b54a72a737609a879c283645acc37835de2c121633153db9fac81d45",
+        f"{DRIVE_ROM_MIRROR}/dos1571-310654-05.bin",
+    ),
+}
+
 # libsidplayfp's RLE image of the RAM a booted KERNAL leaves at $0000-$03FF.
 ASSETS: Dict[str, Rom] = {
     "poweron": Rom(
@@ -309,9 +331,9 @@ def default_rom_cache() -> Path:
 
 
 def _spec(name: str) -> Rom:
-    spec = ROMS.get(name) or ASSETS.get(name)
+    spec = ROMS.get(name) or ASSETS.get(name) or DRIVE_ROMS.get(name)
     if spec is None:
-        known = ", ".join(sorted({**ROMS, **ASSETS}))
+        known = ", ".join(sorted({**ROMS, **ASSETS, **DRIVE_ROMS}))
         raise RomFetchError(f"unknown ROM {name!r} (known: {known})")
     return spec
 
@@ -386,10 +408,11 @@ VICE_DIRS = (
 
 def local_rom_dirs(local_env: str = "C64_ROMS") -> List[Path]:
     """The directories searched for ROMs before the cache and the network: ``$C64_ROMS``
-    (``os.pathsep``-separated), then :data:`VICE_DIRS`."""
+    (``os.pathsep``-separated), then :data:`VICE_DIRS` and their ``DRIVES`` siblings."""
     local = os.environ.get(local_env, "")
     dirs = [Path(d) for d in local.split(os.pathsep) if d]
-    return dirs + [Path(d).expanduser() for d in VICE_DIRS]
+    vice = [Path(d).expanduser() for d in VICE_DIRS]
+    return dirs + vice + [d.parent / "DRIVES" for d in vice]
 
 
 def resolve_rom(name: str, *, cache_dir=None, local_env: str = "C64_ROMS"):
@@ -448,6 +471,22 @@ def apply_roms(
 def rom_image(names: Iterable[str] = DEFAULT_ROMS, **kwargs) -> bytearray:
     """A zeroed address-space image with the named ROMs mapped (:func:`apply_roms`)."""
     return apply_roms(bytearray(0x10000), names, **kwargs)
+
+
+def drive_rom(model: str, **kwargs) -> bytes:
+    """The DOS ROM of drive ``model`` (``"1541"`` or ``"1571"``); ``kwargs`` go to
+    :func:`resolve_rom`.
+
+    Raises:
+      RomFetchError: an unknown model, or the ROM is unavailable (offline and uncached).
+    """
+    name = f"dos{model}"
+    if name not in DRIVE_ROMS:
+        raise RomFetchError(f"no DOS ROM for drive {model!r}")
+    path = resolve_rom(name, **kwargs)
+    if path is None:
+        raise RomFetchError(f"{name}: unavailable (offline, not cached)")
+    return path.read_bytes()
 
 
 def roms_available(names: Iterable[str] = DEFAULT_ROMS, **kwargs) -> bool:

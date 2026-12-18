@@ -1,0 +1,169 @@
+//! A 1541 as a peer of the C64 on the serial bus.
+
+use moses_core::bus::{Bus, Peer};
+use moses_core::drive::{Drive, DriveModel};
+use moses_core::machine::{BRK_LAYOUT, F, R, W};
+use moses_core::{Config, Core, Host, Layout, SidDev};
+
+struct Quiet;
+
+impl Host for Quiet {
+    fn sid_read(&mut self, _dev: usize, _cycle: i64, _reg: u8) -> u8 {
+        0
+    }
+    fn sid_write(&mut self, _dev: usize, _cycle: i64, _reg: u8, _value: u8) {}
+    fn event(&mut self, _cycle: i64, _name: u8) {}
+    fn trap(&mut self, _core: &mut Core) -> bool {
+        false
+    }
+    fn decode(&mut self, _core: &mut Core) {}
+    fn port_write(&mut self, _core: &mut Core) {}
+}
+
+fn layouts() -> Vec<Layout> {
+    let mut table = vec![Layout::default(); BRK_LAYOUT];
+    let ops: [(usize, &[u8], i32); 4] = [
+        (0xA9, &[R, F], 1),
+        (0x8D, &[R, R, W, F], 2),
+        (0x4C, &[R, R, F], 2),
+        (0xAD, &[R, R, R, F], 3),
+    ];
+    for (op, ents, exec_at) in ops {
+        table[op] = Layout {
+            ents: ents.to_vec(),
+            exec_at,
+            rmw: false,
+            mode: 0,
+            base: (op as i32) << 3,
+            branch: None,
+        };
+    }
+    table
+}
+
+/// Release ATN, sample `$DD00` into `$2000+i` `n` times, assert ATN at the 16th.
+fn c64(n: u16) -> Core {
+    let mut p = vec![0xA9, 0x38, 0x8D, 0x02, 0xDD];
+    for i in 0..n {
+        if i == 16 {
+            p.extend([0xA9, 0x08, 0x8D, 0x00, 0xDD]);
+        }
+        p.extend([0xAD, 0x00, 0xDD, 0x8D, i as u8, 0x20]);
+    }
+    let end = 0x1000 + p.len() as u16;
+    p.extend([0x4C, end as u8, (end >> 8) as u8]);
+    let mut ram = Box::new([0u8; 0x10000]);
+    ram[0x1000..0x1000 + p.len()].copy_from_slice(&p);
+    let mut kernal = Box::new([0u8; 0x10000]);
+    kernal[0xFFFC] = 0x00;
+    kernal[0xFFFD] = 0x10;
+    kernal[0xFFFE] = 0x00;
+    kernal[0xFFFF] = 0x10;
+    let zero = || Box::new([0u8; 0x10000]);
+    let mut core = Core::new(Config {
+        ntsc: false,
+        cia_new: false,
+        ram,
+        roms: [zero(), zero(), kernal],
+        layouts: layouts(),
+        sids: vec![(0xD400, SidDev::Host(0))],
+        custom_sink: false,
+        lines: 312,
+        cycles_per_line: 63,
+        reu: None,
+    });
+    core.reset(&mut Quiet, 0x1000, 100);
+    core
+}
+
+/// A drive ROM that releases the bus, follows ATN through the C64's power-on hold (its
+/// port's inputs), the release and the next assertion, then holds DATA from PB1 with
+/// ATNA (PB4) following ATN; the acknowledge gate holds DATA from ATN's edge until then.
+fn rom() -> Vec<u8> {
+    let mut rom = vec![0xEAu8; 0x4000];
+    let code = [
+        0xA9, 0x1A, 0x8D, 0x02, 0x18, // LDA #$1A ; STA $1802
+        0xA9, 0x00, 0x8D, 0x00, 0x18, // LDA #$00 ; STA $1800
+        0xAD, 0x00, 0x18, 0x10, 0xFB, // LDA $1800 ; BPL
+        0xAD, 0x00, 0x18, 0x30, 0xFB, // LDA $1800 ; BMI
+        0xAD, 0x00, 0x18, 0x10, 0xFB, // LDA $1800 ; BPL
+        0xA9, 0x12, 0x8D, 0x00, 0x18, // LDA #$12 ; STA $1800
+        0x4C, 0x1E, 0xC0, // JMP *
+    ];
+    rom[..code.len()].copy_from_slice(&code);
+    rom[0x3FFC..].copy_from_slice(&[0x00, 0xC0, 0x00, 0xC0]);
+    rom
+}
+
+/// The C64's samples of `$DD00` and the cycles each side reached, run in `steps`.
+fn run(quantum: u64, steps: &[i64]) -> (Vec<u8>, i64, u64, Vec<u8>) {
+    let mut core = c64(48);
+    let drive = Drive::new(DriveModel::D1541, &rom(), 8, None).unwrap();
+    assert_eq!(drive.clocks(), vec![1_000_000]);
+    let mut bus = Bus::new(985_248, vec![Box::new(drive)], quantum).unwrap();
+    let mut h = Quiet;
+    let mut limit = core.t;
+    for &n in steps {
+        limit += n;
+        bus.run(&mut core, &mut h, limit);
+    }
+    let samples = core.s.ram[0x2000..0x2030].to_vec();
+    let mut lag = bus.peers[0].core(1);
+    let mut state = Vec::new();
+    lag.save(&mut state);
+    (samples, core.start(), lag.cycles(), state)
+}
+
+#[test]
+fn the_drive_answers_atn_on_data_and_the_c64_sees_it() {
+    let (samples, start, drive, _) = run(19_656, &[2_000]);
+    let first = 1 + samples[1..].iter().position(|v| v & 0x80 == 0).unwrap();
+    assert!(
+        samples[..16].iter().all(|v| v & 0x80 != 0),
+        "{samples:02x?}"
+    );
+    assert!((16..18).contains(&first), "{samples:02x?}");
+    assert!(samples[first..].iter().all(|v| v & 0x80 == 0));
+    assert!(drive as f64 >= (start as f64) * 1e6 / 985_248.0 - 8.0);
+}
+
+#[test]
+fn catching_up_every_cycle_or_every_frame_gives_one_timeline() {
+    let base = run(1, &[2_000]);
+    assert_eq!(run(19_656, &[2_000]), base);
+    assert_eq!(run(7, &[300, 1, 699, 1_000]), base);
+}
+
+#[test]
+fn the_1571_lists_its_two_clocks() {
+    let d = Drive::new(DriveModel::D1571, &[0xEA; 0x8000], 8, None).unwrap();
+    assert_eq!(d.clocks(), vec![1_000_000, 2_000_000]);
+}
+
+/// C64 and drive cycles per second with a 1541 running the DOS ROM at `$MOSES_DOS1541`
+/// (`cargo test --release --test drive_bus -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn c64_and_1541_dos_speed() {
+    let Ok(path) = std::env::var("MOSES_DOS1541") else {
+        return;
+    };
+    let rom = std::fs::read(path).unwrap();
+    let mut core = c64(48);
+    let drive = Drive::new(DriveModel::D1541, &rom, 8, None).unwrap();
+    let mut bus = Bus::new(985_248, vec![Box::new(drive)], 19_656).unwrap();
+    let mut h = Quiet;
+    let (start, t0) = (core.t, std::time::Instant::now());
+    for frame in 1..=200 {
+        bus.run(&mut core, &mut h, start + frame * 19_656);
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    let c64 = (core.t - start) as f64;
+    let drive = bus.peers[0].core(1).cycles() as f64;
+    println!(
+        "C64 {:.0} cycles/s, drive {:.0} cycles/s, combined {:.0} cycles/s",
+        c64 / secs,
+        drive / secs,
+        (c64 + drive) / secs
+    );
+}

@@ -129,7 +129,7 @@ DRIVE_CHIPS = {
     "1571": [("VIA1_", 0x1800, regnames.VIA_NAMES, 0x1BFF)]
     + [
         ("VIA2_", 0x1C00, regnames.VIA_NAMES, 0x1FFF),
-        ("WD_", 0x2000, "STATUS TRACK SECTOR DATA", 0x2003),
+        ("WD_", 0x2000, "STATUS TRACK SECTOR DATA", 0x3FFF),
     ]
     + [("CIA_", 0x4000, regnames.CIA_NAMES, 0x400F)],
     "1581": [("CIA_", 0x4000, regnames.CIA_NAMES, 0x400F)]
@@ -160,6 +160,12 @@ def test_drive_via_register_order():
     assert lookup(0x180F, "1571").name == "VIA1_PANH"
     assert lookup(0x400D, "1581").name == "CIA_ICR"
     assert lookup(0x1800, "1581") is None and lookup(0x2000, "1541") is None
+    assert lookup(0x7C01, "1541") == regnames.Register("VIA2_PA", None, 0x1C01)
+    assert (
+        lookup(0x3805, "1541").name == "VIA1_T1CH"
+        and lookup(0x3805, "1571").name == "WD_TRACK"
+    )
+    assert lookup(0x3FFD, "1571") == regnames.Register("WD_TRACK", None, 0x2001)
 
 
 @pytest.mark.parametrize("drive", ["1541", "1571"])

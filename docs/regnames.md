@@ -45,8 +45,8 @@ address space; `lookup(addr, drive)` resolves `addr` there instead of the C64's.
 
 | Drive | Device | Base | Registers | Mirrors |
 | --- | --- | --- | --- | --- |
-| 1541, 1571 | `VIA1`, `VIA2` | `$1800`, `$1C00` | `PB PA DDRB DDRA T1CL T1CH T1LL T1LH T2CL T2CH SR ACR PCR IFR IER PANH` (`VIA_NAMES`) | every `$10` over `$1800-$1BFF` / `$1C00-$1FFF` |
-| 1571 | `WD`, `CIA` | `$2000`, `$4000` | WD1770 `STATUS TRACK SECTOR DATA`; the CIA's `CIA_NAMES` | none |
+| 1541, 1571 | `VIA1`, `VIA2` | `$1800`, `$1C00` | `PB PA DDRB DDRA T1CL T1CH T1LL T1LH T2CL T2CH SR ACR PCR IFR IER PANH` (`VIA_NAMES`) | every `$10` over `$1800-$1BFF` / `$1C00-$1FFF`; on the 1541 also `$3800`, `$5800`, `$7800` / `$3C00`, `$5C00`, `$7C00` |
+| 1571 | `WD`, `CIA` | `$2000`, `$4000` | WD1770 `STATUS TRACK SECTOR DATA`; the CIA's `CIA_NAMES` | the WD every 4 over `$2000-$3FFF`; the CIA none |
 | 1581 | `CIA`, `WD` | `$4000`, `$6000` | as the 1571's | none |
 | 1541, 1571 | `DOS` | `$0000`, `$0300` | job codes `JOB0`-`5`, `TRACK0 SECTOR0`..`TRACK5 SECTOR5` (`$06-$11`), buffers `BUF0`-`4` (`$0300-$07FF`, a page each) | none |
 
