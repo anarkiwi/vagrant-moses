@@ -273,6 +273,63 @@ impl Standalone {
         }
     }
 
+    /// Run the drives `watch` until the bus lines in `mask` read `low` held low, rise
+    /// included, as the first of them sees the bus ([`Stop::Reached`]); or until one of them
+    /// halts from a `call`, `limit` cycles of the first pass, or (as `run_until_at`) before
+    /// tick `until`. A level that a bus event (a host change, a rise ending) brings stops the
+    /// drives as `until` would at its tick. Why it stopped, the first one's cycle count, and
+    /// the tick it read the bus at last (no earlier than the first one's) and the lines
+    /// then low.
+    pub fn wait_low(
+        &mut self,
+        watch: &[usize],
+        mask: u32,
+        low: u32,
+        limit: u64,
+        until: Option<u64>,
+    ) -> (Stop, u64, u64, u32) {
+        let first = watch[0];
+        let (bits, want) = (mask & IEC_MASK, low & mask & IEC_MASK);
+        let end = self.drives[first].cpu().cycles.saturating_add(limit);
+        let mut cursor = 0;
+        loop {
+            let cycles = self.drives[first].cpu().cycles;
+            let at = self.seen(first).max(cursor);
+            let now = self.bus_low(at);
+            if now & bits == want {
+                return (Stop::Reached, cycles, at, now);
+            }
+            if until.is_some_and(|u| at >= u) {
+                return (Stop::Until, cycles, at, now);
+            }
+            if cycles >= end {
+                return (Stop::Limit, cycles, at, now);
+            }
+            let fence = match (self.wires.next_event(at), until) {
+                (Some(e), Some(u)) => Some(e.min(u)),
+                (e, u) => e.or(u),
+            };
+            match self.run_until_at(watch, bits, end - cycles, fence) {
+                (Stop::Halted, c) => {
+                    let seen = self.seen(first);
+                    return (Stop::Halted, c, seen, self.bus_low(seen));
+                }
+                (Stop::Until, _) => cursor = fence.expect("a fence"),
+                _ => {}
+            }
+        }
+    }
+
+    /// The first tick, from the leader's now, after which no change already made or
+    /// scheduled on the wires, rise included, can change a line.
+    pub fn settled(&self) -> u64 {
+        let mut t = self.now();
+        while let Some(e) = self.wires.next_event(t) {
+            t = e;
+        }
+        t
+    }
+
     /// [`Standalone::run_until_of`] watching every drive.
     pub fn run_until(&mut self, mask: u32, limit: u64) -> (Stop, u64) {
         let all: Vec<usize> = (0..self.drives.len()).collect();

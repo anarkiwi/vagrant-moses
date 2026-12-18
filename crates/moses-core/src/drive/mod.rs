@@ -145,6 +145,8 @@ pub enum Stop {
     Halted,
     /// The next instruction would reach the wires at or after the time asked for.
     Until,
+    /// The bus reads the lines waited for (`Standalone::wait_low`).
+    Reached,
 }
 
 /// The trace a drive records while tracing, as packed little-endian records.
