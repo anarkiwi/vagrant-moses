@@ -338,6 +338,51 @@ impl Drive {
             .map_err(PyValueError::new_err)
     }
 
+    /// Put a GCR disk in a 1541 or 1571.
+    fn insert_gcr(&mut self, media: &Bound<'_, PyDict>) -> PyResult<()> {
+        let m = MediaArgs::from_dict(media)?;
+        let disk = Disk {
+            tracks: m.tracks.unwrap_or_default().iter().map(gcr_track).collect(),
+            rpm: m.rpm.unwrap_or(300.0),
+            wander: m.wander.unwrap_or((0.0, 1.0)),
+            seed: m.seed.unwrap_or(0),
+            write_protect: m.write_protect.unwrap_or(false),
+        };
+        self.inner()
+            .insert_disk(disk)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Replace one track's cells (1541, 1571) or bytes and flags (1581) in place.
+    fn set_track(&mut self, track: TrackArg<'_>) -> PyResult<()> {
+        let mut d = self.inner();
+        let r = if d.model() == DriveModel::D1581 {
+            let (c, h, data, flags) = &track;
+            d.set_mfm_track((*c, *h), data.as_bytes(), flags.as_bytes())
+        } else {
+            let (key, t) = gcr_track(&track);
+            d.set_track(key, t)
+        };
+        r.map_err(PyValueError::new_err)
+    }
+
+    /// The 1571 track 0 sensor's edge halftrack.
+    #[getter]
+    fn sensor_edge(&self) -> i8 {
+        self.inner().sensor_edge()
+    }
+    #[setter]
+    fn set_sensor_edge(&mut self, v: i8) -> PyResult<()> {
+        self.inner()
+            .set_sensor_edge(v)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// A CPU read of `addr` now, with a register's side effects.
+    fn cpu_read(&mut self, addr: u16) -> u8 {
+        self.inner().cpu_read(addr)
+    }
+
     /// The 1581's disk as it now is.
     fn mfm_disk<'py>(&self, py: Python<'py>) -> Option<MfmOut<'py>> {
         mfm_out(py, self.inner().mfm_disk())
@@ -353,6 +398,7 @@ impl Drive {
         let w = &mut d.fdc_mut().w;
         match name {
             "write_protect" => w.wp = (value != 0) as i64,
+            "cylinder" => w.cyl = value,
             "drq_slack" => w.slack = value,
             "drq_wait" => w.wait = value,
             _ => return Err(PyValueError::new_err(format!("{name:?} is not settable"))),
@@ -619,6 +665,29 @@ pub fn disk_out<'py>(py: Python<'py>, drive: &Inner) -> DiskOut<'py> {
     (tracks, d.rpm, d.seed, d.write_protect, d.wander)
 }
 
+/// The WD1772's constants by nybulah's `simwd` names.
+fn wd1772_constants(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let out = PyDict::new(py);
+    for &(k, v) in wd1772::NAMED {
+        out.set_item(k, v)?;
+    }
+    out.set_item("INDEX_FRACTION", wd1772::INDEX_FRACTION)?;
+    out.set_item(
+        "STEP_CYCLES",
+        wd1772::STEP_CYCLES.map(|r| r.to_vec()).to_vec(),
+    )?;
+    Ok(out)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<Drive>()
+    m.add_class::<Drive>()?;
+    m.add("WD1772", wd1772_constants(m.py())?)?;
+    m.add(
+        "SENSOR",
+        (
+            moses_core::drive::mech::SENSOR_EDGE,
+            moses_core::drive::mech::SENSOR_STUCK_ON,
+            moses_core::drive::mech::SENSOR_STUCK_OFF,
+        ),
+    )
 }

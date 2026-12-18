@@ -48,6 +48,11 @@ RETURN_TRAP = 0xFFF0
 MODELS = ("1541", "1571", "1581")
 #: The lines :meth:`Drive.run_until` watches by default.
 WATCHED = ("atn", "clk", "data", "srq")
+#: The 1571 track 0 sensor's edges (``Drive(sensor_edge=)``): default, stuck on, stuck off.
+SENSOR_EDGE, SENSOR_STUCK_ON, SENSOR_STUCK_OFF = (
+    _core.SENSOR if _core is not None else (5, 84, -1)
+)
+SENSOR_EDGES = range(SENSOR_EDGE - 3, SENSOR_EDGE + 1)  # as DOS's track 0 rule allows
 
 
 def _cells(a) -> np.ndarray:
@@ -237,9 +242,10 @@ class WdView:
     """The 1581's WD1772 and mechanism as nybulah's ``simwd.Wd`` shows them: ``cylinder``
     (the carriage, which may pass the track register), ``head``, ``track``, ``sector``,
     ``busy``, ``motor``, ``changed``, ``pulses``, ``bumps``, ``inner_stops``, ``violations``,
-    ``early``; ``write_protect``, ``drq_slack`` and ``drq_wait`` may be set."""
+    ``early``; ``write_protect``, ``drq_slack``, ``drq_wait`` and ``cylinder`` may be set.
+    """
 
-    SETTABLE = ("write_protect", "drq_slack", "drq_wait")
+    SETTABLE = ("write_protect", "drq_slack", "drq_wait", "cylinder")
 
     def __init__(self, core):
         object.__setattr__(self, "_core", core)
@@ -267,7 +273,7 @@ class Drive:  # pylint: disable=too-many-public-methods
 
     ``expansion`` adds RAM at ``[lo, hi)``; ``trace`` records; ``wd`` takes nybulah's
     ``simwd.Wd`` keywords; ``rise_us`` and ``jitter_us``/``seed`` set the bus's rise time and
-    the drive's port B read jitter (``docs/drives.md``).
+    the drive's port B read jitter; ``sensor_edge`` the 1571's track 0 sensor (``docs/drives.md``).
     """
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -282,6 +288,7 @@ class Drive:  # pylint: disable=too-many-public-methods
         rise_us: float = 0.0,
         jitter_us: float = 0.0,
         seed: int = 0,
+        sensor_edge: int = SENSOR_EDGE,
     ):
         if _core is None:  # pragma: no cover
             raise ImportError("vagrant_moses._core is not built")
@@ -294,6 +301,7 @@ class Drive:  # pylint: disable=too-many-public-methods
             float(jitter_us),
             int(seed),
         )
+        self.sensor_edge = sensor_edge
 
     def set_lines(self, at_us: Optional[float] = None, **lines: bool) -> None:
         """Assert (True: pull low) or release the named host lines now, or at ``at_us``
@@ -390,9 +398,40 @@ class Drive:  # pylint: disable=too-many-public-methods
         """The 1581's WD1772 and mechanism counters."""
         return WdView(self._core)
 
-    def insert(self, disk: Optional[MfmDisk], changed: bool = True) -> None:
-        """Put ``disk`` in the 1581 (None ejects); ``changed`` latches /DISK CHNG."""
-        self._core.insert(None if disk is None else _mfm_args(disk), bool(changed))
+    def insert(self, disk: Disk | MfmDisk | dict | None, changed: bool = True) -> None:
+        """Swap the disk: an :class:`MfmDisk` or None (eject) in the 1581, ``changed``
+        latching /DISK CHNG; a :class:`Disk` in the 1541/1571, which have no such latch.
+        """
+        if self.model == "1581":
+            if disk is not None and not isinstance(disk, MfmDisk):
+                raise ValueError("a 1581 takes an MfmDisk")
+            self._core.insert(None if disk is None else _mfm_args(disk), bool(changed))
+            return
+        disk = Disk(disk) if isinstance(disk, dict) else disk
+        if not isinstance(disk, Disk):
+            raise ValueError(f"a {self.model} takes a Disk")
+        self._core.insert_gcr(_media(disk, None))
+
+    def set_track(self, key: Tuple[int, int], track) -> None:
+        """Replace ``(side, halftrack)``'s cells with a :class:`Track` (a 1581's ``(cylinder,
+        head)`` with an :class:`MfmTrack`) in place, the head and mechanism kept."""
+        a, b = (int(k) for k in key)
+        if self.model == "1581":
+            t = track if isinstance(track, MfmTrack) else MfmTrack(*track)
+            self._core.set_track((a, b, t.data.tobytes(), t.flags.tobytes()))
+            return
+        t = track if isinstance(track, Track) else Track(track)
+        weak = b"" if t.weak is None else t.weak.tobytes()
+        self._core.set_track((a, b, t.cells.tobytes(), weak))
+
+    @property
+    def sensor_edge(self) -> int:
+        """The 1571 track 0 sensor's edge: PA0 reads low at halftracks up to it."""
+        return self._core.sensor_edge
+
+    @sensor_edge.setter
+    def sensor_edge(self, value: int) -> None:
+        self._core.sensor_edge = int(value)
 
     @property
     def bumps(self) -> int:
@@ -427,6 +466,10 @@ class Drive:  # pylint: disable=too-many-public-methods
     def poke(self, addr: int, value: int) -> None:
         """Write ``value`` to ``addr`` now, with a register's side effects."""
         self._core.poke(addr & 0xFFFF, value & 0xFF)
+
+    def cpu_read(self, addr: int) -> int:
+        """Read ``addr`` now as the CPU would, with a register's side effects."""
+        return self._core.cpu_read(addr & 0xFFFF)
 
     def read(self, addr: int, n: int) -> bytes:
         """``n`` bytes from ``addr`` (:meth:`peek`)."""
@@ -633,5 +676,9 @@ __all__ = [
     "LINE_DTYPE",
     "MODELS",
     "RETURN_TRAP",
+    "SENSOR_EDGE",
+    "SENSOR_EDGES",
+    "SENSOR_STUCK_OFF",
+    "SENSOR_STUCK_ON",
     "Track",
 ]

@@ -40,7 +40,8 @@ m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise fo
   `limit`: `(reason, cycle, low)`, `reason` `"changed"` or `"limit"`, `cycle` the C64's,
   `low` the lines held low. It is jennings' `System::run_until`: the C64 stops at its
   first instruction start at or after the change, and every drive before its first
-  instruction starting there. `drive_wd(unit)` gives a 1581's WD1772 counters.
+  instruction starting there. Drives on a C64 hold no private lines (below), so nothing but
+  the lines asked for stops it. `drive_wd(unit)` gives a 1581's WD1772 counters.
 
 ## Standalone
 
@@ -62,17 +63,25 @@ bus.run_until("data")             # until any drive changes a line it drives
 ```
 
 - `Drive(model="1541" | "1571" | "1581", unit=8..11, disk=None, rom=None, expansion=(),
-  trace=False, wd=None, rise_us=0.0, jitter_us=0.0, seed=0)`. `rom=None` fetches the DOS ROM through `roms.drive_rom(model)`
+  trace=False, wd=None, rise_us=0.0, jitter_us=0.0, seed=0, sensor_edge=SENSOR_EDGE)`. `rom=None` fetches the DOS ROM through `roms.drive_rom(model)`
   (VICE's `dos1541-325302-01+901229-05.bin`, `dos1571-310654-05.bin` or
   `dos1581-318045-02.bin`, SHA-256 checked, cached, never in the repository). `expansion` adds RAM at `[lo, hi)` spans (`hi` 0 for
   `$10000`); a span in ROM space covers whole 4 KiB pages.
 - `pc a x y sp p` read and set the CPU; `peek/poke` and `read(addr, n)/write(addr, data)`
-  go through the drive's memory map (a write to a register has its side effects).
+  go through the drive's memory map (a write to a register has its side effects, a read
+  none). `cpu_read(addr)` reads as the CPU does now, with a register's side effects
+  (clearing a 6522 flag, taking a WD1772 byte, counting an early status read).
 - `call(addr)` runs from `addr` with `$FFEF` pushed (`RETURN_TRAP` `$FFF0`); its `RTS`
   halts the CPU (`halted`); `run_until_halted(budget)` runs to that.
 - `reset()` pulses RESET: the CPU from the reset vector, the VIAs, 6526 and WD1770 reset,
   the cycle count kept. The bus's RESET line is not sensed; the embedder calls it.
 - `halftrack` reads and places the head.
+- `sensor_edge` (settable, kept by `save`): the 1571's track 0 sensor covers halftracks up
+  to it, VIA1 PA0 reading low while `halftrack <= sensor_edge`. `SENSOR_EDGE` (5, the
+  default) is the last of `SENSOR_EDGES` (`range(2, 6)`, the edges DOS's track 0 rule
+  allows); `SENSOR_STUCK_ON` (84) covers every halftrack and `SENSOR_STUCK_OFF` (-1) none,
+  as nybulah's `simdisk.Mechanism(sensor_edge=)`. Other values raise `ValueError`. The
+  1541 has no sensor; the value is kept but nothing reads it.
 - `trace=True` (or `set_trace(True)`) records, for `take_trace()`, numpy record arrays:
   `inst` (`cycle pc a x y sp p`, each instruction as it starts), `access` (`cycle addr
   value write dummy`, each access to a chip register or unmapped I/O), `lines`
@@ -86,7 +95,9 @@ bus.run_until("data")             # until any drive changes a line it drives
   returns, or `limit` drive cycles pass. Host changes never stop it, but an acknowledge
   following an ATN edge the host scheduled into the run is the drive's own change. It runs at least
   one instruction unless halted or `limit` is 0, and returns `(reason, cycle, lines)`:
-  `"changed"`, `"halted"` or `"limit"`, the drive's cycle count and `lines`.
+  `"changed"`, `"halted"` or `"limit"`, the drive's cycle count and `lines`. With
+  `lines_change=()` only a halt or the limit stops it; a `call` resuming a halted drive is
+  never a change.
 - `hz` is the CPU clock (the 1571's follows VIA1 PA5, the 1581 runs at 2 MHz).
 - `bumps`, `inner_stops`, `underruns` and `writing` count the 1541/1571 mechanism's steps
   against the outer and inner stops and write-mode byte boundaries with no VIA2 port A
@@ -95,8 +106,21 @@ bus.run_until("data")             # until any drive changes a line it drives
 - 1581: `wd` shows the WD1772 as nybulah's `simwd.Wd` does (`cylinder`, `head`, `track`,
   `sector`, `busy`, `motor`, `changed`, `pulses`, `bumps`, `inner_stops`, `violations`,
   `early`, `drq_slack`, `drq_wait`; `write_protect`, `drq_slack` and `drq_wait` settable),
-  its pending events run first. `insert(disk_or_None, changed=True)` swaps the disk,
+  its pending events run first; `cylinder` may be set too, placing the carriage as
+  `simwd.Wd(cylinder=)` does. `insert(disk_or_None, changed=True)` swaps the disk,
   latching /DISK CHNG.
+- `insert(disk)` on the 1541/1571 takes a `Disk` (or a tracks dict), its tracks, rpm,
+  wander, seed and tab replacing the old disk's; they have no disk change latch and
+  `changed` is ignored. `None` raises `ValueError`.
+- `set_track((side, halftrack), Track)` replaces one halftrack's cells (on the 1581
+  `set_track((cylinder, head), MfmTrack)`, no longer than the disk's longest track) in
+  place: the head, motor, stepper and counters are kept, and the track reads as given from
+  then and joins `disk()` and `save()`.
+- Media swaps take effect at the drive's current cycle. The read chain is run up to it on
+  the old cells first; from then the head reads the new cells from the one at the same
+  angle of the turn, its shift register, bit count and SYNC state kept, so a byte being assembled ends with bits from both. In write
+  mode the write goes on into the new cells. On the 1581 a new track of another length over
+  the head re-finds the next byte boundary, as a disk insert does.
 
 ### Timing
 
@@ -129,7 +153,8 @@ access point on a tick). Times are microseconds from the drive's cycle 0 (`now_u
   FLAG are walked the same way.
 - `run_until` is jennings' `System::run_until` on private lines: each drive also holds
   copies of the CLK, DATA and SRQ it drives (its acknowledge included) and a halt line
-  while a `call` has returned, lines only it drives and nothing reads.
+  that flips each time a `call` returns (or `halted` is set), and does not move when the
+  CPU resumes; lines only it drives and nothing reads.
 - `save()` covers every drive, the host's lines and schedule, the gates, the rise time
   and each drive's jitter setting and generator.
 
@@ -189,7 +214,7 @@ VIA1 PA1 (FSDIR) set lets the 6526's CNT and SP drive SRQ and DATA; with it clea
 rising edges shift DATA into the 6526.
 
 Lines 8-23 are each drive slot's private copies of its CLK, DATA and SRQ and its halt
-line, 24-27 each slot's `ACK` line and 28-30 a standalone host's copies of the CLK, DATA
+line (flipped at each halt), 24-27 each slot's `ACK` line and 28-30 a standalone host's copies of the CLK, DATA
 and SRQ it holds (`moses_core::iec`); nothing on the bus reads them.
 
 On the 1581 the 8520's port B drives DATA (PB1) and CLK (PB3) and reads DATA (PB0), CLK
@@ -212,7 +237,7 @@ cleared by a step pulse with a disk in.
 - The mechanism: spindle, stepper (`(new - old) & 3`, end stops at halftracks 0 and 84),
   motor, density, the read chain (SYNC after ten ones, BYTE READY to VIA2 CA1 and, with
   CA2 high, SO), the write chain, write protect (PB4), the 1571's side (VIA1 PA2) and
-  track 0 sensor (PA0, low at halftrack 5 and below).
+  track 0 sensor (PA0, low at halftracks up to `sensor_edge`, 5 by default).
 - The 1571's 6526 (timers A and B, serial port, ICR) and WD1770 as nybulah's `simwd71`
   has it: status, index, registers; type I commands end at once, type II and III find no
   MFM and stay busy until a Force Interrupt.
@@ -237,6 +262,24 @@ cleared by a step pulse with a disk in.
 - The 8520's TOD counting, and MFM on the 1571's WD1770.
 - The 1571's BYTE READY on VIA1 PA7, the 6522 shift registers, MFM under the WD1770, the
   bus RESET line.
+
+## WD1772 constants
+
+`vagrant_moses.wd1772` has the WD1772's constants by nybulah's `simwd` names, units and
+values, read from the native core (`moses_core::drive::wd1772::NAMED`, `INDEX_FRACTION`,
+`STEP_CYCLES`): `CPU_HZ`, `MFM_BPS`, `INDEX_FRACTION`, the status bits `BUSY`, `DRQ`, `LD`,
+`CRCE`, `RNF`, `RT`, `WPROT`, `MO` and type I's `IP`, `T0`, `SU`; the delays in cycles
+`STATUS_VALID`, `BUSY_VALID`, `SETTLE`, `FORCE_GAP`, `EARLY`, `DIR_SETUP`, `DRQ_WINDOW`,
+and in byte times `WT_FIRST`, `WSEC_DRQ`, `WSEC_LD`, `WSEC_GAP`, `DAM_WINDOW`; `IP_LIMIT`,
+`SPINUP_IP`, `MO_IDLE_IP` in index pulses; `STEP_CYCLES`; `OUTER_STOP`, `INNER_STOP`,
+`CYLINDERS`; port A's `PA_SIDE`, `PA_RDY`, `PA_MOTOR`, `PA_CHNG`; `T0_OK`, `T0_NEVER`,
+`T0_ALWAYS` (`wd={"tr00": ...}`); `MARK`, `WEAK`; and this model's `BUSY_MIN`, `RA_TAIL`.
+`NAMED` holds them all.
+
+`tests/test_drive_simwd.py` and `tests/test_drive_simdisk.py` are nybulah's `simwd` and
+`simdisk` unit tests run on these drives: the WD1772 at register level on a halted 1581
+(each access on its cycle through `poke`, `cpu_read` and `run`, with `busy_min = ra_tail =
+0`), and the 1541/1571 mechanism, VIA2 and WD1770 through registers, runs and the trace.
 
 ## The 1581 DOS and nybulah's WD timing
 
@@ -281,3 +324,5 @@ Force Interrupt) run the same instructions, accesses, bus levels and RAM but for
   the 8520 stops at the underflow; the tool's 1581 timer program runs continuous.
 - nybulah's WD1772 drops BUSY too soon for the 1581 DOS (above): oracle limits, kept out
   of the comparison by `busy_min = ra_tail = 0`.
+- nybulah's drive raises on an access to VIA2 at `$1C10` and its VIA2 keeps IER as a plain
+  register; here VIA2 is mirrored (`$1C10` is `$1C00`) and IER reads back as the 6522's.

@@ -73,6 +73,49 @@ def write_track(stream, n: int = TRACK_BYTES, literal=None) -> MfmTrack:
     return MfmTrack(np.array(data[:n], np.uint8), np.array(flags[:n], np.uint8))
 
 
+SYNC_CELLS = (0x4489, 0x5224)
+MISSING_CLOCK = {0xA1: 10, 0xC2: 8}
+SYNC_BYTE_CELLS = 7
+_WEIGHTS = 1 << np.arange(15, -1, -1)
+
+
+def cells(data, prev: int = 0, mark=None) -> np.ndarray:
+    """MFM cells (clock, data per bit) of ``data`` after a bit ``prev``; marked A1/C2
+    miss their clock."""
+    data = np.asarray(data, np.uint8)
+    bits = np.unpackbits(data)
+    before = np.concatenate(([prev & 1], bits[:-1]))
+    c = np.stack((1 - (before | bits), bits), axis=1).ravel()
+    if mark is not None:
+        for v, k in MISSING_CLOCK.items():
+            c[16 * np.flatnonzero(np.asarray(mark, bool) & (data == v)) + k] = 0
+    return c
+
+
+def read_track_view(data, mark=None):
+    """``(bytes, end cells)`` Read Track delivers over a turn from the index: a byte per
+    16 cells, reframed at each sync word at any phase; a sync ``SYNC_BYTE_CELLS`` or more
+    after the reframe first delivers the bits at the old phase."""
+    data = np.asarray(data, np.uint8)
+    n = 16 * len(data)
+    mark = np.zeros(len(data), bool) if mark is None else np.asarray(mark, bool)
+    c = cells(np.r_[data[-1:], data], data[-2 % len(data)], np.r_[mark[-1:], mark])
+    words = np.lib.stride_tricks.sliding_window_view(c, 16) @ _WEIGHTS
+    syncs = np.flatnonzero(np.isin(words, SYNC_CELLS))
+    syncs = syncs[syncs > 0]
+    starts = np.r_[0, syncs]
+    count = (np.r_[syncs, n + 1] - starts - 1) // 16
+    k = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count) + 1
+    frames = np.repeat(starts, count) + 16 * k
+    b = (syncs - starts[:-1] - 1) % 16 + 1
+    keep = b >= SYNC_BYTE_CELLS
+    ends = np.r_[frames, syncs[keep]]
+    order = np.argsort(ends, kind="stable")
+    src = np.r_[frames, syncs[keep] - (b[keep] & 1)][order]
+    out = np.packbits((words[src, None] >> np.arange(14, -1, -2)) & 1, axis=1)
+    return out.ravel(), ends[order]
+
+
 def physical(track: int, sector: int) -> Tuple[int, int, int, int]:
     """``(cylinder, side, R, half)`` of logical ``track`` 1..80, ``sector`` 0..39."""
     return track - 1, sector // 20, sector % 20 // 2 + 1, sector % 2

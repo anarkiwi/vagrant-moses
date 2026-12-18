@@ -55,7 +55,6 @@ const PA_FSDIR: u8 = 0x02;
 const PA_SIDE: u8 = 0x04;
 const PA_TRK0: u8 = 0x01;
 const PA_FAST: u8 = 0x20;
-const SENSOR_EDGE: u8 = 5;
 const CIA_PB_DATA_IN: u8 = 0x01;
 const CIA_PB_CLK_IN: u8 = 0x04;
 const CIA_PB_FSDIR: u8 = 0x20;
@@ -216,6 +215,47 @@ fn byte_ready(via2: &mut Via, so: &mut (u64, u64), b: Byte) {
     }
 }
 
+/// `t` as the mechanism holds it, cells and weak flags 0 or 1.
+fn surface(t: Track) -> Surface {
+    let weak = if t.weak.iter().any(|&w| w != 0) {
+        t.weak.iter().map(|&w| (w != 0) as u8).collect()
+    } else {
+        Vec::new()
+    };
+    Surface {
+        cells: t.cells.iter().map(|&c| (c != 0) as u8).collect(),
+        weak,
+        real: true,
+    }
+}
+
+/// Why `disk` cannot go in a 1541 or 1571, if it cannot.
+fn check_disk(disk: &Disk) -> Result<(), String> {
+    if !(disk.rpm.is_finite() && disk.rpm > 0.0) {
+        return Err(format!("{} rpm", disk.rpm));
+    }
+    if !(disk.wander.0.is_finite() && disk.wander.1.is_finite() && disk.wander.1 > 0.0) {
+        return Err(format!("wander {:?}", disk.wander));
+    }
+    disk.tracks.iter().try_for_each(|(k, t)| check_track(*k, t))
+}
+
+/// Why `t` cannot be halftrack `key`, if it cannot.
+fn check_track(key: (u8, u8), t: &Track) -> Result<(), String> {
+    let (side, ht) = key;
+    if side > 1 || ht as i32 > mech::HT_MAX {
+        return Err(format!("no halftrack {ht} on side {side}"));
+    }
+    if t.cells.is_empty() || !(t.weak.is_empty() || t.weak.len() == t.cells.len()) {
+        return Err(format!(
+            "a track of {} cells and {} weak flags",
+            t.cells.len(),
+            t.weak.len()
+        ));
+    }
+    Ok(())
+}
+
 macro_rules! with_bytes {
     ($s:expr, |$m:ident, $on:ident| $body:expr) => {{
         let mut so = ($s.so_a, $s.so_b);
@@ -238,22 +278,7 @@ impl State {
         let tracks: BTreeMap<(u8, u8), Surface> = disk
             .tracks
             .into_iter()
-            .map(|(k, t)| {
-                let weak = if t.weak.iter().any(|&w| w != 0) {
-                    t.weak.iter().map(|&w| (w != 0) as u8).collect()
-                } else {
-                    Vec::new()
-                };
-                let cells = t.cells.iter().map(|&c| (c != 0) as u8).collect();
-                (
-                    k,
-                    Surface {
-                        cells,
-                        weak,
-                        real: true,
-                    },
-                )
-            })
+            .map(|(k, t)| (k, surface(t)))
             .collect();
         let mut s = State {
             model,
@@ -537,15 +562,17 @@ impl State {
         }
     }
 
-    /// Drive the halt line low (`halted`) from cycle `t`, when the drive holds its own lines.
-    fn drive_halt(&mut self, halted: bool, t: u64) {
+    /// Flip the halt line from cycle `t`, when the drive holds its own lines: each halt is
+    /// one change of it and resuming none, so a run stops on halts alone.
+    fn drive_halt(&mut self, t: u64) {
         if let (Some(w), true) = (self.wire, self.own) {
-            w.drive(iec::halt(self.slot), halted, t);
+            let line = iec::halt(self.slot);
+            w.drive(line, w.level(line, t), t);
         }
     }
 
     fn via1_pa_pins(&self) -> u8 {
-        if self.is_1571() && self.mech.halftrack <= SENSOR_EDGE {
+        if self.is_1571() && self.mech.track0() {
             !PA_TRK0
         } else {
             0xFF
@@ -1085,12 +1112,7 @@ impl Drive {
             ram.push((lo, hi));
         }
         let disk = disk.unwrap_or_default();
-        if !(disk.rpm.is_finite() && disk.rpm > 0.0) {
-            return Err(format!("{} rpm", disk.rpm));
-        }
-        if !(disk.wander.0.is_finite() && disk.wander.1.is_finite() && disk.wander.1 > 0.0) {
-            return Err(format!("wander {:?}", disk.wander));
-        }
+        check_disk(&disk)?;
         if mfm.is_some() && model != DriveModel::D1581 {
             return Err(format!("a {model:?} takes no MFM disk"));
         }
@@ -1199,18 +1221,18 @@ impl Drive {
         if hz != self.model.clocks()[0] {
             let _ = wires.set_clock(index, hz, t);
         }
-        let halted = self.halted;
         let s = self.st_mut();
         (s.slot, s.own, s.wires, s.quiet) = (slot, own, wires, (0, 0));
         s.attach(t);
-        s.drive_halt(halted, t);
     }
 
-    /// Halt or resume the CPU, its halt line following from cycle `t`.
+    /// Halt or resume the CPU, the halt line flipping from cycle `t` when it halts.
     fn halt_at(&mut self, halted: bool, t: u64) {
         if halted != self.halted {
             self.halted = halted;
-            self.st_mut().drive_halt(halted, t);
+            if halted {
+                self.st_mut().drive_halt(t);
+            }
         }
     }
 
@@ -1256,6 +1278,77 @@ impl Drive {
         }
         let t = self.cpu.cycles as i64;
         self.st_mut().fdc.insert(disk, t, changed)
+    }
+
+    /// Put `disk` in a 1541 or 1571 in place of the one in it, which has no disk change
+    /// latch: the head reads on from the cell under it on the new disk.
+    pub fn insert_disk(&mut self, disk: Disk) -> Result<(), String> {
+        if self.model == DriveModel::D1581 {
+            return Err("a 1581 takes an MFM disk".into());
+        }
+        check_disk(&disk)?;
+        let t = self.cpu.cycles;
+        let s = self.st_mut();
+        with_bytes!(s, |m, on| m.swap(t, on, |m| {
+            m.tracks = disk
+                .tracks
+                .into_iter()
+                .map(|(k, t)| (k, surface(t)))
+                .collect();
+            (m.rpm, m.wander, m.seed) = (disk.rpm, disk.wander, disk.seed);
+            m.write_protect = disk.write_protect;
+        }));
+        s.refresh();
+        Ok(())
+    }
+
+    /// Replace the cells of a 1541 or 1571's halftrack `key` (`(side, halftrack)`) in
+    /// place; over that track the head reads on from the cell under it.
+    pub fn set_track(&mut self, key: (u8, u8), track: Track) -> Result<(), String> {
+        if self.model == DriveModel::D1581 {
+            return Err("a 1581 has MFM tracks".into());
+        }
+        check_track(key, &track)?;
+        let t = self.cpu.cycles;
+        let s = self.st_mut();
+        with_bytes!(s, |m, on| m.swap(t, on, |m| {
+            m.tracks.insert(key, surface(track));
+        }));
+        s.refresh();
+        Ok(())
+    }
+
+    /// Replace the 1581's track `key` (`(cylinder, head)`) with `data` and its `flags`.
+    pub fn set_mfm_track(
+        &mut self,
+        key: (u8, u8),
+        data: &[u8],
+        flags: &[u8],
+    ) -> Result<(), String> {
+        if self.model != DriveModel::D1581 {
+            return Err(format!("a {:?} has GCR tracks", self.model));
+        }
+        let t = self.cpu.cycles as i64;
+        self.st_mut().fdc.set_track(t, key, data, flags)
+    }
+
+    /// The 1571 track 0 sensor's edge: it covers the head at halftracks up to this one.
+    pub fn sensor_edge(&self) -> i8 {
+        self.st().mech.sensor_edge
+    }
+
+    pub fn set_sensor_edge(&mut self, edge: i8) -> Result<(), String> {
+        self.st_mut().mech.set_sensor_edge(edge)
+    }
+
+    /// A read of `addr` now, as the CPU's: RAM, or a register with its effects.
+    pub fn cpu_read(&mut self, addr: u16) -> u8 {
+        if self.machine.ranged(addr) {
+            let t = self.cpu.cycles;
+            self.st_mut().read(addr, t, 0)
+        } else {
+            self.mem().peek(&mut NoHooks, addr)
+        }
     }
 
     /// The 1581's disk as it now is, if any.
@@ -1563,7 +1656,7 @@ impl DriveCore<'_> {
                 d.halted = true;
                 d.calling = false;
                 // SAFETY: as above.
-                unsafe { (*st).drive_halt(true, cpu.cycles - 1) };
+                unsafe { (*st).drive_halt(cpu.cycles - 1) };
             }
         }
         // SAFETY: the run is over.

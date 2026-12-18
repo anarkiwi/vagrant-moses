@@ -115,9 +115,12 @@ def test_counters_write_protect_and_settable_values(disk81):
     d.wd.drq_slack = 7
     d.wd.drq_wait = 3
     assert d.wd.write_protect and d.wd.drq_slack == 7 and d.wd.drq_wait == 3
+    d.wd.cylinder = 5
+    assert d.wd.cylinder == 5 and d.wd.track == 0
+    d.wd.cylinder = 0
     assert d.peek(0x4001) & 0x40 == 0
     with pytest.raises(AttributeError):
-        d.wd.cylinder = 3
+        d.wd.track = 3
     with pytest.raises(AttributeError):
         _ = d.wd.nothing
     d.poke(0x4000, 0xFA)
