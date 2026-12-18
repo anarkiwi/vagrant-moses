@@ -153,7 +153,10 @@ Each module keeps nybulah's names and signatures; switching is an import change.
 | `nybulah.analysis.{gcr,crc,sector,capture,cycle}` | `vagrant_moses.images.{same}` |
 | `nybulah.analysis.mfm` (media codec and decode) | `vagrant_moses.images.mfm` |
 | `nybulah.analysis.flux.{ROTATION_TICKS,divider,interval_bits,decode_flux,estimate_zone,bits_to_times}` | `vagrant_moses.images.p64` |
-| `nybulah.formats.image.P64_WEAK_REVOLUTIONS`, `from_p64`'s read | `p64.P64_WEAK_REVOLUTIONS`, `p64.read_track` |
+| `nybulah.formats.image.P64_WEAK_REVOLUTIONS`, `from_p64`'s read | `p64.P64_WEAK_REVOLUTIONS`, `p64.read_track`; `p64.read_track_flux` adds the fired pulse times and index instants, and fits the zone to the fired pulses' intervals as `flux_capture` did |
+| `convert._score` | `convert.score_cycle` |
+| `capture._hidden` | `capture.hidden_syncs` |
+| `mfm._WEIGHTS`, `mfm._build`, `mfm._layout_flags` | `mfm.WEIGHTS`, `mfm.build_track`, `mfm.layout_flags` |
 | `nybulah.formats.image._is_nb2`, `MAGIC` | `disks.is_nb2`, `disks.sniff` |
 
 Added here: `d64.D64_SIZES`, `d71.D71_SIZES`, `d81.D81_SIZES`, `d64.image_sizes`,

@@ -27,7 +27,9 @@ def trailing_ones(bits, ends):
     return ends - 1 - zeros[np.searchsorted(zeros, ends) - 1]
 
 
-def _hidden(bits, positions, runs):
+def hidden_syncs(bits, positions, runs):
+    """``(ends, latched, extra)`` per sync: its bit offset (``8 * position``), the ones
+    already in ``bits`` before it, and the ones of its run (``runs``) ``bits`` lacks."""
     ends = 8 * np.asarray(positions, np.int64)
     runs = np.maximum(np.asarray(runs, np.int64), SYNC_MIN_BITS)
     latched = trailing_ones(bits, ends)
@@ -42,7 +44,7 @@ def capture_bits(data, positions, runs, lead=0):
     ``lead`` ones go first, for a capture started just after an unmeasured sync.
     """
     bits = to_bits(np.asarray(data, np.uint8))
-    ends, _, extra = _hidden(bits, positions, runs)
+    ends, _, extra = hidden_syncs(bits, positions, runs)
     bits = np.insert(bits, np.repeat(ends, extra), 1)
     return np.concatenate((np.ones(lead, np.uint8), bits))
 
@@ -53,7 +55,7 @@ class Segments:
 
     Segment ``k`` is ``data[first[k]:first[k + 1]]``, starting at bit ``begin[k]``
     of the restored stream ``bits``; its sync run starts at ``run[k]`` (-1: unmeasured).
-    Each measured sync length is within ``error`` bits.
+    A sync length from ``capture`` is accurate to ``error`` bits.
     """
 
     data: np.ndarray
@@ -135,7 +137,7 @@ def segments(capture):
     positions = np.asarray(capture.positions, np.int64)
     lead = SYNC_MIN_BITS if capture.start == "sync" else 0
     bits = to_bits(data)
-    ends, latched, extra = _hidden(bits, positions, capture.sync_bits)
+    ends, latched, extra = hidden_syncs(bits, positions, capture.sync_bits)
     begin = ends + lead + np.cumsum(extra)
     run = begin - latched - extra
     stream = np.concatenate(

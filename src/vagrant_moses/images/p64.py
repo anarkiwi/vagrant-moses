@@ -386,11 +386,19 @@ def read_track(track, revolutions=P64_WEAK_REVOLUTIONS, rng=0, zone=None):
     One revolution when every pulse is strong, else ``revolutions`` reads with
     weak pulses drawn at random; ``index_bits`` is None for one revolution.
     """
-    zone = track_zone(track) if zone is None else zone
+    return read_track_flux(track, revolutions, rng, zone)[:3]
+
+
+def read_track_flux(track, revolutions=P64_WEAK_REVOLUTIONS, rng=0, zone=None):
+    """As :func:`read_track`, then the fired pulse ``times`` and the ``index`` instants
+    (16 MHz clocks). ``zone`` None fits the fired pulses' intervals, else zone 3."""
     revs = 1 if (track.strengths == STRONG).all() else revolutions
     times, index = track_times(track, revs, rng)
+    if zone is None:
+        zone = estimate_zone(np.diff(np.floor(times)))
+        zone = 3 if zone is None else zone
     bits, index_bits = decode_flux(times, zone, index, index[-1])
-    return bits, (None if revs == 1 else index_bits), zone
+    return bits, (None if revs == 1 else index_bits), zone, times, index
 
 
 def track_cells(track, zone=None):

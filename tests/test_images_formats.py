@@ -375,7 +375,7 @@ def test_d81_header_bam_and_bytes():
     assert len(raw) == D81_SIZE + 3200 and raw[D81_SIZE + 5] == E.DATA_CHECKSUM
     assert write_d81(read_d81(raw)) == raw
     assert len(write_d81(image, errors=False)) == D81_SIZE
-    for size in (0, D81_SIZE + 1):
+    for size in (0, 174848, D81_SIZE - 256, D81_SIZE + 1):
         with pytest.raises(ValueError):
             read_d81(bytes(size))
     with pytest.raises(ValueError):
@@ -477,6 +477,20 @@ def test_p64_weak_pulses_read_differently():
     revs = [reads[a:b] for a, b in zip(index[:-1], index[1:])]
     assert len(revs) == p64.P64_WEAK_REVOLUTIONS
     assert not all(np.array_equal(r, revs[0]) for r in revs)
+
+
+def test_p64_flux_reads_carry_their_pulse_times_and_fit_the_fired_pulses():
+    bits = gcr.to_bits(d64_to_g64(random_d64(seed=4), progress=False).tracks[60].data)
+    weak = track_from_bits(bits, weak=[(500, 300)])
+    out = p64.read_track_flux(weak, rng=2)
+    times, index = track_times(weak, p64.P64_WEAK_REVOLUTIONS, rng=2)
+    assert np.array_equal(out[3], times) and np.array_equal(out[4], index)
+    assert out[2] == p64.estimate_zone(np.diff(np.floor(times)))
+    read = read_track(weak, rng=2)
+    assert np.array_equal(read[0], out[0]) and np.array_equal(read[1], out[1])
+    assert read[2] == out[2]
+    empty = P64Track(np.zeros(0, np.uint32), np.zeros(0, np.uint32))
+    assert p64.read_track_flux(empty)[2] == 3
 
 
 def test_p64_per_byte_zones_size_cells():

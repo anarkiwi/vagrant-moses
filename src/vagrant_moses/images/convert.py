@@ -30,7 +30,9 @@ def revolution_bytes(bits, cycle):
     return to_bytes(np.concatenate((rev, rev[: -len(rev) % 8])))
 
 
-def _score(bits, cycle, halftrack):
+def score_cycle(bits, cycle, halftrack):
+    """Sort key of one read's revolution ``cycle``: its track kind, then (on a standard
+    D64 track) its sector errors, then most repetition first."""
     if cycle.kind != TrackKind.FORMATTED:
         return (cycle.kind, 0, -cycle.match)
     errors = 0
@@ -54,7 +56,7 @@ def nib_to_g64(
         passes = entry.data[None] if image.passes is None else entry.data[entry.zone]
         reads = [framed_capture(capture) for capture in passes]
         reads = [(b, find_cycle(b, entry.zone, period, index_aligned)) for b in reads]
-        bits, cycle = min(reads, key=lambda r, h=entry.halftrack: _score(*r, h))
+        bits, cycle = min(reads, key=lambda r, h=entry.halftrack: score_cycle(*r, h))
         if cycle.kind == TrackKind.UNFORMATTED and unformatted is not None:
             unformatted.append(entry.halftrack)
         out.tracks[entry.halftrack] = G64Track(

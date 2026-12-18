@@ -126,7 +126,8 @@ def _run(sync, depth, circular):
 SYNC_CELLS = (0x4489, 0x5224)  # A1 and C2 with their missing clock
 MISSING_CLOCK = (10, 8)  # cell of A1*, C2* left without its clock
 SYNC_BYTE_CELLS = 7  # cells since the last byte or sync from which a sync delivers one
-_WEIGHTS = 1 << np.arange(15, -1, -1)
+#: The bit weights of a 16-cell MFM word, first cell highest.
+WEIGHTS = 1 << np.arange(15, -1, -1)
 
 
 def cells(data, prev=0, mark=None):
@@ -276,7 +277,9 @@ def _errors(rec, has_id, has_data):
     )
 
 
-def _layout_flags(rec, has_id, cylinder, side):
+def layout_flags(rec, has_id, cylinder, side):
+    """Per record, :class:`Flag` ``DUPLICATE`` (an ID found twice) and ``FOREIGN`` (an
+    ID outside the 1581 layout, or not of ``cylinder``/``side`` when given)."""
     ok = has_id & rec["id_ok"]
     key = rec["c"].astype(np.int64) << 16 | rec["h"].astype(np.int64) << 8 | rec["r"]
     _, inverse, counts = np.unique(key[ok], return_inverse=True, return_counts=True)
@@ -339,7 +342,7 @@ def decode_track(data, mark=None, circular=False, cylinder=None, side=None):
         | np.where(has_id & (rec["n"] != SIZE_CODE), Flag.ODD_SIZE, 0)
         | np.where(cut, Flag.TRUNCATED, 0)
         | np.where(off, Flag.GAP, 0)
-        | _layout_flags(rec, has_id, cylinder, side)
+        | layout_flags(rec, has_id, cylinder, side)
     )
     if circular and n:
         for name in ("id_pos", "data_pos"):
@@ -500,7 +503,10 @@ def _sector(out, spec, payload):
     out.fill(GAP_BYTE, spec.gap3)
 
 
-def _build(specs, lead, payloads=None):
+def build_track(specs, lead, payloads=None):
+    """``(media, mark, dr, cmd)`` of ``lead`` gap bytes then each sector of ``specs``:
+    media bytes, missing-clock flags, and the Write Track register bytes and commands.
+    """
     out = _Builder()
     out.fill(GAP_BYTE, lead)
     for i, spec in enumerate(specs):
@@ -510,7 +516,7 @@ def _build(specs, lead, payloads=None):
 
 def encode_track(specs, lead=LEAD, n=TRACK_BYTES):
     """Media ``(data, mark)`` of a layout, ``$4E`` to the index; any byte values."""
-    media, mark, _, _ = _build(specs, lead)
+    media, mark, _, _ = build_track(specs, lead)
     if len(media) > n:
         raise ValueError(f"layout of {len(media)} bytes exceeds {n}")
     pad = n - len(media)
