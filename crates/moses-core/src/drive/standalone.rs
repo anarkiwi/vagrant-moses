@@ -347,9 +347,20 @@ impl Standalone {
             .fold(low & HOST_ONLY, |m, &l| m | (low >> iec::host(l) & 1) << l)
     }
 
-    /// The lines low on the bus as of tick `at`, rise included.
+    /// The lines low on the bus as of tick `at`, rise included, with the serial port
+    /// changes each drive makes before `at` that its run has not reached yet.
     pub fn bus_low(&self, at: u64) -> u32 {
-        self.wires.low_at(at) & IEC_MASK
+        let ahead: Vec<(usize, u64)> = (0..self.drives.len())
+            .filter_map(|i| {
+                let from = self.drives[i].schedule_ahead(|c| self.tick_at(i, c) <= at)?;
+                Some((i, from))
+            })
+            .collect();
+        let low = self.wires.low_at(at) & IEC_MASK;
+        for (i, from) in ahead {
+            self.drives[i].unschedule_ahead(from);
+        }
+        low
     }
 
     /// Released CLK, DATA and SRQ read low `rise_us` more.

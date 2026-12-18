@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from asm import assemble
-from test_drive import CODE, drive
+from test_drive import CODE, drive, nop_rom
 from test_drive_timed import TOGGLE
 from vagrant_moses.drive import Drive, Drives
 
@@ -101,3 +101,38 @@ def test_drives_on_one_bus_all_stop_short_of_t():
     assert b.run_until(until_us=t + 100)[0] == "until"
     assert (access_times(b) < t + 100).all()
     assert (access_times(a) < t + 100).all()
+
+
+#: The 1571's CIA shifting a byte out on SRQ and DATA: port A's FSDIR out, timer A at 6.
+SERIAL_OUT = ((0x1801, 0x20), (0x1802, 0x1A), (0x1800, 0), (0x4004, 6), (0x4005, 0))
+CIA_CRA, CIA_SDR, SPIN = 0x400E, 0x400C, bytes([0xEA, 0x4C, 0x00, 0x03])
+
+
+def shifting() -> Drive:
+    """A 1571 spinning a loop that never touches a chip, its CIA starting to send."""
+    d = Drive("1571", rom=nop_rom("1571"))
+    d.halted = True
+    d.run(100)
+    for addr, value in (*SERIAL_OUT, (CIA_CRA, 0x51)):
+        d.poke(addr, value)
+    d.write(0x300, SPIN)
+    d.call(0x300)
+    d.run(10)
+    d.poke(CIA_SDR, 0)
+    return d
+
+
+def test_the_lines_at_t_include_serial_port_edges_past_the_stop():
+    start = shifting().now_us
+    times = np.arange(start + 0.05, start + 60.0, 0.37)
+    stepped, truth = shifting(), []
+    for t in times:
+        while stepped.now_us <= t:
+            stepped.run(1)
+        truth.append(stepped.lines_at(t))
+    flips = sum(a["srq"] != b["srq"] for a, b in zip(truth, truth[1:]))
+    assert flips > 10
+    for t, want in zip(times, truth):
+        d = shifting()
+        d.run_until((), until_us=t)
+        assert d.lines_at(t) == want
