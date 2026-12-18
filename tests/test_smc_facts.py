@@ -364,7 +364,13 @@ def test_watch_rows_name_the_chip_a_store_reached_and_its_register_before():
     m.run(start + 60)
     rec.finish()
     log = rec.writes(io).log
-    assert [smc.TARGETS[t] for t in log["target"]] == ["vic", "vic", "sid", "cia1", "cia2"]
+    assert [smc.TARGETS[t] for t in log["target"]] == [
+        "vic",
+        "vic",
+        "sid",
+        "cia1",
+        "cia2",
+    ]
     assert list(log["value"]) == [2, 5, 7, 0x3F, 0x3F]
     assert log["old"][1] == 0xF2 and log["old"][3] == 0
     row = rec.writes(ram).log
