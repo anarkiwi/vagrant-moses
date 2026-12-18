@@ -166,12 +166,32 @@ impl Standalone {
     }
 
     /// Run every drive to its first instruction boundary at or after tick `limit`, or until
-    /// a line in `mask` changes: the tick of the change.
+    /// a line in `mask` changes: the tick of the change. A change the run went past, as
+    /// when an instruction that starts before `limit` makes it after `limit`, counts.
     fn run_ticks(&mut self, mask: u32, limit: u64) -> Option<u64> {
         if self.now() >= limit && mask == 0 {
             return None;
         }
-        self.system().run_until(mask, limit)
+        let from = self.now();
+        let base = self.wires.low_at(from) & mask;
+        if let Some(t) = self.system().run_until(mask, limit) {
+            return Some(t);
+        }
+        if mask == 0 {
+            return None;
+        }
+        let now = self.now();
+        if self.wires.low_at(from) & mask != base {
+            return Some(from);
+        }
+        let mut t = from;
+        while let Some(e) = self.wires.next_event(t).filter(|&e| e <= now) {
+            if self.wires.low_at(e) & mask != base {
+                return Some(e);
+            }
+            t = e;
+        }
+        None
     }
 
     /// Run `cycles` of drive `i`'s cycles, every drive to its first instruction boundary at

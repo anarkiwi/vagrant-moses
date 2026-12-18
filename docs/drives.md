@@ -99,7 +99,9 @@ bus.run_until("data")             # until any drive changes a line it drives
   microseconds as nybulah logs them).
 - `run_until(lines_change=WATCHED, limit=1 << 62, until_us=None)` runs until the drive changes a line it
   drives among `lines_change` (a mask or names; ATN, CLK, DATA and SRQ by default), its
-  acknowledge included, and stops at the instruction boundary after it; or until a `call`
+  acknowledge included, and stops at the instruction boundary after it (a 6526 serial port's
+  edge, which no access makes, included, whether the run is fenced by `until_us` or stepped
+  with a small `limit`); or until a `call`
   returns, or `limit` drive cycles pass. Host changes never stop it, but an acknowledge
   following an ATN edge the host scheduled into the run is the drive's own change. It runs at least
   one instruction unless halted or `limit` is 0, and returns `(reason, cycle, lines)`:

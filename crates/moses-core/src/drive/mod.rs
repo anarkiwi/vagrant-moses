@@ -766,6 +766,15 @@ impl State {
         out
     }
 
+    /// Put the serial port's changes up to cycle `t` on the wires, before an instruction
+    /// starting after `t` runs, so a run waiting on them stops ahead of it.
+    #[inline(always)]
+    fn outputs_due(&mut self, t: u64) {
+        if self.cia_out <= t && self.has_cia() {
+            self.cia_outputs(t);
+        }
+    }
+
     /// Run the device's own changes up to cycle `t` where no access has gone past it.
     fn flush(&mut self, t: u64) {
         if t > self.now {
@@ -1816,6 +1825,8 @@ impl DriveCore<'_> {
         let cpu = &mut d.cpu;
         while cpu.cycles < until {
             if let Some(w) = wires {
+                // SAFETY: between instructions nothing else holds the state.
+                unsafe { (*st).outputs_due(cpu.cycles.saturating_sub(1)) };
                 if !w.started(self.index, cpu.cycles) {
                     break;
                 }
