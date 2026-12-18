@@ -153,7 +153,11 @@ A run op is a stop through the trap machinery: the op's pcs (and the marker) are
 the program's own native trap counts each decode at one of them, and the decode that completes
 the op sets `stop`, so the run returns after that cycle with the instruction at `cpu.pc` decoded
 and not executed (VICE checkpoint semantics). The machine is then parked at that pc; any later
-run that advances the clock unparks it. `n` of `COUNT_TO` and `STEP` may be a register.
+run that advances the clock unparks it. A host that sets `mpu.pc` while the CPU stands at a
+decode moves it: `machine.moved()` is then true, and the next run (or run op) decodes again at
+the new pc before it executes anything, calling the decode hook and the trap and feeding the
+recorder as an arrival there would; a run op does not count the old pc as parked. Both
+backends do this. `n` of `COUNT_TO` and `STEP` may be a register.
 
 `status` is `halt` (`code` the `HALT` code), `budget` (a run op reached `start + budget`;
 `code` its op index), `jam` (the CPU jammed; `code` the run op's index), `ops` (`max_ops`
@@ -164,6 +168,8 @@ appended, also those before a fault. The trap, decode and port hooks and `arm_at
 aside while the program runs and restored after; `on_event` and `on_io` keep being called.
 A SID callback's exception ends the program and is raised. `run_program` is refused while the
 machine runs or the SMC recorder is armed.
+Inputs scheduled with `schedule_inputs` ([c64.md](c64.md#joysticks-restore-and-the-input-schedule))
+apply at their cycles during the program's runs, beside its own `KEY` ops.
 
 ## Batched forks
 
@@ -334,6 +340,26 @@ in a bitset; `first` is the call index (`begin()`, `next_call()`) or, after
 by no instruction. `deadline` stops the run at the first decode after that cycle and sets
 `timed_out`; `finish()` attributes the last instruction's writes; re-arming starts afresh.
 
+### Who writes this
+
+The owner table answers for any byte, between runs, after attributing the writes made since
+the last decode. `writers(lo, hi)` returns one `smc.WRITER_FIELDS` row per byte of `lo..hi`
+(inclusive): `cycle` (`<i8`, the cycle the writing instruction was decoded on; an interrupt's
+pushes take the cycle of its handler's first decode, a DMA write its own cycle; -1 for no
+writer), `pc` (`<u2`), `op` (`u1`) and `kind` (`u1`, an index of `smc.WRITERS`: `none`,
+`cpu`, `irq_push`, `nmi_push`, `brk_push`, `reu_dma`, `cpu_port`, `reset`, `host`).
+`writer(addr)` returns `Writer(kind, pc, op, cycle)` or None when nothing but the host wrote
+the byte since arming. A byte's writer is the last write that changed it.
+
+`watch(lo, hi, limit=4096)` logs every CPU store, interrupt or BRK push and DMA write to
+`lo..hi` from then on, a store of the value already held included, keeping the latest `limit`
+(0: none, only counted); it returns the watch's index. `writes(i)` returns `Writes(log,
+dropped)` and empties the log: `log` holds `smc.WRITE_FIELDS` rows (16 bytes: `cycle` `<i8`,
+`addr` `<u2`, `pc` `<u2`, `value`, `old`, `op`, `kind`), oldest first, and `dropped` counts the
+writes the watch has dropped since it was set. Host writes are not logged. Watches cost one
+range check per write while any is set; stops at an address are jennings' breakpoints, not
+these.
+
 ## Trace
 
 `vagrant_moses.smc.Tracer(recorder, table, sentinel, window)` (`smc.TRACE`) adds to an
@@ -345,7 +371,9 @@ machine makes, with no Python call per instruction. The host marks phases with `
 `table` is 256 little-endian `u16`, one per opcode: address form in bits 0-3 (1-9: `zp`, `zpx`,
 `zpy`, `abs`, `absx`, `absy`, `(zp,X)`, `(zp),Y`, `(ind)`), bit 4 a data read and bit 5 a store
 of the form's address, bits 6-8 the register a plain store stores (A, X, Y, A&X) and bits 9-10
-the bytes pushed below `sp`. Each `CALL` decode (not the `sentinel`, not after `deadline`)
+the bytes pushed below `sp`. `smc.trace_table()` is the C64's: a read-modify-write reads and
+stores, the undocumented `NOP`s with an operand read it, and `JSR`, `BRK`, `PHA` and `PHP`
+store only by their pushes (bit 5 clear), so a `JSR` is no store at its target. Each `CALL` decode (not the `sentinel`, not after `deadline`)
 records the start, stack height `sp - sp0` and bank bits per pc and the edge from the previous
 decode, and resolves the instruction's page-1 data addresses (`(ind)` pointer bytes, read and
 store addresses in `$0100-$01FF`, as a range per pc) and store addresses from the bytes it
@@ -358,12 +386,24 @@ The trace observes and never answers: every CPU or DMA access to the I/O page at
 write in `CALL` adds its value to the address's stored values. A host `machine[addr]`,
 `io_read` or `io_write` is not logged, nor the decode's look at an instruction's bytes.
 `snap()` closes a phase: its log and the RAM bytes changed since the previous snap (the first
-against RAM when the trace was armed; `idx` as little-endian `u16`, and their values). `facts()` returns `Facts(starts, edges, writes, page1, heights, banks)`,
-ascending (heights by their 16-bit two's-complement value). Starts, heights, banks, stored
-values and page-1 ranges are fixed-size tables; edges pass a two-entry successor cache per pc
-before a set.
+against RAM when the trace was armed; `idx` as little-endian `u16`, and their values). `facts()` returns `Facts(starts, edges, writes, page1, heights, banks, fetches,
+accesses, entries)`, ascending (heights by their 16-bit two's-complement value):
 
-`Tracer(..., facts=False)` keeps the log and records but no lift facts.
+- `fetches`: per start, the opcodes fetched there (more than one at a self-modified site);
+- `accesses`: `((pc, store), addresses)`, the data addresses each start read (`store` false)
+  or stored (true) by its form, from its own bytes, the index registers and RAM at the decode
+  (pushes and pulls are not data accesses; a read-modify-write is both);
+- `entries`: per handler pc, the interrupt kinds entered there while a phase was open, as
+  indices of `smc.SOURCES` with 4 for BRK (`Calls` and `Frames` report their own entries).
+
+Starts, heights, banks, opcodes, stored values, page-1 ranges and entries are fixed-size
+tables; edges and data addresses pass a two-entry cache per pc before a set.
+
+`Tracer(..., facts=False)` keeps the log and records but no lift facts. `Tracer(...,
+cycles=True)` keeps each logged access's machine cycle: `snap()` then returns `(log, idx,
+vals, cycles)` and `Records.cycles` holds them (little-endian `u64`, one per log entry, empty
+without `cycles`). `smc.beam_of(machine, cycles)` gives the raster `(frame, line, cycle)` of
+each from `machine.beam` ([c64.md](c64.md)).
 
 ## Call queue
 

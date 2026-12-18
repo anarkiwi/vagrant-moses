@@ -8,7 +8,9 @@ per instruction; ``docs/native.md`` defines the writers, roles, timings and mapp
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import List, NamedTuple, Optional, Tuple
+from typing import List, NamedTuple, Optional, Sequence, Tuple
+
+import numpy as np
 
 from . import machine as _machine
 
@@ -31,7 +33,15 @@ __all__ = [
     "Recorder",
     "Scan",
     "Tracer",
+    "WATCH_LIMIT",
+    "WRITERS",
+    "WRITER_FIELDS",
+    "WRITE_FIELDS",
+    "Writer",
+    "Writes",
+    "beam_of",
     "opcode_table",
+    "trace_table",
 ]
 
 AVAILABLE = _machine.NATIVE and hasattr(_machine._core.Machine, "smc_arm")
@@ -52,8 +62,39 @@ ENTRY_FIELDS = (
     + [(r, "u1") for r in ("a", "x", "y", "sp", "p", "kind")]
     + [("insns", "<u4"), ("cycles", "<u4")]
 )
+#: The kinds of a byte's last writer (:class:`Writer` and the ``kind`` field of
+#: :data:`WRITER_FIELDS` and :data:`WRITE_FIELDS` index it).
+WRITERS = (
+    "none",
+    "cpu",
+    "irq_push",
+    "nmi_push",
+    "brk_push",
+    "reu_dma",
+    "cpu_port",
+    "reset",
+    "host",
+)
+#: ``(name, little-endian numpy type)`` of a byte's last writer (12 bytes): the cycle the
+#: writing instruction was decoded on (-1: no writer), its pc and opcode, and the kind.
+WRITER_FIELDS = [("cycle", "<i8"), ("pc", "<u2"), ("op", "u1"), ("kind", "u1")]
+#: ``(name, little-endian numpy type)`` of a logged write (16 bytes).
+WRITE_FIELDS = [
+    ("cycle", "<i8"),
+    ("addr", "<u2"),
+    ("pc", "<u2"),
+    ("value", "u1"),
+    ("old", "u1"),
+    ("op", "u1"),
+    ("kind", "u1"),
+]
+#: The writes a watch keeps by default.
+WATCH_LIMIT = 4096
 _PTR = {"ind": 1, "indy": 2, "indx": 3}
 _RET = {"RTS": 1, "RTI": 2}
+_FORMS = ("zp", "zpx", "zpy", "abs", "absx", "absy", "indx", "indy", "ind")
+_STORES = {"STA": 1, "STX": 2, "STY": 3, "SAX": 4}
+_PUSHES = {"PHA": 1, "PHP": 1, "JSR": 2, "BRK": 3}
 
 
 class Event(NamedTuple):
@@ -83,10 +124,45 @@ def opcode_table() -> bytes:
     return bytes(out)
 
 
+@lru_cache(maxsize=None)
+def trace_table() -> bytes:
+    """:class:`Tracer`'s and :class:`Scan`'s opcode table, 256 little-endian ``u16``: the
+    address form (bits 0-3), a data read (bit 4) or store (bit 5) of the form's address, the
+    register a plain store stores (bits 6-8) and the bytes pushed below ``sp`` (bits 9-10).
+
+    A read-modify-write reads and stores; the undocumented ``NOP`` with an operand reads its
+    address, as the CPU does; ``JSR``, ``BRK``, ``PHA`` and ``PHP`` store only by their pushes,
+    never at the form's address. ``JMP``'s and ``JSR``'s target is no data access.
+    """
+    from cloudchaymber.isa import (  # pylint: disable=import-outside-toplevel
+        MEM_MODES,
+        OPCODES,
+        is_read,
+        is_rmw,
+        is_store,
+    )
+
+    t = np.zeros(256, "<u2")
+    for op in range(256):
+        mn, mode = OPCODES[op]
+        data = mode in MEM_MODES and mn not in ("JSR", "JMP")
+        read = data and (is_read(op) or is_rmw(op) or mn == "NOP")
+        store = data and (is_store(op) or is_rmw(op))
+        flags = (
+            read << 4 | store << 5 | _STORES.get(mn, 0) << 6 | _PUSHES.get(mn, 0) << 9
+        )
+        if flags or mode == "ind":
+            t[op] = flags | (_FORMS.index(mode) + 1 if mode in _FORMS else 0)
+    return t.tobytes()
+
+
 class Facts(NamedTuple):
     """A trace's lift facts, ascending: instruction starts, ``(pc, next)`` edges, the values
     stored per address, ``(pc, lo, hi)`` page-1 data ranges, and stack heights (``sp`` less the
-    call's entry ``sp``) and bank bits per start."""
+    call's entry ``sp``) and bank bits per start; the opcodes fetched per start, the data
+    addresses each start read (``store`` false) or stored (true) as ``((pc, store),
+    addresses)``, and the interrupt kinds (:data:`SOURCES` index, 4 BRK) entered at each
+    handler pc."""
 
     starts: List[int]
     edges: List[Tuple[int, int]]
@@ -94,6 +170,47 @@ class Facts(NamedTuple):
     page1: List[Tuple[int, int, int]]
     heights: List[Tuple[int, List[int]]]
     banks: List[Tuple[int, List[int]]]
+    fetches: Sequence[Tuple[int, List[int]]] = ()
+    accesses: Sequence[Tuple[Tuple[int, bool], List[int]]] = ()
+    entries: Sequence[Tuple[int, List[int]]] = ()
+
+
+class Writer(NamedTuple):
+    """A byte's last writer: its kind (:data:`WRITERS`), the writing instruction's pc and
+    opcode (None unless ``cpu`` or ``cpu_port``) and the cycle it was decoded on (a push: the
+    handler's first decode; DMA: the write's cycle)."""
+
+    kind: str
+    pc: int
+    op: Optional[int]
+    cycle: int
+
+
+class Writes(NamedTuple):
+    """A watch's writes since the last take, oldest first (:data:`WRITE_FIELDS` rows), and how
+    many writes it has dropped since it was set."""
+
+    log: np.ndarray
+    dropped: int
+
+
+def beam_of(machine, cycles) -> np.ndarray:
+    """``(frame, line, cycle)`` rows, one per cycle in ``cycles`` (little-endian ``u64`` bytes,
+    as :attr:`Records.cycles`, or an array): where ``machine``'s raster beam is on each.
+    """
+    if isinstance(cycles, (bytes, bytearray, memoryview)):
+        cycles = np.frombuffer(cycles, "<u8")
+    frame, line, cyc = machine.beam(np.asarray(cycles, np.int64))
+    out = np.empty(len(frame), [("frame", "<i8"), ("line", "<u2"), ("cycle", "u1")])
+    out["frame"], out["line"], out["cycle"] = frame, line, cyc
+    return out
+
+
+def _native(recorder, available: bool, what: str, method: str):
+    """``recorder``'s machine, when the native core has ``method``."""
+    if not available:
+        raise ImportError(f"{what} needs vagrant_moses._core with {method}")
+    return recorder.m
 
 
 class Recorder:
@@ -155,34 +272,63 @@ class Recorder:
     def disarm(self) -> None:
         self.m.smc_disarm()
 
+    def writers(self, lo: int, hi: int) -> np.ndarray:
+        """The last writer of each byte of ``lo..hi`` (inclusive), :data:`WRITER_FIELDS` rows:
+        the bytes whose value a write changed since arming, the writes so far attributed.
+        """
+        return np.frombuffer(self.m.smc_writers(lo, hi), WRITER_FIELDS)
+
+    def writer(self, addr: int) -> Optional[Writer]:
+        """``addr``'s last writer, None when nothing wrote it since arming (or the host did)."""
+        row = self.writers(addr, addr)[0]
+        kind = int(row["kind"])
+        if kind in (0, WRITERS.index("host")):
+            return None
+        op = int(row["op"]) if WRITERS[kind] in ("cpu", "cpu_port") else None
+        return Writer(WRITERS[kind], int(row["pc"]), op, int(row["cycle"]))
+
+    def watch(self, lo: int, hi: int, limit: int = WATCH_LIMIT) -> int:
+        """Log every CPU, push and DMA write to ``lo..hi`` (inclusive) from now, a store of the
+        value already held included, keeping the latest ``limit``; the watch's index."""
+        return self.m.smc_watch(lo, hi, limit)
+
+    def writes(self, watch: int) -> Writes:
+        """Watch ``watch``'s writes since the last take, emptied."""
+        log, dropped = self.m.smc_watch_take(watch)
+        return Writes(np.frombuffer(log, WRITE_FIELDS), dropped)
+
 
 class Tracer:
     """The armed ``recorder``'s trace: lift facts of the call phase's instructions and one
-    record per phase. ``table`` holds 256 little-endian ``u16`` per opcode (``docs/native.md``);
-    calls return to ``sentinel``; the CPU and DMA I/O accesses at ``window`` (``(lo, hi)``)
-    are logged as the machine answers them. ``facts`` false keeps only the records."""
+    record per phase. ``table`` holds 256 little-endian ``u16`` per opcode (``docs/native.md``,
+    :func:`trace_table`); calls return to ``sentinel``; the CPU and DMA I/O accesses at
+    ``window`` (``(lo, hi)``) are logged as the machine answers them. ``facts`` false keeps only
+    the records; ``cycles`` keeps each logged access's cycle (:attr:`Records.cycles`,
+    :func:`beam_of`)."""
 
     NONE, INIT, CALL = range(3)
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    def __init__(self, recorder, table, sentinel, window, facts=True):
-        if not TRACE:
-            raise ImportError("the trace needs vagrant_moses._core with smc_trace")
-        self.m = recorder.m
-        self.m.smc_trace(bytes(table), sentinel, window[0], window[1], facts)
+    def __init__(self, recorder, table, sentinel, window, facts=True, cycles=False):
+        self.m = _native(recorder, TRACE, "the trace", "smc_trace")
+        self.cycles = cycles
+        self.m.smc_trace(bytes(table), sentinel, window[0], window[1], facts, cycles)
 
     def phase(self, phase: int, sp0: int = 0) -> None:
         """Enter ``phase`` (:attr:`NONE`, :attr:`INIT`, :attr:`CALL`), a call entered at ``sp0``."""
         self.m.smc_trace_phase(phase, sp0)
 
-    def snap(self) -> Tuple[list, bytes, bytes]:
+    def snap(self) -> tuple:
         """Close the phase: ``(log, idx, vals)``, its ``(addr, value, write)`` I/O accesses in
         order and the RAM bytes changed since the previous snap (``idx`` little-endian
-        ``u16``)."""
-        return self.m.smc_trace_snap()
+        ``u16``); with ``cycles``, ``(log, idx, vals, cycles)``, the accesses' cycles as
+        little-endian ``u64``."""
+        log, idx, vals, cycles = self.m.smc_trace_snap()
+        return (log, idx, vals, cycles) if self.cycles else (log, idx, vals)
 
     def facts(self) -> Facts:
-        starts, edges, writes, page1, heights, banks = self.m.smc_trace_facts()
+        f = self.m.smc_trace_facts()
+        starts, edges, writes, page1, heights, banks, fetches, accesses, entries = f
         return Facts(
             starts,
             edges,
@@ -190,6 +336,9 @@ class Tracer:
             page1,
             heights,
             [(p, list(v)) for p, v in banks],
+            [(p, list(v)) for p, v in fetches],
+            [((p, st), list(v)) for p, st, v in accesses],
+            [(p, list(v)) for p, v in entries],
         )
 
 
@@ -199,9 +348,7 @@ class Scan:
     a read and bit 5 a CPU store of it; the ``sentinel`` is not counted."""
 
     def __init__(self, recorder, table, sentinel):
-        if not TRACE:
-            raise ImportError("the scan needs vagrant_moses._core with smc_scan")
-        self.m = recorder.m
+        self.m = _native(recorder, TRACE, "the scan", "smc_scan")
         self.m.smc_scan(bytes(table), sentinel)
 
     def start(self, frame_cycles: int) -> None:
@@ -234,7 +381,8 @@ class Records(NamedTuple):
     and the RAM changed since the previous record (the first: since ``origin``) as u16
     ``idx`` and ``vals`` ending at the u64 ``delta_end``. ``events`` holds the interrupts
     taken inside the records, :data:`EVENT_FIELDS` per event, ``record`` the index of the
-    record in these."""
+    record in these. ``cycles`` holds each logged access's cycle as a u64 when the
+    :class:`Tracer` keeps them (else empty)."""
 
     origin: bytes
     meta: bytes
@@ -244,6 +392,7 @@ class Records(NamedTuple):
     vals: bytes
     delta_end: bytes
     events: bytes = b""
+    cycles: bytes = b""
 
 
 class Chunk(NamedTuple):
@@ -280,9 +429,7 @@ class Calls:
         times=None,
         budget=None,
     ):
-        if not CALLS:
-            raise ImportError("the call queue needs vagrant_moses._core with smc_calls")
-        self.m = recorder.m
+        self.m = _native(recorder, CALLS, "the call queue", "smc_calls")
         if not isinstance(queue, (bytes, bytearray, memoryview)):
             queue = bytes(
                 b for ph, pc, a in queue for b in (ph, pc & 0xFF, pc >> 8, a & 0xFF)
@@ -313,12 +460,14 @@ class Calls:
         self.m.smc_calls_close()
 
     def records(self) -> Records:
-        return Records(*self.m.smc_calls_records(), self.m.smc_calls_events())
+        *rec, cycles = self.m.smc_calls_records()
+        return Records(*rec, self.m.smc_calls_events(), cycles)
 
     def take(self) -> Records:
         """:meth:`records`, emptied: the next record's changes are against the ``origin`` of
         the next take, the RAM the last record taken left."""
-        return Records(*self.m.smc_calls_take_all())
+        *rec, cycles, events = self.m.smc_calls_take_all()
+        return Records(*rec, events, cycles)
 
     def entries(self) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int, int]]]:
         """``(entry_sp, entry_port)``: each call's ``(pc, sp)`` after its return frame and
@@ -339,16 +488,14 @@ class Frames:
     at the end."""
 
     def __init__(self, recorder, sentinel, budget=None):
-        if not FRAMES:
-            raise ImportError("the frames need vagrant_moses._core with smc_frames")
-        self.m = recorder.m
+        self.m = _native(recorder, FRAMES, "the frames", "smc_frames")
         self.m.smc_frames(sentinel, None if budget is None else tuple(budget))
 
     def take(self) -> Chunk:
         """The frames closed since the last take, emptied: the next frame's changes are against
         the RAM the last one left."""
-        *rec, entries, events = self.m.smc_frames_take()
-        return Chunk(Records(*rec), entries, events)
+        *rec, cycles, entries, events = self.m.smc_frames_take()
+        return Chunk(Records(*rec, events, cycles), entries, events)
 
     def _get(self):
         return self.m.smc_frames_state()

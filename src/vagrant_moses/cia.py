@@ -4,7 +4,7 @@ A port of ``timer.cpp``, ``interrupt.cpp`` and ``mos652x.cpp`` (VICE's ``ciatime
 state machine) onto :mod:`~vagrant_moses.eventsched`. TOD and the serial port are
 not modelled: their registers read back what was written. ``Cia.keys`` is the
 keyboard matrix across the ports (CIA 1): row ``r`` is PA line ``r``, column ``c``
-PB line ``c``, as VICE's ``keyarr``.
+PB line ``c``, as VICE's ``keyarr``; ``Cia.joy`` holds joystick ports 1 and 2.
 """
 
 from __future__ import annotations
@@ -253,16 +253,25 @@ class InterruptSource:
 
 
 class Cia:
-    """One CIA: two timers, Timer B cascading on A, and the interrupt source."""
+    """One CIA: two timers, Timer B cascading on A, and the interrupt source.
 
-    def __init__(self, sched: Scheduler, interrupt: Callable[[bool], None], new: bool):
-        self.sched = sched
+    ``nmi`` marks an edge-triggered sink (CIA 2's NMI) for :meth:`seed_flags`."""
+
+    def __init__(
+        self,
+        sched: Scheduler,
+        interrupt: Callable[[bool], None],
+        new: bool,
+        nmi: bool = False,
+    ):
+        self.sched, self.nmi = sched, nmi
         self.regs = bytearray(16)
         self.timer_a = Timer(sched, self._underflow_a)
         self.timer_b = Timer(sched, self._underflow_b)
         self.source = InterruptSource(sched, interrupt, new)
         self.b_tick = Event(self.timer_b.cascade)
         self.keys = bytearray(8)
+        self.joy = bytearray(2)
 
     def reset(self) -> None:
         """Power-on: registers zero, timers stopped at ``$FFFF``."""
@@ -281,17 +290,18 @@ class Cia:
         self.source.trigger(UNDERFLOW_B)
 
     def _port(self, n: int) -> int:
-        """Port ``n``'s pins: its output, pulled low through held keys by the other port."""
+        """Port ``n``'s pins: its output, pulled low by its joystick and, through held
+        keys, by the other port's driven or joystick-pulled lines."""
         regs, keys = self.regs, self.keys
         data = (regs[n] | ~regs[DDRA + n]) & 0xFF
         if any(keys):
-            low = ~regs[1 - n] & regs[DDRB - n]
+            low = ~regs[1 - n] & regs[DDRB - n] | self.joy[n]
             for r, cols in enumerate(keys):
                 if n and low >> r & 1:
                     data &= ~cols
                 elif not n and cols & low:
                     data &= ~(1 << r)
-        return data
+        return data & ~self.joy[1 - n]
 
     def _port_b(self) -> int:
         data = self._port(PRB)
@@ -350,6 +360,30 @@ class Cia:
     def seed_icr(self, mask: int) -> None:
         """Replace the ICR mask without raising or clearing the interrupt now."""
         self.source.icr = mask & 0x7F
+
+    def seed_flags(self, flags: int) -> None:
+        """Set the ICR data (bits 0-4) and the interrupt output (bit 7) as if long settled.
+
+        An asserted IRQ output is raised now; an asserted NMI output counts as taken.
+        Unmasked flags with the output low raise it as a source event at the next PHI1.
+        """
+        src, sched = self.source, self.sched
+        for event in (
+            src.update_idr_event,
+            src.set_irq_event,
+            src.clear_irq_event,
+            src.interrupt_event,
+        ):
+            sched.cancel(event)
+        src.scheduled = False
+        src.idr = src.idr_temp = flags & (0x1F | REQUEST)
+        line = bool(flags & REQUEST)
+        if line != src.asserted:
+            src.asserted = line
+            if not self.nmi:
+                src.interrupt(line)
+        if not line and src.idr & src.icr:
+            src.trigger(0)
 
     def write(self, addr: int, data: int) -> None:
         """A CPU write of ``data`` to register ``addr``."""

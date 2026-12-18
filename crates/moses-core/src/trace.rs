@@ -46,15 +46,19 @@ struct Stores {
     stored: Option<u8>,
 }
 
-/// One phase's record: the I/O log and the RAM bytes that changed since the previous one.
+/// One phase's record: the I/O log (with each access's cycle when the trace keeps them) and
+/// the RAM bytes that changed since the previous one.
 pub struct Record {
     pub log: Vec<(u16, u8, bool)>,
+    pub cycles: Vec<u64>,
     pub idx: Vec<u16>,
     pub vals: Vec<u8>,
 }
 
 /// Lift facts: starts, `(pc << 16 | next)` edges, stored values, page-1 data ranges, stack
-/// heights and bank bits per pc, all ascending.
+/// heights and bank bits per pc; the opcodes fetched per pc, the data addresses read
+/// (`false`) and stored (`true`) per pc, and the interrupt kinds entered at each handler pc;
+/// all ascending.
 pub struct Facts {
     pub starts: Vec<u16>,
     pub edges: Vec<u32>,
@@ -62,6 +66,9 @@ pub struct Facts {
     pub page1: Vec<(u16, u16, u16)>,
     pub heights: Vec<(u16, Vec<i16>)>,
     pub banks: Vec<(u16, Vec<u8>)>,
+    pub fetches: Vec<(u16, Vec<u8>)>,
+    pub accesses: Vec<(u16, bool, Vec<u16>)>,
+    pub entries: Vec<(u16, Vec<u8>)>,
 }
 
 fn set(bits: &mut [u64], i: usize) {
@@ -189,6 +196,8 @@ pub struct Tracer {
     pub sp0: u8,
     /// Whether the call phase's lift facts are kept (else only the records).
     pub facts: bool,
+    /// Whether each logged access keeps its cycle.
+    pub cycles: bool,
     starts: Box<[u64]>,
     banks: Box<[u8]>,
     heights: Box<[u64]>,
@@ -199,6 +208,11 @@ pub struct Tracer {
     page1: Box<[(u16, u16)]>,
     pend: Option<Stores>,
     log: Vec<(u16, u8, bool)>,
+    log_t: Vec<u64>,
+    fetched: Box<[u64]>,
+    reached: Box<[[u32; 2]]>,
+    accesses: HashSet<u64>,
+    entries: Box<[u8]>,
 }
 
 impl Tracer {
@@ -224,6 +238,12 @@ impl Tracer {
             page1: vec![(u16::MAX, 0); 0x10000].into_boxed_slice(),
             pend: None,
             log: Vec::new(),
+            cycles: false,
+            log_t: Vec::new(),
+            fetched: vec![0; 0x10000 * 4].into_boxed_slice(),
+            reached: vec![[0; 2]; 0x10000].into_boxed_slice(),
+            accesses: HashSet::new(),
+            entries: vec![0; 0x10000].into_boxed_slice(),
         }
     }
 
@@ -231,10 +251,13 @@ impl Tracer {
         addr >= self.lo && (addr as u32) < self.hi
     }
 
-    /// An I/O access the machine made: `value` read from or written to `addr`.
-    pub fn access(&mut self, addr: u16, value: u8, write: bool) {
+    /// An I/O access the machine made on cycle `t`: `value` read from or written to `addr`.
+    pub fn access(&mut self, addr: u16, value: u8, write: bool, t: i64) {
         if self.phase != PH_NONE && self.window(addr) {
             self.log.push((addr, value, write));
+            if self.cycles {
+                self.log_t.push(t as u64);
+            }
             if write && self.phase == PH_CALL && self.facts {
                 self.stored(addr, value);
             }
@@ -252,6 +275,25 @@ impl Tracer {
         if addr >> 8 == 1 {
             let r = &mut self.page1[pc as usize];
             *r = (r.0.min(addr), r.1.max(addr));
+        }
+    }
+
+    /// The instruction at `pc` reads (`store` false) or stores data at `addr`.
+    fn reach(&mut self, pc: u16, addr: u16, store: bool) {
+        let n = (addr as u32 | (store as u32) << 16) + 1;
+        let c = &mut self.reached[pc as usize];
+        if c[0] == n || c[1] == n {
+            return;
+        }
+        *c = [n, c[0]];
+        self.accesses
+            .insert((pc as u64) << 17 | (store as u64) << 16 | addr as u64);
+    }
+
+    /// An interrupt of `kind` (`frames::K_*`) entered its handler at `pc`.
+    pub fn enter(&mut self, pc: u16, kind: u8) {
+        if self.phase != PH_NONE && self.facts && kind < 8 {
+            self.entries[pc as usize] |= 1 << kind;
         }
     }
 
@@ -298,6 +340,7 @@ impl Tracer {
             self.edge(p, pc);
         }
         let fetched = fetch(s, pc);
+        set(&mut self.fetched, pc as usize * 256 + fetched[0] as usize);
         let e = self.table[fetched[0] as usize];
         if e == 0 {
             return;
@@ -308,6 +351,10 @@ impl Tracer {
         }
         if let (true, Some(t)) = (e & T_READ != 0, ea) {
             self.page1(pc, t);
+            self.reach(pc, t, false);
+        }
+        if let (true, Some(t)) = (e & T_WRITE != 0, ea) {
+            self.reach(pc, t, true);
         }
         let pushes = (e >> 9 & 3) as usize;
         let mut st = Stores {
@@ -354,6 +401,7 @@ impl Tracer {
     /// Forget the open phase's I/O accesses.
     pub fn forget(&mut self) {
         self.log.clear();
+        self.log_t.clear();
         self.last = None;
     }
 
@@ -386,6 +434,7 @@ impl Tracer {
         let vals = idx.iter().map(|&i| ram[i as usize]).collect();
         Record {
             log: std::mem::take(&mut self.log),
+            cycles: std::mem::take(&mut self.log_t),
             idx,
             vals,
         }
@@ -424,6 +473,30 @@ impl Tracer {
                 (lo <= hi).then_some((p as u16, lo, hi))
             })
             .collect();
+        let fetches = starts
+            .iter()
+            .map(|&p| {
+                let row = &self.fetched[per(p) * 4..][..4];
+                (p, ones(row).map(|v| v as u8).collect())
+            })
+            .collect();
+        let mut keys: Vec<u64> = self.accesses.iter().copied().collect();
+        keys.sort_unstable();
+        let mut accesses: Vec<(u16, bool, Vec<u16>)> = Vec::new();
+        for k in keys {
+            let (pc, store, addr) = ((k >> 17) as u16, k >> 16 & 1 != 0, k as u16);
+            match accesses.last_mut() {
+                Some(l) if l.0 == pc && l.1 == store => l.2.push(addr),
+                _ => accesses.push((pc, store, vec![addr])),
+            }
+        }
+        let entries = (0..0x10000)
+            .filter(|&p| self.entries[p] != 0)
+            .map(|p| {
+                let b = self.entries[p];
+                (p as u16, (0..8).filter(|k| b >> k & 1 != 0).collect())
+            })
+            .collect();
         Facts {
             starts,
             edges,
@@ -431,6 +504,9 @@ impl Tracer {
             page1,
             heights,
             banks,
+            fetches,
+            accesses,
+            entries,
         }
     }
 }
@@ -446,20 +522,47 @@ mod tests {
     #[test]
     fn traced_phases_log_the_window_raw_and_calls_store_its_writes() {
         let mut t = tracer(0xD400, 0xD800);
-        t.access(0xD400, 1, true);
+        t.access(0xD400, 1, true, 0);
         t.phase = PH_INIT;
-        t.access(0xD401, 2, true);
+        t.access(0xD401, 2, true, 0);
         assert!(t.facts().writes.is_empty());
         t.phase = PH_CALL;
-        t.access(0xD5F8, 0x1F, true);
-        t.access(0xD3FF, 3, false);
-        t.access(0xD800, 4, true);
-        t.access(0xD7FF, 5, false);
+        t.access(0xD5F8, 0x1F, true, 0);
+        t.access(0xD3FF, 3, false, 0);
+        t.access(0xD800, 4, true, 0);
+        t.access(0xD7FF, 5, false, 0);
         assert_eq!(
             t.log,
             [(0xD401, 2, true), (0xD5F8, 0x1F, true), (0xD7FF, 5, false)]
         );
         assert_eq!(t.facts().writes, [(0xD5F8, vec![0x1F])]);
+    }
+
+    #[test]
+    fn accesses_group_by_pc_and_direction() {
+        let mut t = tracer(0xD400, 0xD800);
+        for (pc, addr, store) in [
+            (0x1002, 0x30, true),
+            (0x1000, 0x21, false),
+            (0x1000, 0x20, false),
+            (0x1000, 0x21, false),
+            (0x1000, 0x40, true),
+        ] {
+            t.reach(pc, addr, store);
+        }
+        t.phase = PH_CALL;
+        t.enter(0x2000, 2);
+        t.enter(0x2000, 4);
+        let f = t.facts();
+        assert_eq!(
+            f.accesses,
+            [
+                (0x1000, false, vec![0x20, 0x21]),
+                (0x1000, true, vec![0x40]),
+                (0x1002, true, vec![0x30]),
+            ]
+        );
+        assert_eq!(f.entries, [(0x2000, vec![2, 4])]);
     }
 
     #[test]

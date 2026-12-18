@@ -178,6 +178,26 @@ impl Reu {
         }
     }
 
+    /// Set registers `$00-$0A` (as `peek` reads them) and their shadows: a command with
+    /// execute and the `$FF00` trigger arms, the IRQ line follows status bit 7, and
+    /// nothing starts.
+    pub fn seed(&mut self, regs: &[u8; REGS as usize]) {
+        self.status = regs[0] & (IRQ_PENDING | END_OF_BLOCK | VERIFY_ERROR) | self.preset;
+        self.command = regs[1];
+        self.armed = regs[1] & EXECUTE != 0 && regs[1] & FF00_DISABLED == 0;
+        self.c64 = u16::from_le_bytes([regs[2], regs[3]]);
+        self.c64_shadow = self.c64;
+        self.base = u16::from_le_bytes([regs[4], regs[5]]);
+        self.base_shadow = self.base;
+        self.bank = regs[6] & !self.bank_unused;
+        self.bank_shadow = self.bank;
+        self.length = u16::from_le_bytes([regs[7], regs[8]]);
+        self.length_shadow = self.length;
+        self.int_mask = regs[9] | 0x1F;
+        self.control = regs[10] | 0x3F;
+        self.line = regs[0] & IRQ_PENDING != 0;
+    }
+
     /// A CPU read of `$DF00-$DFFF`; `None` while the DMA drives the bus.
     pub fn read(&mut self, addr: u16) -> Option<u8> {
         if self.busy {

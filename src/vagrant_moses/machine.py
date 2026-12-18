@@ -16,6 +16,7 @@ from .c64 import poweron_ram
 from .roms import rom_less
 from .sid import PyNativeSid, sid_at
 from .cia import Cia
+from .inputs import Inputs
 from .reu import Reu
 from .eventsched import PHI1, PHI2, Event, Scheduler
 from .vicii import Vic
@@ -254,7 +255,7 @@ def _twin(value, mine, memo: Dict[int, object]):
     return value
 
 
-class Machine(Bus):
+class Machine(Bus, Inputs):
     """The C64 under sidplayfp: a cycle-exact 6510 with the VIC-II and two CIAs.
 
     ``sids`` maps a 32-byte-aligned I/O base to a device with ``read(cycle, reg)``
@@ -327,7 +328,7 @@ class Machine(Bus):
         self.sched = Scheduler()
         self.vic = Vic(self.sched, ntsc, self._vic_irq, self._set_ba)
         self.cia1 = Cia(self.sched, self._cia_irq, cia_new)
-        self.cia2 = Cia(self.sched, self._cia_nmi, cia_new)
+        self.cia2 = Cia(self.sched, self._cia_nmi, cia_new, nmi=True)
         self.clear_int = Event(self._remove_irq)
         self.sids = dict(sids or {})
         self.events: List[Tuple[int, str]] = []
@@ -358,6 +359,7 @@ class Machine(Bus):
             True,
         )
         self.d1x1 = False
+        self._init_inputs()
         self.pending: List[Tuple[int, int]] = []
         self.last_read = 0
         self.vec_addr = self.target = 0
@@ -376,6 +378,15 @@ class Machine(Bus):
         self.cia1.reset()
         self.cia2.reset()
         self.vic.reset()
+
+    @staticmethod
+    def from_vsf(data, ram, regs, roms=None, sids=None, backend=None):
+        """A machine resumed from VICE snapshot ``data`` (:func:`~vagrant_moses.vsf.machine`):
+        native unless ``backend="python"``, as ``Machine(...)``."""
+        # pylint: disable=too-many-arguments,too-many-positional-arguments
+        from . import vsf  # pylint: disable=import-outside-toplevel
+
+        return vsf.machine(data, ram, regs, roms=roms, sids=sids, backend=backend)
 
     def device(self, offset: int = 0, entry=None, leave=None):
         """The I/O chips as a ``jennings.device.v1`` capsule: the native machine's only."""
@@ -547,10 +558,7 @@ class Machine(Bus):
         self._irq(state, _CIA)
 
     def _cia_nmi(self, state: bool) -> None:
-        if state:
-            self._mark(_NMI)
-            self.nmi = True
-            self._calc()
+        self._nmi_line(state, self.restore, self.sched.time(PHI1))
 
     def _set_ba(self, state: bool) -> None:
         self.rdy = state
@@ -717,13 +725,22 @@ class Machine(Bus):
         if self._running:
             raise RuntimeError("the machine is already running")
         self.stop = False
-        if self.t < limit:
-            self._parked = False
         self._obs, self._running = self.on_io, True
         try:
+            if self.t < limit:
+                self._parked = False
+                if self.moved():
+                    self._decode()
             self._run(limit)
         finally:
             self._obs, self._running = None, False
+
+    def moved(self) -> bool:
+        """Whether the host moved ``mpu.pc`` since the CPU stopped at a decode: the next run
+        decodes again there first."""
+        return (
+            self.ents is not BRK_ENTRIES and self.idx == 0 and self.mpu.pc != self.op_pc
+        )
 
     def touch(self, addr: int) -> int:
         """A throw-away CPU read of ``addr``: a bus access with the chips' side effects."""
@@ -738,6 +755,8 @@ class Machine(Bus):
         sched = self.sched
         t = self.t
         while t < limit and not self.jammed and not self.stop:
+            if t >= self.next_input:
+                self._inputs_due(t)
             t2 = t << 1
             if sched.next <= t2:
                 self.cc = self.base + self.idx
@@ -782,6 +801,21 @@ class Machine(Bus):
         self.ents, self.idx, self.base, self.cc = BRK_ENTRIES, 6, 0, 6
         self._parked = False
         return cycle
+
+    def resume(
+        self, pc: int, a: int = 0, x: int = 0, y: int = 0, sp: int = 0xFF, p: int = 0
+    ) -> None:
+        """Fetch the opcode at ``pc`` on the current cycle with these registers, between
+        instructions: the I flag follows ``p`` and a pending interrupt is taken after it.
+        """
+        mpu = self.mpu
+        mpu.a, mpu.x, mpu.y, mpu.sp = a & 0xFF, x & 0xFF, y & 0xFF, sp & 0xFF
+        mpu.p = p & 0xFF
+        self.iflag = bool(p & _IRQ_I)
+        self.target = pc & 0xFFFF
+        self.ents, self.idx, self.base, self.cc = BRK_ENTRIES, 6, 0, 6
+        self.ic = -_MAX if self._check() else _MAX
+        self._parked = self.jammed = self.stop = False
 
     def run_program(self, program):
         """Run driver program ``program`` (:class:`~vagrant_moses.program.Program`) here."""

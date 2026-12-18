@@ -40,6 +40,10 @@ pub struct Lines {
     pub asserted: [bool; 4],
     pub irq_cause: usize,
     irq_count: i32,
+    /// CIA 2's interrupt output, one input of the NMI line.
+    pub nmi_cia: bool,
+    /// RESTORE held, the other input of the NMI line.
+    pub restore: bool,
     pub buf: Vec<(i64, u8)>,
 }
 
@@ -55,6 +59,8 @@ impl Lines {
             asserted: [false; 4],
             irq_cause: CIA,
             irq_count: 0,
+            nmi_cia: false,
+            restore: false,
             buf: Vec::new(),
         }
     }
@@ -93,11 +99,28 @@ impl Lines {
         }
     }
 
-    pub fn cia_nmi(&mut self, sched: &Sched, state: bool) {
-        if state {
-            self.mark(sched, NMI);
+    /// The NMI line is CIA 2's output OR RESTORE: the CPU takes an NMI on its rising edge.
+    fn nmi_line(&mut self, cia: bool, restore: bool, cycle: i64) {
+        let was = self.nmi_cia || self.restore;
+        (self.nmi_cia, self.restore) = (cia, restore);
+        if !was && (cia || restore) {
+            self.asserted[NMI] = true;
+            self.emit(cycle, NMI as u8);
             self.nmi = true;
             self.calc();
+        }
+    }
+
+    pub fn cia_nmi(&mut self, sched: &Sched, state: bool) {
+        self.nmi_line(state, self.restore, sched.time(PHI1));
+    }
+
+    /// RESTORE pressed (`down`) in cycle `cycle`: a pulse on the NMI line, as VICE's keyboard
+    /// gives; a release does nothing.
+    pub fn set_restore(&mut self, down: bool, cycle: i64) {
+        if down {
+            self.nmi_line(self.nmi_cia, true, cycle);
+            self.nmi_line(self.nmi_cia, false, cycle);
         }
     }
 
@@ -125,9 +148,11 @@ impl Lines {
         self.asserted.put(out);
         (self.irq_cause as u8).put(out);
         self.irq_count.put(out);
+        self.nmi_cia.put(out);
+        self.restore.put(out);
     }
 
-    pub const SAVE_LEN: usize = 4 + 4 + 4 + 4 + 1 + 4;
+    pub const SAVE_LEN: usize = 4 + 4 + 4 + 4 + 1 + 4 + 2;
 
     pub fn load(&mut self, r: &mut &[u8]) {
         self.ic = i32::take(r);
@@ -139,6 +164,8 @@ impl Lines {
         self.asserted = Wire::take(r);
         self.irq_cause = u8::take(r) as usize;
         self.irq_count = i32::take(r);
+        self.nmi_cia = bool::take(r);
+        self.restore = bool::take(r);
     }
 
     pub fn set_ba(&mut self, state: bool) {

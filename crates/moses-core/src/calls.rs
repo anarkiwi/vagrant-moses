@@ -19,6 +19,8 @@ pub struct Records {
     pub meta: Vec<[u8; 7]>,
     pub log: Vec<(u16, u8, bool)>,
     pub log_end: Vec<u64>,
+    /// Each logged access's cycle, when the trace keeps them.
+    pub cycles: Vec<u64>,
     pub idx: Vec<u16>,
     pub vals: Vec<u8>,
     pub delta_end: Vec<u64>,
@@ -52,6 +54,7 @@ impl Records {
         }
         self.meta.push(meta);
         self.log.extend(r.log);
+        self.cycles.extend(r.cycles);
         self.log_end.push(self.log.len() as u64);
         self.idx.extend(r.idx);
         self.vals.extend(r.vals);

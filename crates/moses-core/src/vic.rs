@@ -161,6 +161,23 @@ impl Vic {
         self.raster_cond = self.raster_y == self.compare();
     }
 
+    /// Set whether this frame has badlines (DEN as latched on the first DMA line), where
+    /// `$D011` as written says otherwise; the current line and BA follow.
+    pub fn seed_bad_lines(&mut self, enabled: bool, s: &mut Sched, ln: &mut Lines) {
+        self.sync(s, ln);
+        self.bad_lines_enabled = enabled;
+        self.bad_line = self.is_bad_line();
+        ln.set_ba(!(self.bad_line && (FETCH_CYCLE..BA_END).contains(&self.line_cycle)));
+    }
+
+    /// Set the `$D019` latch (bits 0-3) as if raised long ago; the IRQ line follows the
+    /// latch and the mask, raised or lowered now.
+    pub fn seed_irq(&mut self, flags: u8, s: &mut Sched, ln: &mut Lines) {
+        self.sync(s, ln);
+        self.irq_flags = self.irq_flags & 0x80 | flags & 0x0F;
+        self.irq_state(s, ln);
+    }
+
     /// Put the beam so the next VIC clock (the next PHI1) is `cycle` of `line`; false if
     /// that is off the raster. Badline state follows `$D011` and BA is set as the line
     /// has it after the previous cycle; sprite DMA is not changed, and the compare
@@ -264,6 +281,41 @@ impl Vic {
 
     pub fn frame_cycles(&self) -> i64 {
         self.cycles_per_line as i64 * self.max_rasters as i64
+    }
+
+    /// Rasters per frame.
+    pub fn lines(&self) -> i32 {
+        self.max_rasters
+    }
+
+    /// The beam's offset into a frame at cycle 0, extrapolated back from its state: cycle
+    /// `t` is frame `(t + origin) / frame_cycles`, offset `(t + origin) % frame_cycles`.
+    /// The beam's line counts from line cycle 0, where `$D012` already reads it except on
+    /// line 0, reached in its cycle 1.
+    pub fn beam_origin(&self) -> i64 {
+        let line = if self.vblanking { 0 } else { self.raster_y };
+        let at = line as i64 * self.cycles_per_line as i64 + self.line_cycle as i64;
+        (at - self.raster_clk).rem_euclid(self.frame_cycles())
+    }
+
+    /// `(frame, line, line cycle)` of the beam at machine cycle `cycle`, past or future, as
+    /// the free-running raster from the VIC's state has it (see [`Vic::beam_origin`]).
+    pub fn beam_at(&self, cycle: i64) -> (i64, i32, i32) {
+        let at = cycle + self.beam_origin();
+        let frames = self.frame_cycles();
+        let offset = at.rem_euclid(frames) as i32;
+        (
+            at.div_euclid(frames),
+            offset / self.cycles_per_line,
+            offset % self.cycles_per_line,
+        )
+    }
+
+    /// The machine cycle the beam is at line cycle `cycle` of `line` in frame `frame`: the
+    /// inverse of [`Vic::beam_at`].
+    pub fn cycle_of(&self, frame: i64, line: i32, cycle: i32) -> i64 {
+        frame * self.frame_cycles() + line as i64 * self.cycles_per_line as i64 + cycle as i64
+            - self.beam_origin()
     }
 
     fn compare(&self) -> i32 {

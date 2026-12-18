@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use jennings_core::AddrSet;
 use moses_core::calls::{Calls, Records, HALT_CYCLES, HALT_JAM};
 use moses_core::frames::{Frames, EVENT_BYTES, ROW_BYTES, SOURCES};
+use moses_core::inputs::Input;
 use moses_core::lines::NAMES;
 use moses_core::machine::{DA, M_RTS};
 use moses_core::prog::{self, Alu, Cond, Op, Prog, Src, STATUSES};
@@ -33,6 +34,23 @@ use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::sync::PyOnceLock;
 use pyo3::types::slice::PySliceIndices;
 use pyo3::types::{PyBytes, PyCapsule, PyDict, PyFrozenSet, PyList, PySlice, PyTuple};
+
+/// `vagrant_moses.inputs`: the input checks and the vectorised beam.
+fn inputs_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    py.import("vagrant_moses.inputs")
+}
+
+/// `value` as an `int` (a Python or numpy integer, not a bool or an array).
+fn exact_int(value: &Bound<'_, PyAny>) -> Option<i64> {
+    let array = value
+        .get_type()
+        .name()
+        .is_ok_and(|n| n.to_str().is_ok_and(|n| n == "ndarray"));
+    if array || value.is_instance_of::<pyo3::types::PyBool>() {
+        return None;
+    }
+    value.extract::<i64>().ok()
+}
 
 thread_local!(static TOKEN: u8 = const { 0 });
 
@@ -401,6 +419,18 @@ impl Machine {
             .ok_or_else(|| PyRuntimeError::new_err("the SMC recorder is not armed"))
     }
 
+    /// The recorder, with the writes made since the last decode attributed.
+    fn settled<'a>(&self, core: &'a mut Core) -> PyResult<&'a mut Recorder> {
+        let t = core.t;
+        let mut r = core
+            .s
+            .rec
+            .take()
+            .ok_or_else(|| PyRuntimeError::new_err("the SMC recorder is not armed"))?;
+        r.settle(&core.s, t);
+        Ok(core.s.rec.insert(r))
+    }
+
     fn scan<'a>(&self, core: &'a mut Core) -> PyResult<&'a mut Scan> {
         self.rec(core)?
             .scan
@@ -643,6 +673,12 @@ impl Machine {
         Ok(self.core()?.jammed)
     }
 
+    /// Whether the host moved `mpu.pc` since the CPU stopped at a decode: the next run decodes
+    /// again there first.
+    fn moved(&self) -> PyResult<bool> {
+        Ok(self.core()?.moved())
+    }
+
     #[getter]
     fn armed(&self) -> PyResult<bool> {
         Ok(self.core()?.armed)
@@ -787,6 +823,120 @@ impl Machine {
     fn release_all(&self) -> PyResult<()> {
         self.core()?.s.cia[0].keys = [0; 8];
         Ok(())
+    }
+
+    /// The held bits of joystick ports 1 and 2.
+    #[getter]
+    fn joystick(&self) -> PyResult<(u8, u8)> {
+        let joy = self.core()?.s.cia[0].joy;
+        Ok((joy[0], joy[1]))
+    }
+
+    /// Joystick `port` (1 or 2) holds `bits`: bit 0 up, 1 down, 2 left, 3 right, 4 fire.
+    fn set_joystick(&self, py: Python<'_>, port: i64, bits: i64) -> PyResult<()> {
+        inputs_module(py)?
+            .getattr("check_joystick")?
+            .call1((port, bits))?;
+        self.core()?.s.cia[0].joy[(port == 2) as usize] = bits as u8;
+        Ok(())
+    }
+
+    /// Press (`down`) or release RESTORE now.
+    fn set_restore(&self, down: bool) -> PyResult<()> {
+        let core = self.core()?;
+        core.input(Input::Restore(down), core.t);
+        let mut host = self.host();
+        core.s.flush(&mut host);
+        host.err.map_or(Ok(()), Err)
+    }
+
+    /// The pending scheduled inputs in the order they apply.
+    #[getter]
+    fn inputs<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyTuple>>> {
+        self.core()?
+            .s
+            .inputs
+            .pending()
+            .map(|&(cycle, input)| match input {
+                Input::Key { row, col, down } => (cycle, "key", row, col, down).into_pyobject(py),
+                Input::Joy { port, bits } => (cycle, "joy", port, bits).into_pyobject(py),
+                Input::Restore(down) => (cycle, "restore", down).into_pyobject(py),
+            })
+            .collect()
+    }
+
+    /// Apply each `(cycle, kind, *args)` at the start of its cycle; inputs of one cycle
+    /// apply in the order scheduled, a cycle already begun at the next.
+    fn schedule_inputs(&self, py: Python<'_>, events: &Bound<'_, PyAny>) -> PyResult<()> {
+        let events = inputs_module(py)?.getattr("normalise")?.call1((events,))?;
+        let mut parsed = Vec::new();
+        for ev in events.try_iter()? {
+            let ev = ev?;
+            let ev = ev.cast::<PyTuple>()?;
+            let cycle: i64 = ev.get_item(0)?.extract()?;
+            let kind: String = ev.get_item(1)?.extract()?;
+            let input = match kind.as_str() {
+                "key" => Input::Key {
+                    row: ev.get_item(2)?.extract()?,
+                    col: ev.get_item(3)?.extract()?,
+                    down: ev.get_item(4)?.extract()?,
+                },
+                "joy" => Input::Joy {
+                    port: ev.get_item(2)?.extract()?,
+                    bits: ev.get_item(3)?.extract()?,
+                },
+                _ => Input::Restore(ev.get_item(2)?.extract()?),
+            };
+            parsed.push((cycle, input));
+        }
+        let inputs = &mut self.core()?.s.inputs;
+        for (cycle, input) in parsed {
+            inputs.schedule(cycle, input);
+        }
+        Ok(())
+    }
+
+    /// Drop every pending scheduled input.
+    fn clear_inputs(&self) -> PyResult<()> {
+        self.core()?.s.inputs.clear();
+        Ok(())
+    }
+
+    /// `(frame, line, line_cycle)` of the beam at machine `cycle` (an int, or arrays for an
+    /// array of cycles).
+    fn beam<'py>(&self, cycle: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        let py = cycle.py();
+        let vic = &self.core()?.s.vic;
+        if let Some(c) = exact_int(cycle) {
+            return Ok(vic.beam_at(c).into_pyobject(py)?.into_any());
+        }
+        let args = (cycle, vic.beam_origin(), vic.lines(), vic.cycles_per_line());
+        inputs_module(py)?.getattr("beam")?.call1(args)
+    }
+
+    /// The machine cycle the beam is at `line_cycle` of `line` in `frame` (arrays broadcast).
+    fn cycle_of<'py>(
+        &self,
+        frame: &Bound<'py, PyAny>,
+        line: &Bound<'py, PyAny>,
+        line_cycle: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = frame.py();
+        let vic = &self.core()?.s.vic;
+        let (lines, cpl) = (vic.lines(), vic.cycles_per_line());
+        if let (Some(f), Some(l), Some(c)) =
+            (exact_int(frame), exact_int(line), exact_int(line_cycle))
+        {
+            if !(0..lines as i64).contains(&l) || !(0..cpl as i64).contains(&c) {
+                return Err(PyValueError::new_err(format!(
+                    "beam ({l}, {c}) is off the raster"
+                )));
+            }
+            let t = vic.cycle_of(f, l as i32, c as i32);
+            return Ok(t.into_pyobject(py)?.into_any());
+        }
+        let args = (frame, line, line_cycle, vic.beam_origin(), lines, cpl);
+        inputs_module(py)?.getattr("cycle_of")?.call1(args)
     }
 
     #[getter]
@@ -1169,6 +1319,34 @@ impl Machine {
         Ok(cycle)
     }
 
+    /// A native machine resumed from VICE snapshot `data` (`vagrant_moses.vsf.machine`).
+    #[staticmethod]
+    #[pyo3(signature = (data, ram, regs, roms=None, sids=None))]
+    fn from_vsf<'py>(
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        ram: &Bound<'py, PyAny>,
+        regs: &Bound<'py, PyAny>,
+        roms: Option<&Bound<'py, PyAny>>,
+        sids: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("roms", roms)?;
+        kwargs.set_item("sids", sids)?;
+        kwargs.set_item("backend", "native")?;
+        py.import("vagrant_moses.vsf")?
+            .getattr("machine")?
+            .call((data, ram, regs), Some(&kwargs))
+    }
+
+    /// Fetch the opcode at `pc` on the current cycle with these registers, between
+    /// instructions: the I flag follows `p` and a pending interrupt is taken after it.
+    #[pyo3(signature = (pc, a=0, x=0, y=0, sp=0xFF, p=0))]
+    fn resume(&self, pc: u16, a: u8, x: u8, y: u8, sp: u8, p: u8) -> PyResult<()> {
+        self.core()?.resume_here(pc, (a, x, y, sp, p));
+        Ok(())
+    }
+
     /// Arm the SMC recorder over the lift-time whole-address-space `image` with the per-opcode `table`
     /// (256 bytes, `vagrant_moses.smc.opcode_table`); a re-arm starts afresh.
     #[pyo3(signature = (image, table, banked=true))]
@@ -1256,7 +1434,7 @@ impl Machine {
     fn smc_finish(&self) -> PyResult<()> {
         let core = self.core()?;
         if let Some(mut r) = core.s.rec.take() {
-            r.finish(&core.s);
+            r.finish(&core.s, core.t);
             core.s.rec = Some(r);
         }
         Ok(())
@@ -1317,10 +1495,54 @@ impl Machine {
         Ok((r.unclassified, sample))
     }
 
+    /// The last writer of each byte of `lo..=hi`: `WRITER` rows (`docs/native.md`), the
+    /// writes made since the last decode attributed first.
+    fn smc_writers<'py>(&self, py: Python<'py>, lo: u16, hi: u16) -> PyResult<Bound<'py, PyBytes>> {
+        let r = self.settled(self.core()?)?;
+        let mut out = Vec::with_capacity((hi.saturating_sub(lo) as usize + 1) * 12);
+        for a in lo..=hi {
+            let (kind, pc, op, t) = r.writer(a);
+            out.extend(t.to_le_bytes());
+            out.extend(pc.to_le_bytes());
+            out.extend([op, kind]);
+        }
+        Ok(PyBytes::new(py, &out))
+    }
+
+    /// Log the writes to `lo..=hi` from now, the latest `limit` kept; the log's index.
+    fn smc_watch(&self, lo: u16, hi: u16, limit: usize) -> PyResult<usize> {
+        if lo > hi {
+            return Err(PyValueError::new_err("the watched range is empty"));
+        }
+        Ok(self.rec(self.core()?)?.watch(lo, hi, limit))
+    }
+
+    /// Watch log `i`'s writes as `WRITE` rows, emptied, and how many were dropped so far.
+    fn smc_watch_take<'py>(
+        &self,
+        py: Python<'py>,
+        i: usize,
+    ) -> PyResult<(Bound<'py, PyBytes>, u64)> {
+        let w = self
+            .settled(self.core()?)?
+            .watches
+            .get_mut(i)
+            .ok_or_else(|| PyValueError::new_err("no such watch"))?;
+        let mut out = Vec::with_capacity(w.log.len() * 16);
+        for (t, addr, pc, value, old, op, kind) in w.log.drain(..) {
+            out.extend(t.to_le_bytes());
+            out.extend(addr.to_le_bytes());
+            out.extend(pc.to_le_bytes());
+            out.extend([value, old, op, kind]);
+        }
+        Ok((PyBytes::new(py, &out), w.dropped))
+    }
+
     /// Arm the recorder's trace: per-opcode `table` (256 little-endian `u16`), calls returning
     /// to `sentinel`, the I/O accesses at `lo..hi` logged, RAM changes from now; `facts`
-    /// false keeps only the records.
-    #[pyo3(signature = (table, sentinel, lo, hi, facts=true))]
+    /// false keeps only the records; `cycles` keeps each logged access's cycle.
+    #[pyo3(signature = (table, sentinel, lo, hi, facts=true, cycles=false))]
+    #[allow(clippy::too_many_arguments)]
     fn smc_trace(
         &self,
         table: &Bound<'_, PyAny>,
@@ -1328,11 +1550,12 @@ impl Machine {
         lo: u16,
         hi: u32,
         facts: bool,
+        cycles: bool,
     ) -> PyResult<()> {
         let t = table16(table)?;
         let core = self.core()?;
         let mut tr = Tracer::new(t, sentinel, lo, hi, &core.s.ram);
-        tr.facts = facts;
+        (tr.facts, tr.cycles) = (facts, cycles);
         self.rec(core)?.tracer = Some(Box::new(tr));
         Ok(())
     }
@@ -1367,14 +1590,16 @@ impl Machine {
         Ok(())
     }
 
-    /// Close the phase: `(log, idx, vals)`, the window's I/O accesses `(addr, value, write)` in order
-    /// and the RAM changed since the previous record (`idx` little-endian `u16`).
+    /// Close the phase: `(log, idx, vals, cycles)`, the window's I/O accesses `(addr, value,
+    /// write)` in order, the RAM changed since the previous record (`idx` little-endian `u16`)
+    /// and the accesses' cycles (little-endian `u64`; empty unless the trace keeps them).
     #[allow(clippy::type_complexity)]
     fn smc_trace_snap<'py>(
         &self,
         py: Python<'py>,
     ) -> PyResult<(
         Vec<(u16, u8, bool)>,
+        Bound<'py, PyBytes>,
         Bound<'py, PyBytes>,
         Bound<'py, PyBytes>,
     )> {
@@ -1387,10 +1612,12 @@ impl Machine {
             r.log,
             PyBytes::new(py, &le16(&r.idx)),
             PyBytes::new(py, &r.vals),
+            PyBytes::new(py, &le64(&r.cycles)),
         ))
     }
 
-    /// `(starts, edges, writes, page1, heights, banks)` of the calls, ascending.
+    /// `(starts, edges, writes, page1, heights, banks, fetches, accesses, entries)` of the
+    /// calls, ascending.
     #[allow(clippy::type_complexity)]
     fn smc_trace_facts(
         &self,
@@ -1401,6 +1628,9 @@ impl Machine {
         Vec<(u16, u16, u16)>,
         Vec<(u16, Vec<i16>)>,
         Vec<(u16, Vec<u8>)>,
+        Vec<(u16, Vec<u8>)>,
+        Vec<(u16, bool, Vec<u16>)>,
+        Vec<(u16, Vec<u8>)>,
     )> {
         let Facts {
             starts,
@@ -1409,12 +1639,17 @@ impl Machine {
             page1,
             heights,
             banks,
+            fetches,
+            accesses,
+            entries,
         } = self.tracer(self.core()?)?.facts();
         let edges = edges
             .iter()
             .map(|&e| ((e >> 16) as u16, e as u16))
             .collect();
-        Ok((starts, edges, writes, page1, heights, banks))
+        Ok((
+            starts, edges, writes, page1, heights, banks, fetches, accesses, entries,
+        ))
     }
 
     /// Arm the native call queue: `queue` holds 4 bytes per call, `(phase, pc lo, pc hi, a)`
@@ -1793,14 +2028,18 @@ fn le16(v: &[u16]) -> Vec<u8> {
     v.iter().flat_map(|i| i.to_le_bytes()).collect()
 }
 
-/// `Records` as the little-endian bytes `smc_calls_records` returns.
+fn le64(v: &[u64]) -> Vec<u8> {
+    v.iter().flat_map(|i| i.to_le_bytes()).collect()
+}
+
+/// `Records` as the little-endian bytes `smc_calls_records` returns, then the logged
+/// accesses' cycles.
 fn packed<'py>(py: Python<'py>, r: &Records) -> Vec<Bound<'py, PyBytes>> {
     let log: Vec<u8> = r
         .log
         .iter()
         .flat_map(|&(a, v, w)| [a as u8, (a >> 8) as u8, v, w as u8])
         .collect();
-    let le64 = |v: &[u64]| -> Vec<u8> { v.iter().flat_map(|i| i.to_le_bytes()).collect() };
     let meta: Vec<u8> = r.meta.concat();
     [
         &r.origin[..],
@@ -1810,6 +2049,7 @@ fn packed<'py>(py: Python<'py>, r: &Records) -> Vec<Bound<'py, PyBytes>> {
         &le16(&r.idx),
         &r.vals,
         &le64(&r.delta_end),
+        &le64(&r.cycles),
     ]
     .iter()
     .map(|b| PyBytes::new(py, b))
@@ -2157,6 +2397,20 @@ impl Reu {
         Ok(PyBytes::new(py, &regs))
     }
 
+    /// Set registers `$00-$0A` and their shadows as if long settled.
+    fn seed(&self, regs: &Bound<'_, PyAny>) -> PyResult<()> {
+        let regs: [u8; REGS as usize] = octets(regs)?
+            .try_into()
+            .map_err(|_| PyValueError::new_err(format!("the REU has {REGS} registers")))?;
+        let s = &mut self.machine.get().core()?.s;
+        s.reu
+            .as_deref_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("the REU is running a DMA cycle"))?
+            .seed(&regs);
+        s.reu_line();
+        flush_events(self.machine.get())
+    }
+
     /// Register `reg` without a read's side effects.
     fn peek(&self, reg: u8) -> PyResult<u8> {
         self.get(|r| r.peek(reg))
@@ -2318,6 +2572,30 @@ impl Chip {
         Ok(())
     }
 
+    /// Set the CIA's ICR data (bits 0-4) and interrupt output (bit 7) as if long settled.
+    fn seed_flags(&self, flags: u8) -> PyResult<()> {
+        self.cia()?;
+        let s = &mut self.machine.get().core()?.s;
+        s.cia[self.which as usize - 1].seed_flags(flags, &mut s.sched, &mut s.ln);
+        flush_events(self.machine.get())
+    }
+
+    /// Set whether the VIC's frame has badlines, as DEN latched on the first DMA line.
+    fn seed_bad_lines(&self, enabled: bool) -> PyResult<()> {
+        self.vic_only()?;
+        let s = &mut self.machine.get().core()?.s;
+        s.vic.seed_bad_lines(enabled, &mut s.sched, &mut s.ln);
+        flush_events(self.machine.get())
+    }
+
+    /// Set the VIC's `$D019` latch as if raised long ago; the line follows latch and mask.
+    fn seed_irq(&self, flags: u8) -> PyResult<()> {
+        self.vic_only()?;
+        let s = &mut self.machine.get().core()?.s;
+        s.vic.seed_irq(flags, &mut s.sched, &mut s.ln);
+        flush_events(self.machine.get())
+    }
+
     #[getter]
     fn icr_mask(&self) -> PyResult<u8> {
         Ok(self.cia()?.icr_mask())
@@ -2342,6 +2620,13 @@ impl Chip {
         }
         Ok(())
     }
+}
+
+/// Deliver the events a seed call raised, as an access would.
+fn flush_events(machine: &Machine) -> PyResult<()> {
+    let mut host = machine.host();
+    machine.core()?.s.flush(&mut host);
+    host.err.map_or(Ok(()), Err)
 }
 
 impl Chip {

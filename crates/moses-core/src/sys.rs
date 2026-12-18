@@ -6,6 +6,7 @@ use std::sync::Arc;
 use jennings_core::Bus;
 
 use crate::cia::Cia;
+use crate::inputs::Inputs;
 use crate::lines::{Lines, REU};
 use crate::reu::{Port, Reu};
 use crate::sched::{Sched, E_BADLINE, E_CLEAR_INT, E_EDGE, E_VIC, PHI1};
@@ -133,6 +134,8 @@ pub struct Sys {
     pub rec: Option<Box<Recorder>>,
     /// The segment profiler, when armed.
     pub seg: Option<Box<Segs>>,
+    /// Inputs the run loop applies at their cycles.
+    pub inputs: Inputs,
 }
 
 impl Sys {
@@ -166,6 +169,7 @@ impl Sys {
             rmw,
             rec,
             seg,
+            inputs,
         } = self;
         if rec.is_some() {
             return None;
@@ -215,6 +219,7 @@ impl Sys {
             rmw: *rmw,
             rec: None,
             seg: seg.as_ref().map(|g| Box::new(g.spawn())),
+            inputs: inputs.clone(),
         })
     }
 
@@ -282,8 +287,9 @@ impl Sys {
 
     /// Hand an I/O access the CPU or a DMA made to the recorder's trace and the host.
     fn observe<H: Host>(&mut self, h: &mut H, addr: u16, value: u8, write: bool) {
+        let now = self.sched.now >> 1;
         if let Some(t) = self.tracer() {
-            t.access(addr, value, write);
+            t.access(addr, value, write, now);
         }
         self.flush(h);
         h.io(addr, value, write);
@@ -532,7 +538,7 @@ impl<H: Host> Port for BusRef<'_, H> {
             let s = &mut *self.s;
             let old = std::mem::replace(&mut s.ram[addr as usize], value);
             if let Some(r) = s.rec.as_deref_mut() {
-                r.dma(addr, old, value, s.bits);
+                r.dma(addr, old, value, s.bits, s.sched.now >> 1);
             }
         }
     }

@@ -19,7 +19,7 @@ import numpy as np
 import pylibresidfp
 import zstandard
 from deity_informant import wholeprog
-from cloudchaymber.isa import MEM_MODES, OPCODES, unpack_status
+from cloudchaymber.isa import OPCODES, unpack_status
 from deity_informant.records import HALTS as _HALTS
 from deity_informant.records import NESTED as _NESTED
 from deity_informant.records import PHASES as _PHASES
@@ -35,6 +35,7 @@ from ..c64 import poweron_ram, psid_iomap
 from ..roms import BASIC_RUN, load_roms, rom_less
 from ..smc import ENTRY_FIELDS, EVENT_FIELDS, FRAMES, SOURCES, STOPS
 from ..smc import TRACE as _TRACE
+from ..smc import trace_table
 from ..smc import Budget, Frames, Records, Tracer
 from .machine import view
 from .oracle import (
@@ -94,7 +95,6 @@ __all__ = [
     "nested_rows",
     "entries_of",
     "FORMS",
-    "trace_table",
 ]
 
 RAM, ROM, IO = 0, 1, 2
@@ -120,28 +120,7 @@ FORMS = {
         ("zp", "zpx", "zpy", "abs", "absx", "absy", "indx", "indy", "ind"), 1
     )
 }
-_REG = {mn: i for i, mn in enumerate(_STORED, 1)}
 _PHASE = {"init": 1, "call": 2}
-
-
-@lru_cache(maxsize=None)
-def trace_table():
-    """The native trace's opcode table (``vagrant_moses.smc.Tracer``): per opcode, the
-    address form, whether it reads or stores there, the register a plain store stores and
-    the bytes it pushes, as :meth:`_Host._effects` derives them."""
-    t = np.zeros(256, "<u2")
-    for op in range(256):
-        (mn, mode), w = OPCODES[op], writer_of(op)
-        store = w is not None and w[0] == "cpu" and not w[2]
-        read = mode in MEM_MODES and mn not in ("JSR", "JMP") and not store
-        flags = (
-            read << 4
-            | (w is not None) << 5
-            | _REG.get(mn, 0) << 6
-            | _PUSHES.get(mn, 0) << 9
-        )
-        t[op] = flags | FORMS.get(mode, 0) if flags or mode == "ind" else 0
-    return t.tobytes()
 
 
 def _config(bits):
