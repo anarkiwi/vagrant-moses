@@ -170,3 +170,47 @@ def test_two_loads_in_a_row(c64):
     _command(c64, "NEW\r")
     _command(c64, 'LOAD"$",8\r')
     assert b'"HELLO"' in bytes(c64.ram[0x0801:0x0A00])
+
+
+IRQ_ENTRY = 0xFF48
+
+
+@pytest.mark.parametrize("boundary", [False, True])
+def test_a_trap_stops_a_run_with_a_drive_attached(c64, boundary):
+    """A trap's stop ends the run at the trapped decode, as without drives, and the next
+    run resumes from there to the next one."""
+    hits = []
+
+    def trap(m):
+        hits.append(m.cycle)
+        m.stop = True
+        return False
+
+    c64.set_trap(trap, {IRQ_ENTRY})
+    limit = c64.cycle + 200_000
+    c64.run(limit, boundary=boundary)
+    assert len(hits) == 1 and c64.cycle < limit and c64.mpu.pc == IRQ_ENTRY
+    first = c64.cycle
+    c64.run(limit, boundary=boundary)
+    assert len(hits) == 2 and first < c64.cycle < limit and c64.mpu.pc == IRQ_ENTRY
+    c64.set_trap(lambda m: False, set())
+    c64.run(limit, boundary=boundary)
+    assert c64.cycle >= limit
+
+
+def test_a_trap_stop_ends_run_until_lines_as_stopped(c64):
+    """A hook's stop ends a run_until_lines at that decode, reported apart from a change."""
+
+    def trap(m):
+        m.stop = True
+        return False
+
+    c64.set_trap(trap, {IRQ_ENTRY})
+    limit = c64.cycle + 200_000
+    why, cycle, _ = c64.run_until_lines("srq", limit)
+    assert (
+        why == "stopped" and cycle == c64.cycle - 1 < limit and c64.mpu.pc == IRQ_ENTRY
+    )
+    c64.set_trap(lambda m: False, set())
+    why, cycle, _ = c64.run_until_lines("srq", limit)
+    assert why == "limit" and cycle >= limit

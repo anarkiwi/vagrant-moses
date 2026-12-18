@@ -1,6 +1,6 @@
 //! A 1541 as a peer of the C64 on the serial bus.
 
-use moses_core::bus::{Bus, Peer};
+use moses_core::bus::{Bus, Peer, Until};
 use moses_core::drive::{Drive, DriveModel};
 use moses_core::machine::{BRK_LAYOUT, F, R, W};
 use moses_core::{Config, Core, Host, Layout, SidDev};
@@ -143,7 +143,7 @@ fn run_until_stops_both_sides_at_the_first_change() {
     let mut h = Quiet;
     let limit = core.t + 50_000;
     let mut seen = Vec::new();
-    while bus.run_until(&mut core, &mut h, 1 << 2, limit) {
+    while bus.run_until(&mut core, &mut h, 1 << 2, limit) == Until::Changed {
         let lag = bus.peers[0].core(1).cycles() as f64;
         let at = core.start() as f64 * 1e6 / 985_248.0;
         assert!(lag <= at + 8.0, "{lag} {at}");
@@ -156,7 +156,10 @@ fn run_until_stops_both_sides_at_the_first_change() {
     assert!(stop < limit - 40_000, "{stop}");
     let (base, ..) = run(19_656, &[2_000]);
     let limit = core.t + 1_000;
-    assert!(!bus.run_until(&mut core, &mut h, 1 << 1, limit));
+    assert_eq!(
+        bus.run_until(&mut core, &mut h, 1 << 1, limit),
+        Until::Limit
+    );
     assert!(core.start() >= limit);
     assert_eq!(core.s.ram[0x2000..0x2030], base[..]);
 }
@@ -253,7 +256,10 @@ fn run_until_stops_every_drive_at_the_change() {
     let mut bus = Bus::with_rise(985_248, peers, 19_656, 0.5).unwrap();
     assert_eq!(bus.rise_us(), 0.5);
     let limit = core.t + 50_000;
-    assert!(bus.run_until(&mut core, &mut Quiet, 1 << 2, limit));
+    assert_eq!(
+        bus.run_until(&mut core, &mut Quiet, 1 << 2, limit),
+        Until::Changed
+    );
     let at = core.start() as f64 * 1e6 / 985_248.0;
     for (i, p) in bus.peers.iter_mut().enumerate() {
         let lag = p.core(i as u32 + 1).cycles() as f64;
