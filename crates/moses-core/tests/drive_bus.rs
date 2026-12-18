@@ -132,6 +132,33 @@ fn catching_up_every_cycle_or_every_frame_gives_one_timeline() {
     let base = run(1, &[2_000]);
     assert_eq!(run(19_656, &[2_000]), base);
     assert_eq!(run(7, &[300, 1, 699, 1_000]), base);
+    assert_eq!(run(19_656, &[6, 4, 8, 129, 2_000]).0, base.0);
+}
+
+#[test]
+fn run_until_stops_both_sides_at_the_first_change() {
+    let mut core = c64(48);
+    let drive = Drive::new(DriveModel::D1541, &rom(), 8, None).unwrap();
+    let mut bus = Bus::new(985_248, vec![Box::new(drive)], 19_656).unwrap();
+    let mut h = Quiet;
+    let limit = core.t + 50_000;
+    let mut seen = Vec::new();
+    while bus.run_until(&mut core, &mut h, 1 << 2, limit) {
+        let lag = bus.peers[0].core(1).cycles() as f64;
+        let at = core.start() as f64 * 1e6 / 985_248.0;
+        assert!(lag <= at + 8.0, "{lag} {at}");
+        seen.push((core.start(), bus.low(&core) & 1 << 2));
+    }
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert!(seen.windows(2).all(|w| w[0].1 != w[1].1), "{seen:?}");
+    assert_eq!(seen.last().unwrap().1, 1 << 2);
+    let stop = seen.last().unwrap().0;
+    assert!(stop < limit - 40_000, "{stop}");
+    let (base, ..) = run(19_656, &[2_000]);
+    let limit = core.t + 1_000;
+    assert!(!bus.run_until(&mut core, &mut h, 1 << 1, limit));
+    assert!(core.start() >= limit);
+    assert_eq!(core.s.ram[0x2000..0x2030], base[..]);
 }
 
 #[test]
@@ -166,4 +193,76 @@ fn c64_and_1541_dos_speed() {
         drive / secs,
         (c64 + drive) / secs
     );
+}
+
+/// A 1571 ROM that waits, shifts `$A5` out of its 6526, SRQ clocking each bit, then idles.
+fn shifter() -> Vec<u8> {
+    let mut rom = vec![0xEAu8; 0x8000];
+    let code = [
+        0xA2, 0x00, 0xCA, 0xD0, 0xFD, // LDX #0 ; DEX ; BNE
+        0xA9, 0x02, 0x8D, 0x03, 0x18, // LDA #$02 ; STA $1803
+        0x8D, 0x01, 0x18, // STA $1801: FSDIR out
+        0xA9, 0x01, 0x8D, 0x04, 0x40, // LDA #$01 ; STA $4004
+        0xA9, 0x00, 0x8D, 0x05, 0x40, // LDA #$00 ; STA $4005
+        0xA9, 0x51, 0x8D, 0x0E, 0x40, // LDA #$51 ; STA $400E
+        0xA9, 0xA5, 0x8D, 0x0C, 0x40, // LDA #$A5 ; STA $400C
+        0x4C, 0x21, 0xC0, // JMP *
+    ];
+    rom[0x4000..0x4000 + code.len()].copy_from_slice(&code);
+    rom[0x7FFC..].copy_from_slice(&[0x00, 0xC0, 0x00, 0xC0]);
+    rom
+}
+
+/// A C64 that waits, then reads CIA 1's ICR into `$2000`.
+fn flag_reader() -> Core {
+    let mut core = c64(0);
+    let mut p = Vec::new();
+    for _ in 0..3_000 {
+        p.extend([0xA9, 0x00]);
+    }
+    p.extend([0xAD, 0x0D, 0xDC, 0x8D, 0x00, 0x20]);
+    let end = 0x3000 + p.len() as u16;
+    p.extend([0x4C, end as u8, (end >> 8) as u8]);
+    core.s.ram[0x3000..0x3000 + p.len()].copy_from_slice(&p);
+    core.reset(&mut Quiet, 0x3000, 100);
+    core
+}
+
+#[test]
+fn srq_pulses_between_icr_reads_set_flag() {
+    let mut core = flag_reader();
+    let drive = Drive::new(DriveModel::D1571, &shifter(), 8, None).unwrap();
+    let mut bus = Bus::new(985_248, vec![Box::new(drive)], 19_656).unwrap();
+    let limit = core.t + 8_000;
+    bus.run(&mut core, &mut Quiet, limit);
+    assert_eq!(core.s.ram[0x2000] & 0x10, 0x10);
+}
+
+#[test]
+fn run_until_stops_every_drive_at_the_change() {
+    let mut core = c64(48);
+    let mut idle = vec![0xEAu8; 0x8000];
+    let code = [
+        0xA9, 0x1A, 0x8D, 0x02, 0x18, 0xA9, 0x00, 0x8D, 0x00, 0x18, 0x4C, 0x0A, 0xC0,
+    ];
+    idle[0x4000..0x4000 + code.len()].copy_from_slice(&code);
+    idle[0x7FFC..].copy_from_slice(&[0x00, 0xC0, 0x00, 0xC0]);
+    let idle = Drive::new(DriveModel::D1571, &idle, 9, None).unwrap();
+    let drive = Drive::new(DriveModel::D1541, &rom(), 8, None).unwrap();
+    let peers: Vec<Box<dyn Peer>> = vec![Box::new(drive), Box::new(idle)];
+    let mut bus = Bus::with_rise(985_248, peers, 19_656, 0.5).unwrap();
+    assert_eq!(bus.rise_us(), 0.5);
+    let limit = core.t + 50_000;
+    assert!(bus.run_until(&mut core, &mut Quiet, 1 << 2, limit));
+    let at = core.start() as f64 * 1e6 / 985_248.0;
+    for (i, p) in bus.peers.iter_mut().enumerate() {
+        let lag = p.core(i as u32 + 1).cycles() as f64;
+        assert!((lag - at).abs() <= 8.0, "{lag} {at}");
+    }
+    bus.set_rise(0.0);
+    assert!(Bus::new(985_248, (0..5).map(|_| idle_peer()).collect(), 1).is_err());
+}
+
+fn idle_peer() -> Box<dyn Peer> {
+    Box::new(Drive::new(DriveModel::D1541, &rom(), 8, None).unwrap())
 }

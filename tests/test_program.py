@@ -429,3 +429,20 @@ def test_a_python_program_is_refused_while_its_machine_runs():
         sids={mm.SID_BASE: PyNativeSid("6581", nested)},
     )
     assert m.run_program(Program(1000).step(3)).status == "halt" and calls
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_boundary_run_parks_at_the_first_decode_from_the_limit(backend):
+    m, labels = _load(backend, "a: INC $C000\n  LDX $C000\n  JMP a")
+    pcs = {labels["a"], labels["a"] + 3, labels["a"] + 6}
+    stops = []
+    for limit in range(m.t + 1, m.t + 40):
+        m.run(limit, boundary=True)
+        assert m.t >= limit and m.mpu.pc in pcs
+        stops.append(m.t)
+        m.run(m.t, boundary=True)
+        assert m.t == stops[-1]
+    gaps = {b - a for a, b in zip(stops, stops[1:]) if b != a}
+    assert gaps <= {3, 4, 6} and 6 in gaps
+    m.run(m.t + 1)
+    assert m.mpu.pc in pcs

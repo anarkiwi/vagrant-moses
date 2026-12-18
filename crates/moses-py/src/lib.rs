@@ -353,6 +353,8 @@ pub struct Machine {
     views: Mutex<[Option<Py<Memory>>; 6]>,
     /// The serial bus and the drives on it, once one is attached.
     bus: UnsafeCell<Option<moses_core::bus::Bus>>,
+    /// The serial bus's rise time in microseconds, as f64 bits.
+    bus_rise: std::sync::atomic::AtomicU64,
     /// The unit number of each drive on the bus, in core order.
     units: UnsafeCell<Vec<u8>>,
 }
@@ -534,6 +536,7 @@ impl Machine {
             ntsc,
             views: Default::default(),
             bus: UnsafeCell::new(None),
+            bus_rise: std::sync::atomic::AtomicU64::new(0),
             units: UnsafeCell::new(Vec::new()),
         }
     }
@@ -1068,8 +1071,10 @@ impl Machine {
         Self::port_hook(slf, core)
     }
 
-    /// Run the CPU and the chips up to cycle `limit`, with the GIL released.
-    fn run(slf: &Bound<'_, Self>, limit: i64) -> PyResult<()> {
+    /// Run the CPU and the chips up to cycle `limit`, with the GIL released; `boundary` runs
+    /// on to the first decode at or after it, the CPU at an instruction boundary.
+    #[pyo3(signature = (limit, boundary = false))]
+    fn run(slf: &Bound<'_, Self>, limit: i64, boundary: bool) -> PyResult<()> {
         let me = slf.get();
         let py = slf.py();
         let _claims = me.claim()?;
@@ -1086,6 +1091,7 @@ impl Machine {
             let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
             match bus {
                 Some(bus) => bus.run(core, &mut host, limit),
+                None if boundary => core.run_boundary(&mut host, limit),
                 None => core.run(&mut host, limit),
             }
             host.err.take()
@@ -1411,19 +1417,15 @@ impl Machine {
         Ok(())
     }
 
-    /// Put a drive on the serial bus: `model`'s `rom` as `unit`, the disk's tracks given
-    /// as `vagrant_moses._core.Drive` takes them.
-    #[pyo3(signature = (model, rom, unit, tracks=None, rpm=300.0, seed=0, write_protect=false))]
-    #[allow(clippy::too_many_arguments)]
+    /// Put a drive on the serial bus: `model`'s `rom` as `unit`, its media as
+    /// `vagrant_moses._core.Drive` takes them.
+    #[pyo3(signature = (model, rom, unit, media=None))]
     fn _attach_drive(
         &self,
         model: &str,
         rom: &[u8],
         unit: u8,
-        tracks: Option<Vec<drive::TrackArg<'_>>>,
-        rpm: f64,
-        seed: u64,
-        write_protect: bool,
+        media: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
         let _claims = self.claim()?;
         // SAFETY: claimed above, so no run holds the bus.
@@ -1431,22 +1433,48 @@ impl Machine {
         if units.contains(&unit) {
             return Err(PyValueError::new_err(format!("unit {unit} is attached")));
         }
-        let disk = drive::disk_in(tracks, rpm, seed, write_protect);
-        let d = moses_core::drive::Drive::new(drive::model_of(model)?, rom, unit, disk)
-            .map_err(PyValueError::new_err)?;
+        let d = match media {
+            Some(m) => drive::build(model, rom, unit, m, &[])?,
+            None => moses_core::drive::Drive::new(drive::model_of(model)?, rom, unit, None)
+                .map_err(PyValueError::new_err)?,
+        };
         let (hz, quantum) = if self.ntsc {
             (1_022_727, 263 * 65)
         } else {
             (985_248, 312 * 63)
         };
+        let rise = f64::from_bits(self.bus_rise.load(std::sync::atomic::Ordering::Relaxed));
         let next = match bus.take() {
             Some(b) => b.with(Box::new(d)),
-            None => moses_core::bus::Bus::new(hz, vec![Box::new(d)], quantum),
+            None => moses_core::bus::Bus::with_rise(hz, vec![Box::new(d)], quantum, rise),
         }
         .map_err(PyRuntimeError::new_err)?;
         *bus = Some(next);
         units.push(unit);
         Ok(())
+    }
+
+    /// Released CLK, DATA and SRQ on the serial bus read low `rise_us` more, for every
+    /// source, now and on drives attached later.
+    #[pyo3(signature = (rise_us=0.0))]
+    fn set_bus(&self, rise_us: f64) -> PyResult<()> {
+        if !(rise_us.is_finite() && rise_us >= 0.0) {
+            return Err(PyValueError::new_err(format!("a rise of {rise_us} us")));
+        }
+        let _claims = self.claim()?;
+        self.bus_rise
+            .store(rise_us.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: claimed above, so no run holds the bus.
+        if let Some(b) = unsafe { &mut *self.bus.get() } {
+            b.set_rise(rise_us);
+        }
+        Ok(())
+    }
+
+    /// The serial bus's rise time in microseconds.
+    #[getter]
+    fn bus_rise_us(&self) -> f64 {
+        f64::from_bits(self.bus_rise.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// The unit numbers of the drives attached, in the order attached.
@@ -1505,6 +1533,68 @@ impl Machine {
         Ok(drive::disk_out(py, self.attached(unit)?))
     }
 
+    /// Drive `unit`'s WD1772 registers and counters (a 1581's), by name.
+    fn drive_wd<'py>(&self, py: Python<'py>, unit: u8) -> PyResult<Bound<'py, PyDict>> {
+        drive::wd_stats(py, self.attached(unit)?)
+    }
+
+    /// Drive `unit`'s MFM disk as `vagrant_moses._core.Drive.mfm_disk` gives it.
+    fn _drive_mfm_disk<'py>(
+        &self,
+        py: Python<'py>,
+        unit: u8,
+    ) -> PyResult<Option<drive::MfmOut<'py>>> {
+        Ok(drive::mfm_out(py, self.attached(unit)?.mfm_disk()))
+    }
+
+    /// Run the C64 and its drives until the wired level of a serial line in `lines` changes
+    /// from its level now, or the C64's next instruction starts on or after cycle `limit`.
+    /// `lines` is a mask (one bit per `vagrant_moses.iec` line number) or line names.
+    /// `(reason, cycle, levels)`: `"changed"` or `"limit"`, the C64's cycle, and the lines
+    /// low, one bit per line. The C64 stops at its first instruction start at or after the
+    /// change, each drive before its first instruction starting there.
+    fn run_until_lines(
+        slf: &Bound<'_, Self>,
+        lines: &Bound<'_, PyAny>,
+        limit: i64,
+    ) -> PyResult<(&'static str, i64, u32)> {
+        let mask: u32 = slf
+            .py()
+            .import("vagrant_moses.drive")?
+            .getattr("line_mask")?
+            .call1((lines,))?
+            .extract()?;
+        let me = slf.get();
+        let py = slf.py();
+        // SAFETY: read under the GIL; only an attach, under its claim, changes it.
+        if unsafe { &*me.bus.get() }.is_none() {
+            return Err(PyValueError::new_err("no drive is attached"));
+        }
+        let _claims = me.claim()?;
+        let mut host = me.host();
+        host.me = Some(slf.clone().unbind());
+        host.hooks = me.hooks().clone_ref(py);
+        // SAFETY: claimed above; the claim is dropped only after the run returns.
+        let core = CorePtr(unsafe { &mut **me.core.get() });
+        // SAFETY: as for the core.
+        let bus = BusPtr(unsafe { &mut *me.bus.get() });
+        let (fired, err) = py.detach(|| {
+            let (core, bus) = (core, bus);
+            // SAFETY: as above; the pointees outlive this closure.
+            let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
+            let bus = bus.as_mut().expect("a bus");
+            let fired = bus.run_until(core, &mut host, mask, limit);
+            (fired, host.err.take())
+        });
+        if let Some(e) = err {
+            return Err(e);
+        }
+        // SAFETY: the run is over; the claim is still held.
+        let (core, bus) = unsafe { (&**me.core.get(), &*me.bus.get()) };
+        let low = bus.as_ref().expect("a bus").low(core);
+        Ok((if fired { "changed" } else { "limit" }, core.start(), low))
+    }
+
     /// Fetch the opcode at `pc` on the current cycle with these registers, between
     /// instructions: the I flag follows `p` and a pending interrupt is taken after it.
     #[pyo3(signature = (pc, a=0, x=0, y=0, sp=0xFF, p=0))]
@@ -1526,7 +1616,8 @@ impl Machine {
         let table: [u8; 256] = octets(table)?
             .try_into()
             .map_err(|_| PyValueError::new_err("the opcode table is 256 bytes"))?;
-        self.core()?.s.rec = Some(Box::new(Recorder::new(base, table, banked)));
+        self.core()?
+            .arm(Box::new(Recorder::new(base, table, banked)));
         Ok(())
     }
 

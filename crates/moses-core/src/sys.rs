@@ -596,8 +596,9 @@ impl<H: Host> Bus for BusRef<'_, H> {
     #[inline(always)]
     fn write(&mut self, addr: u16, v: u8) {
         let s = &mut *self.s;
+        let io = s.rec.is_some() && s.io_mapped(addr);
         if let Some(r) = s.rec.as_deref_mut() {
-            r.note(addr, s.ram[addr as usize], false);
+            r.note(addr, s.ram[addr as usize], false, io.then_some(v));
         }
         if H::SEG {
             s.seg_write(addr, v);

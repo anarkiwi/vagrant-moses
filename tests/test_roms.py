@@ -364,7 +364,7 @@ def test_drive_rom_fetches_verifies_and_refuses(monkeypatch, tmp_path):
     assert roms.drive_rom("1541", cache_dir=tmp_path) == data
     assert urls == [spec.url] and "/DRIVES/" in spec.url
     with pytest.raises(RomFetchError, match="no DOS ROM"):
-        roms.drive_rom("1581")
+        roms.drive_rom("1551")
     monkeypatch.setattr(roms, "_download", _offline)
     with pytest.raises(RomFetchError, match="unavailable"):
         roms.drive_rom("1571", cache_dir=tmp_path)

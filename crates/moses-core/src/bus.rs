@@ -1,12 +1,16 @@
 //! The serial bus: the C64 leading other CPUs on jennings' shared wires.
 //!
 //! CIA 2 port A drives ATN (PA3), CLK (PA4) and DATA (PA5) through inverters and reads CLK
-//! (PA6) and DATA (PA7); CIA 1's FLAG takes SRQ's falling edges, sampled while software can
-//! see them (its ICR read, and each instruction start while FLAG's interrupt is enabled).
+//! (PA6) and DATA (PA7); CIA 1's FLAG takes SRQ's falling edges, every one the wires hold
+//! since it last looked, looked at while software can see them (its ICR read, and each
+//! instruction start while FLAG's interrupt is enabled).
+//!
+//! [`Bus::run_until`] is jennings' `System::run_until`: the C64 stops at its first
+//! instruction start at or after a watched line's change, the drives before theirs.
 
 use jennings_core::{Core as Lagger, System, Wires};
 
-use crate::iec::{ATN, CLK, DATA, SRQ};
+use crate::iec::{ACK_MASK, ATN, CLK, DATA, SRQ};
 use crate::sys::Host;
 use crate::Core;
 
@@ -15,6 +19,8 @@ pub struct Iec {
     wires: *const Wires,
     held: u32,
     srq: bool,
+    /// The cycle SRQ was last looked at, None before the first look.
+    srq_at: Option<u64>,
 }
 
 // SAFETY: set only for the length of [`Bus::run`], on the thread running it.
@@ -28,18 +34,30 @@ impl Iec {
         unsafe { &*self.wires }
     }
 
-    /// The instruction starting on cycle `t`.
+    /// The instruction starting on cycle `t`: whether the C64 is to stop here, as a
+    /// [`Bus::run_until`] has seen its change or reached its limit.
     #[inline(always)]
-    pub fn started(&self, t: i64) {
-        let _ = self.wires().started(0, t as u64);
+    pub fn started(&self, t: i64) -> bool {
+        !self.wires().started(0, t as u64)
     }
 
-    /// Drive the lines CIA 2 port A's pins `out` (`PRA | !DDRA`) hold low, on cycle `t`.
+    /// Drive the lines CIA 2 port A's pins `out` (`PRA | !DDRA`) hold low, on cycle `t`;
+    /// the acknowledge lines follow ATN released.
     pub fn drive(&mut self, out: u8, t: i64) {
         let held = held(out);
+        let changed = held ^ self.held;
+        let w = self.wires();
         for line in [ATN, CLK, DATA] {
-            if (held ^ self.held) >> line & 1 != 0 {
-                self.wires().drive(0, line, held >> line & 1 != 0, t as u64);
+            if changed >> line & 1 != 0 {
+                w.drive(0, line, held >> line & 1 != 0, t as u64);
+            }
+        }
+        if changed >> ATN & 1 != 0 {
+            let released = held >> ATN & 1 == 0;
+            let mut m = ACK_MASK;
+            while m != 0 {
+                w.drive(0, m.trailing_zeros(), released, t as u64);
+                m &= m - 1;
             }
         }
         self.held = held;
@@ -51,11 +69,21 @@ impl Iec {
         (w.level(0, CLK, t as u64) as u8) << 6 | (w.level(0, DATA, t as u64) as u8) << 7
     }
 
-    /// Whether SRQ fell since last sampled, sampling it on cycle `t`.
+    /// Whether SRQ fell since last looked at, looking on cycle `t`.
     pub fn srq_fell(&mut self, t: i64) -> bool {
-        let high = self.wires().level(0, SRQ, t as u64);
-        let fell = self.srq && !high;
-        self.srq = high;
+        let t = t as u64;
+        // SAFETY: as in `wires`; the wires are not part of `self`.
+        let w = unsafe { &*self.wires };
+        let Some(mut at) = self.srq_at.filter(|&a| a < t) else {
+            return false;
+        };
+        let mut fell = false;
+        while let Some((e, high)) = w.edge(0, SRQ, at).filter(|e| e.0 <= t) {
+            fell |= self.srq && !high;
+            self.srq = high;
+            at = e;
+        }
+        self.srq_at = Some(t);
         fell
     }
 }
@@ -97,6 +125,8 @@ impl<H: Host> Lagger for Lead<'_, H> {
         self.core.start() as u64
     }
 
+    /// Run to the first instruction start at or after `until`, or until the wires stop the
+    /// C64 at an instruction start.
     fn run(&mut self, until: u64, _wires: &Wires) -> u64 {
         let core = &mut *self.core;
         let until = until as i64;
@@ -104,6 +134,9 @@ impl<H: Host> Lagger for Lead<'_, H> {
             let t = core.t;
             let target = until + core.boundary() as i64;
             core.run(self.h, target.max(t + 1));
+            if core.stop {
+                break;
+            }
         }
         core.start() as u64
     }
@@ -123,20 +156,55 @@ pub struct Bus {
     hz: u64,
     held: u32,
     srq: bool,
+    srq_at: Option<u64>,
+    rise_us: f64,
 }
 
 // SAFETY: the wires' cells and pointers are reached only from inside [`Bus::run`], by
 // the one thread running it; between runs the bus moves whole.
 unsafe impl Send for Bus {}
 
+/// `us` microseconds in ticks of `wires`, rounded.
+pub fn ticks(wires: &Wires, us: f64) -> u64 {
+    (us * wires.lcm as f64 / 1e6).round().max(0.0) as u64
+}
+
+/// Released CLK, DATA and SRQ read low `rise_us` more on `wires`.
+pub fn set_rise(wires: &Wires, rise_us: f64) {
+    let t = ticks(wires, rise_us);
+    for line in [CLK, DATA, SRQ] {
+        wires.set_rise(line, t).expect("a serial line");
+    }
+}
+
 impl Bus {
     /// A bus for a C64 clocked at `hz` and `peers`, caught up every `quantum` C64 cycles.
-    pub fn new(hz: u64, mut peers: Vec<Box<dyn Peer>>, quantum: u64) -> Result<Self, String> {
+    pub fn new(hz: u64, peers: Vec<Box<dyn Peer>>, quantum: u64) -> Result<Self, String> {
+        Self::with_rise(hz, peers, quantum, 0.0)
+    }
+
+    /// As [`Bus::new`], released CLK, DATA and SRQ reading low `rise_us` more.
+    pub fn with_rise(
+        hz: u64,
+        mut peers: Vec<Box<dyn Peer>>,
+        quantum: u64,
+        rise_us: f64,
+    ) -> Result<Self, String> {
+        if peers.len() > crate::iec::SLOTS as usize {
+            return Err(format!("{} drives on one bus", peers.len()));
+        }
         let clocks: Vec<Vec<u64>> = std::iter::once(vec![hz])
             .chain(peers.iter().map(|p| p.clocks()))
             .collect();
         let slices: Vec<&[u64]> = clocks.iter().map(Vec::as_slice).collect();
         let wires = Wires::with_clocks(&slices).map_err(str::to_string)?;
+        set_rise(&wires, rise_us);
+        wires.set_history(quantum * wires.ticks_per_cycle(0));
+        let mut m = ACK_MASK;
+        while m != 0 {
+            wires.drive(0, m.trailing_zeros(), true, 0);
+            m &= m - 1;
+        }
         for (i, p) in peers.iter_mut().enumerate() {
             p.connect(&wires, i as u32 + 1);
         }
@@ -147,6 +215,8 @@ impl Bus {
             hz,
             held: 0,
             srq: true,
+            srq_at: None,
+            rise_us,
         })
     }
 
@@ -154,30 +224,74 @@ impl Bus {
     pub fn with(self, peer: Box<dyn Peer>) -> Result<Self, String> {
         let mut peers = self.peers;
         peers.push(peer);
-        Bus::new(self.hz, peers, self.quantum)
+        Bus::with_rise(self.hz, peers, self.quantum, self.rise_us)
     }
 
-    /// The lines held low now, one bit per line number.
+    /// Released CLK, DATA and SRQ read low `rise_us` more, on every source.
+    pub fn set_rise(&mut self, rise_us: f64) {
+        self.rise_us = rise_us;
+        set_rise(&self.wires, rise_us);
+    }
+
+    pub fn rise_us(&self) -> f64 {
+        self.rise_us
+    }
+
+    /// The serial lines held low now, one bit per line number.
     pub fn low(&self, core: &Core) -> u32 {
-        self.wires
-            .low_at(core.start() as u64 * self.wires.ticks_per_cycle(0))
+        let at = core.start() as u64 * self.wires.ticks_per_cycle(0);
+        self.wires.low_at(at) & ((1 << crate::drive::IEC_LINES) - 1)
     }
 
-    /// Run `core` until its next instruction starts on or after cycle `limit` (see
-    /// [`Core::start`]), the peers to the same time.
+    /// Run `core` to its first instruction boundary at or after cycle `limit` (`t >= limit`
+    /// there, see [`Core::boundary`]), the peers to the same time.
     pub fn run<H: Host>(&mut self, core: &mut Core, h: &mut H, limit: i64) {
-        if core.start() >= limit {
+        if core.boundary() && core.start() >= limit - 1 {
             return;
         }
+        let cycles = (limit - 1 - core.start()).max(1) as u64;
+        self.with_system(core, h, |sys| sys.run(cycles));
+    }
+
+    /// Run as [`Bus::run`] until the wired level of a line in `mask` changes from its level
+    /// at the start, or the C64's next instruction starts on or after `limit`: whether it
+    /// changed. The C64 stops at its first instruction start at or after the change, each
+    /// drive before its first instruction starting there.
+    pub fn run_until<H: Host>(
+        &mut self,
+        core: &mut Core,
+        h: &mut H,
+        mask: u32,
+        limit: i64,
+    ) -> bool {
+        if core.start() >= limit {
+            return false;
+        }
+        let end = self.wires.tick_of(0, (limit as u64).min(1 << 44));
+        let mut fired = false;
+        self.with_system(core, h, |sys| fired = sys.run_until(mask, end).is_some());
+        fired
+    }
+
+    fn with_system<H: Host>(
+        &mut self,
+        core: &mut Core,
+        h: &mut H,
+        run: impl FnOnce(&mut System<'_>),
+    ) {
         let out = core.s.cia[1].pa_pins();
         let mut iec = Iec {
             wires: &*self.wires,
             held: self.held,
             srq: self.srq,
+            srq_at: self.srq_at,
         };
         iec.drive(out, core.t);
+        if iec.srq_at.is_none() {
+            let t = core.t as u64;
+            (iec.srq, iec.srq_at) = (self.wires.level(0, SRQ, t), Some(t));
+        }
         core.s.iec = Some(iec);
-        let cycles = (limit - core.start()) as u64;
         {
             let mut cores: Vec<Box<dyn Lagger + '_>> = vec![Box::new(Lead {
                 core: &mut *core,
@@ -188,10 +302,10 @@ impl Bus {
                 cores.push(p.core(i as u32 + 1));
             }
             let mut sys = System::new(&self.wires, cores, self.quantum).expect("clocks");
-            sys.run(cycles);
+            run(&mut sys);
         }
         if let Some(iec) = core.s.iec.take() {
-            (self.held, self.srq) = (iec.held, iec.srq);
+            (self.held, self.srq, self.srq_at) = (iec.held, iec.srq, iec.srq_at);
         }
     }
 }

@@ -371,7 +371,7 @@ impl Core {
     /// Fetch the opcode at PC (`fetchNextOpcode`) and lay out its cycles.
     fn decode<H: Host>(&mut self, h: &mut H) {
         if let Some(iec) = &self.s.iec {
-            iec.started(self.t);
+            self.stop |= iec.started(self.t);
             if self.s.cia[0].icr_mask() & 0x10 != 0 {
                 self.s.srq_poll();
             }
@@ -503,7 +503,7 @@ impl Core {
                 }
             }
             if let Some(iec) = &self.s.iec {
-                iec.started(self.t);
+                let _ = iec.started(self.t);
             }
             self.s.look(h, self.cpu.pc);
             self.layout = BRK_LAYOUT;
@@ -545,6 +545,15 @@ impl Core {
         }
     }
 
+    /// Arm `rec`; parked at a decode, it takes that decode as its first, so the parked
+    /// instruction owns its writes.
+    pub fn arm(&mut self, rec: Box<smc::Recorder>) {
+        self.s.rec = Some(rec);
+        if self.boundary() && !self.moved() {
+            self.record();
+        }
+    }
+
     /// The SMC recorder's look at the instruction about to be decoded.
     #[inline(always)]
     fn record(&mut self) {
@@ -561,7 +570,7 @@ impl Core {
             h.ext_write(addr as u16, value);
         }
         if let Some(r) = self.s.rec.as_deref_mut() {
-            r.note(addr as u16, self.s.ram[addr], true);
+            r.note(addr as u16, self.s.ram[addr], true, None);
         }
         if H::SEG {
             if let Some(g) = self.s.seg.as_deref_mut() {
@@ -739,6 +748,17 @@ impl Core {
             self.cycles(&mut Profiled(h), limit);
         } else {
             self.cycles(h, limit);
+        }
+    }
+
+    /// Run as [`Core::run`], then on to the first decode at or after `limit`: the CPU parked
+    /// at an instruction boundary with `t >= limit`, unless it jams, a hook stops it or the
+    /// host fails.
+    pub fn run_boundary<H: Host>(&mut self, h: &mut H, limit: i64) {
+        self.run(h, limit);
+        while !(self.boundary() && self.t >= limit) && !self.jammed && !self.stop && !h.failed() {
+            let t = self.t;
+            self.run(h, t + 1);
         }
     }
 

@@ -284,7 +284,7 @@ pub struct Recorder {
     port: Owner,
     bits: i32,
     prev: Option<Prev>,
-    win: [(u16, u8, bool); WINDOW],
+    win: [(u16, u8, bool, Option<u8>); WINDOW],
     nwin: usize,
     /// The writer kind of the interrupt entry whose pushes the window holds.
     pub entry: u8,
@@ -343,7 +343,7 @@ impl Recorder {
             port: RESET,
             bits: -1,
             prev: None,
-            win: [(0, 0, false); WINDOW],
+            win: [(0, 0, false, None); WINDOW],
             nwin: 0,
             entry: W_NONE,
             entry_kind: 0,
@@ -460,17 +460,19 @@ impl Recorder {
         (self.frame_cycles, self.t0) = (frame_cycles, -1);
     }
 
-    /// A CPU write (`push` for an entry or BRK push) of `addr`, which held `old`.
+    /// A CPU write (`push` for an entry or BRK push) of `addr`, which held `old` in RAM;
+    /// `io` is the value of a store the I/O window took, which leaves RAM alone.
     #[inline(always)]
-    pub fn note(&mut self, addr: u16, old: u8, push: bool) {
+    pub fn note(&mut self, addr: u16, old: u8, push: bool, io: Option<u8>) {
         for w in &mut self.win[..self.nwin] {
             if w.0 == addr {
                 w.2 |= push;
+                w.3 = io.or(w.3);
                 return;
             }
         }
         if self.nwin < WINDOW {
-            self.win[self.nwin] = (addr, old, push);
+            self.win[self.nwin] = (addr, old, push, io);
             self.nwin += 1;
         } else {
             self.unclass(U_UNATTRIBUTED, addr, 0, self.prev.map_or(0, |p| p.pc));
@@ -627,12 +629,12 @@ impl Recorder {
     /// whose handler is decoded at `t`).
     fn attribute(&mut self, s: &Sys, p: Prev, t: i64) {
         for i in 0..std::mem::take(&mut self.nwin) {
-            let (addr, old, push) = self.win[i];
+            let (addr, old, push, io) = self.win[i];
             let value = s.ram[addr as usize];
             let kind = if !push { W_CPU } else { self.entry };
             let (op, when) = if kind == W_CPU { (p.op, p.t) } else { (0, t) };
             if !self.watches.is_empty() {
-                self.watched((when, addr, p.pc, value, old, op, kind));
+                self.watched((when, addr, p.pc, io.unwrap_or(value), old, op, kind));
             }
             if value == old {
                 continue;
@@ -907,9 +909,9 @@ mod tests {
     fn a_full_window_counts_the_overflow() {
         let mut r = Recorder::new(Box::new([0; 0x10000]), [0; 256], false);
         for a in 0..=WINDOW as u16 {
-            r.note(0x200 + a, 0, false);
+            r.note(0x200 + a, 0, false, None);
         }
-        r.note(0x200, 0, true);
+        r.note(0x200, 0, true, None);
         assert_eq!((r.nwin, r.unclassified), (WINDOW, 1));
         assert!(r.win[0].2);
     }

@@ -1,17 +1,19 @@
-//! Commodore 1541 and 1571 disk drives: a jennings 6502 on the drive's memory map with its
-//! DOS ROM, VIA1 on the serial bus, VIA2 on the disk mechanism, and on the 1571 the 6526
-//! and WD1770, as one jennings device on the system's shared wires. docs/drives.md.
+//! Commodore 1541, 1571 and 1581 disk drives: a jennings 6502 on the drive's memory map with
+//! its DOS ROM, as one jennings device on the system's shared wires. docs/drives.md.
 //!
-//! VIA1 port B drives DATA and CLK through the ATN acknowledge gate and reads the bus; CA1
-//! sees ATN inverted. BYTE READY pulses VIA2 CA1 and, while CA2 (SOE) is high, the CPU's SO
-//! pin. IRQ is the OR of the VIAs' (and the 6526's). The device does its work only when
-//! asked: at each access, and in `lines` once a VIA, the mechanism or the 6526 is due.
+//! On the 1541 and 1571 VIA1 port B drives DATA and CLK through the ATN acknowledge gate and
+//! reads the bus; CA1 sees ATN inverted. BYTE READY pulses VIA2 CA1 and, while CA2 (SOE) is
+//! high, the CPU's SO pin. The 1571 adds a 6526 and a WD1770 and switches between 1 and
+//! 2 MHz through VIA1 PA5. The 1581 has an 8520 on the bus and the mechanism and a WD1772.
+//! IRQ is the OR of the VIAs' and the CIA's. The device does its work only when asked: at
+//! each access, and in `lines` once a chip or the mechanism is due.
 
 pub mod cia6526;
 pub mod mech;
 pub mod standalone;
 pub mod via;
 pub mod wd1770;
+pub mod wd1772;
 
 use std::collections::BTreeMap;
 
@@ -22,16 +24,19 @@ use jennings_core::{
 };
 
 use crate::bus::Peer;
-use crate::iec::{ATN, CLK, DATA, SRQ};
+use crate::iec::{self, ATN, CLK, DATA, SRQ};
 use crate::wire::{take_bytes, Wire};
 
 use cia6526::Cia;
 use mech::{Byte, Mech, Surface};
 use via::{Via, NEVER};
 use wd1770::{Wd, FORCE, INDEX_FRACTION};
+pub use wd1772::{MfmDisk, WdConfig};
 
-/// The drive CPU's clock.
+/// The 1541's clock, and the 1571's at reset.
 pub const HZ: u64 = 1_000_000;
+/// The 1581's clock, and the 1571's fast one.
+pub const HZ2: u64 = 2_000_000;
 /// Where `call` returns to: an `RTS` there halts the CPU.
 pub const RETURN_TRAP: u16 = 0xFFF0;
 /// The lines a drive drives on the wires, as `iec` numbers them.
@@ -49,19 +54,43 @@ const PB_ATNA: u8 = 0x10;
 const PA_FSDIR: u8 = 0x02;
 const PA_SIDE: u8 = 0x04;
 const PA_TRK0: u8 = 0x01;
+const PA_FAST: u8 = 0x20;
 const SENSOR_EDGE: u8 = 5;
+const CIA_PB_DATA_IN: u8 = 0x01;
+const CIA_PB_CLK_IN: u8 = 0x04;
+const CIA_PB_FSDIR: u8 = 0x20;
+const CIA_PB_WPRT: u8 = 0x40;
+const CIA_PB_ATN_IN: u8 = 0x80;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveModel {
     D1541,
     D1571,
+    D1581,
 }
 
 impl DriveModel {
     fn rom_size(self) -> usize {
         match self {
             DriveModel::D1541 => 0x4000,
-            DriveModel::D1571 => 0x8000,
+            _ => 0x8000,
+        }
+    }
+
+    /// The top of the RAM the CPU reaches directly, below the chips.
+    fn ram_top(self) -> u32 {
+        match self {
+            DriveModel::D1581 => 0x2000,
+            _ => 0x800,
+        }
+    }
+
+    /// The clocks the CPU may run at, the first its clock at reset.
+    pub fn clocks(self) -> Vec<u64> {
+        match self {
+            DriveModel::D1541 => vec![HZ],
+            DriveModel::D1571 => vec![HZ, HZ2],
+            DriveModel::D1581 => vec![HZ2],
         }
     }
 }
@@ -75,11 +104,13 @@ pub struct Track {
 }
 
 /// A disk: its tracks by `(side, halftrack)` (track `n` is halftrack `2n`), the spindle
-/// speed, the seed of the noise unwritten halftracks read and of weak cells, and the tab.
+/// speed and its wander (amplitude rpm, period s), the seed of the noise unwritten
+/// halftracks read and of weak cells, and the tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Disk {
     pub tracks: Vec<((u8, u8), Track)>,
     pub rpm: f64,
+    pub wander: (f64, f64),
     pub seed: u64,
     pub write_protect: bool,
 }
@@ -89,10 +120,22 @@ impl Default for Disk {
         Disk {
             tracks: Vec::new(),
             rpm: 300.0,
+            wander: (0.0, 1.0),
             seed: 0,
             write_protect: false,
         }
     }
+}
+
+/// How a run that watches the lines ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// A watched line changed.
+    Changed,
+    /// The cycle limit came first.
+    Limit,
+    /// A `call` returned.
+    Halted,
 }
 
 /// The trace a drive records while tracing, as packed little-endian records.
@@ -104,6 +147,8 @@ pub struct Trace {
     pub access: Vec<u8>,
     /// Each change of the lines this drive drives, with the bus as it then is ([`LINE_BYTES`]).
     pub lines: Vec<u8>,
+    /// The read chain's byte and SYNC records ([`mech::LOG_BYTES`]).
+    pub mech: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +157,7 @@ enum Region {
     Via1(u8),
     Via2(u8),
     Wd(u8),
+    Fdc(u8),
     Cia(u8),
     Open,
     Unmapped,
@@ -127,12 +173,29 @@ struct State {
     mech: Mech,
     cia: Cia,
     wd: Wd,
+    fdc: Box<wd1772::Wd>,
+    /// The PC of the instruction running, -1 between instructions.
+    pc: i64,
     wire: Option<Line>,
+    /// The drive's place among its bus's drives, for its private lines (`iec::SLOTS`).
+    slot: u32,
+    /// Whether it also holds copies of its own lines and its halt line.
+    own: bool,
     atn: bool,
     srq: bool,
     seen: u64,
     now: u64,
+    /// The lines it holds low, its acknowledge included.
     driven: u32,
+    /// The lines its core holds low on the wires, private ones included.
+    wired: u32,
+    /// The acknowledge gate's arming as last given to the wires.
+    armed: Option<bool>,
+    /// The wires the drive is on, for their version.
+    wires: *const Wires,
+    /// The wires' version at the last full sample and the cycle of the next ATN or SRQ
+    /// change it found: until either moves, a sample finds nothing new.
+    quiet: (u64, u64),
     irq: bool,
     next: u64,
     so_a: u64,
@@ -165,7 +228,13 @@ macro_rules! with_bytes {
 }
 
 impl State {
-    fn new(model: DriveModel, unit: u8, mem: *const FlatMemory, disk: Disk) -> Self {
+    fn new(
+        model: DriveModel,
+        unit: u8,
+        mem: *const FlatMemory,
+        disk: Disk,
+        fdc: wd1772::Wd,
+    ) -> Self {
         let tracks: BTreeMap<(u8, u8), Surface> = disk
             .tracks
             .into_iter()
@@ -195,12 +264,20 @@ impl State {
             mech: Mech::new(tracks, disk.rpm, disk.seed, disk.write_protect),
             cia: Cia::default(),
             wd: Wd::default(),
+            fdc: Box::new(fdc),
+            pc: -1,
             wire: None,
+            slot: 0,
+            own: false,
             atn: false,
             srq: true,
             seen: 0,
             now: 0,
             driven: 0,
+            wired: 0,
+            armed: None,
+            wires: std::ptr::null(),
+            quiet: (0, 0),
             irq: false,
             next: 0,
             so_a: NEVER,
@@ -208,6 +285,7 @@ impl State {
             cia_out: NEVER,
             trace: None,
         };
+        s.mech.wander = disk.wander;
         s.via1.init_ca1(false);
         s.outputs(0);
         s
@@ -220,6 +298,15 @@ impl State {
 
     fn is_1571(&self) -> bool {
         self.model == DriveModel::D1571
+    }
+
+    fn is_1581(&self) -> bool {
+        self.model == DriveModel::D1581
+    }
+
+    /// Whether the drive has a CIA on the bus.
+    fn has_cia(&self) -> bool {
+        self.model != DriveModel::D1541
     }
 
     fn decode(&self, a: u16) -> Region {
@@ -239,11 +326,22 @@ impl State {
                 0x6000..=0x7FFF => Region::Open,
                 _ => Region::Unmapped,
             },
+            DriveModel::D1581 => match a {
+                0..=0x1FFF => Region::Ram(a),
+                0x2000..=0x3FFF => Region::Open,
+                0x4000..=0x5FFF => Region::Cia(a as u8 & 15),
+                0x6000..=0x7FFF => Region::Fdc(a as u8 & 3),
+                _ => Region::Unmapped,
+            },
         }
     }
 
     fn fsdir(&self) -> bool {
-        self.is_1571() && self.via1.pa_out() & PA_FSDIR != 0
+        match self.model {
+            DriveModel::D1541 => false,
+            DriveModel::D1571 => self.via1.pa_out() & PA_FSDIR != 0,
+            DriveModel::D1581 => self.cia.port_pins(1) & CIA_PB_FSDIR != 0,
+        }
     }
 
     fn level(&self, line: u32, t: u64) -> bool {
@@ -253,60 +351,124 @@ impl State {
         }
     }
 
+    /// A port B read of `line` on cycle `t`, with the read jitter when `jitter` is set.
+    fn port_level(&self, line: u32, t: u64, jitter: bool) -> bool {
+        match self.wire {
+            Some(w) if jitter => w.level_jittered(line, t),
+            _ => self.level(line, t),
+        }
+    }
+
     fn bus_low(&self, t: u64) -> u8 {
         (0..IEC_LINES).fold(0, |m, l| m | (!self.level(l, t) as u8) << l)
     }
 
-    /// The first cycle in `(lo, hi]` from which `line` stays as it is on `hi`.
-    fn edge_at(&self, line: u32, mut lo: u64, mut hi: u64) -> u64 {
-        let now = self.level(line, hi);
-        while hi - lo > 1 {
-            let mid = lo + (hi - lo) / 2;
-            if self.level(line, mid) == now {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
-        hi
+    /// The next change of `line` the drive samples after cycle `after`, up to cycle `t`.
+    fn next_edge(&self, line: u32, after: u64, t: u64) -> Option<(u64, bool)> {
+        self.wire?.edge(line, after).filter(|e| e.0 <= t)
     }
 
-    /// Follow ATN (and on a 1571, SRQ) up to cycle `t`.
+    /// Follow ATN (and with a CIA, SRQ) up to cycle `t`, each change at the cycle whose
+    /// access first samples it; a change the host made behind the last sample counts on `t`.
     fn sample(&mut self, t: u64) {
         if t <= self.seen || self.wire.is_none() {
             return;
         }
+        // SAFETY: set with the wire by the bus that owns both.
+        let wires = unsafe { self.wires.as_ref() };
+        if wires.is_some_and(|w| w.version() == self.quiet.0 && t < self.quiet.1) {
+            self.seen = t;
+            return;
+        }
+        let mut atn = self.next_edge(ATN, self.seen, t);
+        let mut srq = if self.has_cia() {
+            self.next_edge(SRQ, self.seen, t)
+        } else {
+            None
+        };
+        loop {
+            match (atn, srq) {
+                (Some(a), s) if s.is_none_or(|s| a.0 <= s.0) => {
+                    self.atn_edge(a.0, !a.1);
+                    atn = self.next_edge(ATN, a.0, t);
+                }
+                (_, Some(s)) => {
+                    self.srq_edge(s.0, s.1);
+                    srq = self.next_edge(SRQ, s.0, t);
+                }
+                _ => break,
+            }
+        }
+        let late = (self.seen + 1).min(t);
         let atn = !self.level(ATN, t);
-        if atn != self.atn {
-            let e = self.edge_at(ATN, self.seen, t);
-            self.atn = atn;
+        self.atn_edge(late, atn);
+        if self.has_cia() {
+            let srq = self.level(SRQ, t);
+            self.srq_edge(late, srq);
+        }
+        self.seen = t;
+        if let Some(w) = wires {
+            let v = w.version();
+            let mut next = self
+                .wire
+                .and_then(|l| l.edge(ATN, t))
+                .map_or(NEVER, |e| e.0);
+            if self.has_cia() {
+                let srq = self
+                    .wire
+                    .and_then(|l| l.edge(SRQ, t))
+                    .map_or(NEVER, |e| e.0);
+                next = next.min(srq);
+            }
+            self.quiet = if w.version() == v { (v, next) } else { (0, 0) };
+        }
+    }
+
+    /// ATN asserted (`atn`) or released as sampled on cycle `e`.
+    fn atn_edge(&mut self, e: u64, atn: bool) {
+        if atn == self.atn {
+            return;
+        }
+        self.atn = atn;
+        if self.is_1581() {
+            if atn {
+                self.cia.settle(e);
+                self.cia.flag();
+            }
+        } else {
             self.via1.settle(e);
             let pins = self.via1_pa_pins();
             self.via1.set_ca1(atn, pins);
-            self.drive_iec(e);
-            self.refresh();
         }
-        if self.is_1571() {
-            let srq = self.level(SRQ, t);
-            if srq != self.srq {
-                let e = self.edge_at(SRQ, self.seen, t);
-                self.srq = srq;
-                if srq && !self.fsdir() {
-                    self.cia.settle(e);
-                    let sp = self.level(DATA, e);
-                    self.cia.edge(sp);
-                    self.refresh();
-                }
-            }
-        }
-        self.seen = t;
+        self.drive_iec(e);
+        self.refresh();
     }
 
-    /// The lines VIA1, the ATN acknowledge gate and the 6526 hold low on cycle `t`, driven.
-    fn drive_iec(&mut self, t: u64) {
-        let pb = self.via1.pb_out();
+    /// SRQ high (`high`) or low as sampled on cycle `e`: a rise shifts DATA into the serial
+    /// port while it is an input.
+    fn srq_edge(&mut self, e: u64, high: bool) {
+        if high == self.srq {
+            return;
+        }
+        self.srq = high;
+        if high && !self.fsdir() {
+            self.cia.settle(e);
+            let sp = self.level(DATA, e);
+            self.cia.edge(sp);
+            self.refresh();
+        }
+    }
+
+    /// The lines VIA1 (or the 8520) and the 6526's serial port hold low, and whether port B
+    /// sets ATNA.
+    fn port_low(&self, t: u64) -> (u32, bool) {
+        let pb = if self.is_1581() {
+            self.cia.port_pins(1)
+        } else {
+            self.via1.pb_out()
+        };
         let mut low = 0u32;
-        if pb & PB_DATA_OUT != 0 || self.atn != (pb & PB_ATNA != 0) {
+        if pb & PB_DATA_OUT != 0 {
             low |= 1 << DATA;
         }
         if pb & PB_CLK_OUT != 0 {
@@ -316,16 +478,54 @@ impl State {
             let (cnt, sp) = self.cia.levels(t);
             low |= (!cnt as u32) << SRQ | (!sp as u32) << DATA;
         }
-        let changed = low ^ self.driven;
-        if changed == 0 {
-            return;
-        }
-        self.driven = low;
+        (low, pb & PB_ATNA != 0)
+    }
+
+    /// The lines VIA1, the ATN acknowledge gate and the 6526 hold low on cycle `t`, driven.
+    ///
+    /// On the wires the acknowledge is a gate on DATA: the 1541 and 1571's follows ATN armed
+    /// by ATNA, the 1581's follows its [`iec::ACK`] line, which the host and ATNA hold.
+    fn drive_iec(&mut self, t: u64) {
+        let (low, atna) = self.port_low(t);
+        let ack = if self.is_1581() {
+            atna && self.atn
+        } else {
+            self.atn != atna
+        };
         if let Some(w) = self.wire {
-            for line in (0..IEC_LINES).filter(|l| changed >> l & 1 != 0) {
-                w.drive(line, low >> line & 1 != 0, t);
+            let mut wired = low;
+            if self.own {
+                wired |= iec::own_mask(self.slot, low) & !(1 << iec::halt(self.slot));
+            }
+            if self.is_1581() && !atna {
+                wired |= 1 << (iec::ACK + self.slot);
+            }
+            let changed = wired ^ self.wired;
+            self.wired = wired;
+            let mut m = changed;
+            while m != 0 {
+                let line = m.trailing_zeros();
+                w.drive(line, wired >> line & 1 != 0, t);
+                m &= m - 1;
+            }
+            let (input, arm) = if self.is_1581() {
+                (iec::ACK + self.slot, true)
+            } else {
+                (ATN, atna)
+            };
+            if self.armed != Some(arm) {
+                w.gate(DATA, input, arm, t);
+                if self.own {
+                    w.gate(iec::own(self.slot, DATA), input, arm, t);
+                }
+                self.armed = Some(arm);
             }
         }
+        let driven = low | (ack as u32) << DATA;
+        if driven == self.driven {
+            return;
+        }
+        self.driven = driven;
         let mask = if self.trace.is_some() {
             self.bus_low(t)
         } else {
@@ -337,6 +537,13 @@ impl State {
         }
     }
 
+    /// Drive the halt line low (`halted`) from cycle `t`, when the drive holds its own lines.
+    fn drive_halt(&mut self, halted: bool, t: u64) {
+        if let (Some(w), true) = (self.wire, self.own) {
+            w.drive(iec::halt(self.slot), halted, t);
+        }
+    }
+
     fn via1_pa_pins(&self) -> u8 {
         if self.is_1571() && self.mech.halftrack <= SENSOR_EDGE {
             !PA_TRK0
@@ -345,16 +552,47 @@ impl State {
         }
     }
 
-    fn via1_pb_pins(&self, t: u64) -> u8 {
+    /// VIA1 port B's inputs on cycle `t`, the bus read with the jitter when `jitter`.
+    fn via1_pb_pins(&self, t: u64, jitter: bool) -> u8 {
         let mut v = 0x1A | (self.unit.wrapping_sub(8) & 3) << 5;
-        if !self.level(DATA, t) {
+        if !self.port_level(DATA, t, jitter) {
             v |= 0x01;
         }
-        if !self.level(CLK, t) {
+        if !self.port_level(CLK, t, jitter) {
             v |= 0x04;
         }
         if self.atn {
             v |= 0x80;
+        }
+        v
+    }
+
+    /// The 1581's CIA port inputs on cycle `t`: port A the unit switches, /RDY and
+    /// /DISK CHNG; port B the bus and write protect.
+    fn cia_pins(&mut self, reg: u8, t: u64) -> u8 {
+        match reg {
+            0 => self.fdc.inputs(t as i64, self.unit_pins()),
+            _ => self.cia_pb_pins(t, true),
+        }
+    }
+
+    fn unit_pins(&self) -> u8 {
+        0xE7 | (self.unit.wrapping_sub(8) & 3) << 3
+    }
+
+    fn cia_pb_pins(&self, t: u64, jitter: bool) -> u8 {
+        let mut v = 0x3A;
+        if !self.port_level(DATA, t, jitter) {
+            v |= CIA_PB_DATA_IN;
+        }
+        if !self.port_level(CLK, t, jitter) {
+            v |= CIA_PB_CLK_IN;
+        }
+        if self.atn {
+            v |= CIA_PB_ATN_IN;
+        }
+        if self.fdc.w.wp == 0 {
+            v |= CIA_PB_WPRT;
         }
         v
     }
@@ -365,6 +603,13 @@ impl State {
 
     /// The mechanism, the head side and the bus follow the chips' outputs on cycle `t`.
     fn outputs(&mut self, t: u64) {
+        if self.is_1581() {
+            self.fdc.control(t as i64, self.cia.port_pins(0));
+            self.drive_iec(t);
+            self.cia_out = self.cia.next_change(t);
+            self.refresh();
+            return;
+        }
         let pins = self.via2.pb_out();
         let writing = !self.via2.cb2_out();
         let side = if self.is_1571() {
@@ -387,7 +632,35 @@ impl State {
         self.refresh();
     }
 
+    /// The 1571's clock follows VIA1 PA5 from the cycle after `t`.
+    fn clock(&mut self, t: u64) {
+        let hz = if self.via1.pa_out() & PA_FAST != 0 {
+            HZ2
+        } else {
+            HZ
+        };
+        self.set_clock(t + 1, hz);
+    }
+
+    fn set_clock(&mut self, from: u64, hz: u64) {
+        if self.mech.clock.hz(from) == hz {
+            return;
+        }
+        self.mech_update(from.saturating_sub(1).max(self.mech.clock.c0));
+        self.mech.clock.set(from, hz);
+        if let Some(w) = self.wire {
+            w.clock(hz, from);
+        }
+        self.mech_update(from.saturating_sub(1).max(self.mech.clock.c0));
+        self.refresh();
+    }
+
     fn refresh(&mut self) {
+        if self.is_1581() {
+            self.irq = self.cia.irq();
+            self.next = self.cia.next_event().min(self.cia_out);
+            return;
+        }
         self.irq = self.via1.irq() || self.via2.irq() || (self.is_1571() && self.cia.irq());
         let mut next = self.via1.next_event().min(self.via2.next_event());
         if self.mech.motor() {
@@ -414,7 +687,7 @@ impl State {
         if self.mech.motor() && t >= self.mech.due {
             self.mech_update(t);
         }
-        if self.is_1571() {
+        if self.has_cia() {
             self.cia_outputs(t);
             self.cia.settle(t);
         }
@@ -440,7 +713,7 @@ impl State {
     fn flush(&mut self, t: u64) {
         if t > self.now {
             self.sample(t);
-            if self.is_1571() {
+            if self.has_cia() {
                 self.cia_outputs(t);
             }
         }
@@ -453,7 +726,7 @@ impl State {
             Region::Via1(r) => {
                 self.sample(t);
                 let pins = match r {
-                    0 => self.via1_pb_pins(t),
+                    0 => self.via1_pb_pins(t, true),
                     _ => self.via1_pa_pins(),
                 };
                 self.via1.read(r, t, pins)
@@ -466,10 +739,17 @@ impl State {
                 };
                 self.via2.read(r, t, pins)
             }
-            Region::Wd(r) => self.wd.read(r, self.mech.index(t, INDEX_FRACTION)),
+            Region::Wd(r) => self.wd.read(r, self.mech.index(t, INDEX_FRACTION), self.pc),
+            Region::Fdc(r) => self.fdc.read(r, t as i64, self.pc),
             Region::Cia(r) => {
                 self.cia_outputs(t);
-                self.cia.read(r, t)
+                self.sample(t);
+                if self.is_1581() && r < 2 {
+                    let pins = self.cia_pins(r, t);
+                    self.cia.port_in(r, pins)
+                } else {
+                    self.cia.read(r, t)
+                }
             }
             Region::Open => (addr >> 8) as u8,
             Region::Unmapped => 0,
@@ -487,15 +767,25 @@ impl State {
                 self.sample(t);
                 self.via1.write(r, v, t);
                 self.outputs(t);
+                if self.is_1571() && matches!(r, 1 | 3 | 15) {
+                    self.clock(t);
+                }
             }
             Region::Via2(r) => {
                 self.mech_update(t);
                 self.via2.write(r, v, t);
+                match r {
+                    1 | 15 => (self.mech.written, self.mech.armed) = (true, self.mech.writing),
+                    12 => self.mech.armed = false,
+                    _ => {}
+                }
                 self.outputs(t);
             }
-            Region::Wd(r) => self.wd.write(r, v),
+            Region::Wd(r) => self.wd.write(r, v, self.pc),
+            Region::Fdc(r) => self.fdc.write(r, v, t as i64, self.pc),
             Region::Cia(r) => {
                 self.cia_outputs(t);
+                self.sample(t);
                 self.cia.write(r, v, t);
                 self.outputs(t);
             }
@@ -519,7 +809,7 @@ impl State {
             Region::Ram(a) => self.mem().ram(a),
             Region::Via1(r) => {
                 let pins = match r {
-                    0 => self.via1_pb_pins(t),
+                    0 => self.via1_pb_pins(t, false),
                     _ => self.via1_pa_pins(),
                 };
                 self.via1.peek(r, t, pins)
@@ -531,7 +821,15 @@ impl State {
                 };
                 self.via2.peek(r, t, pins)
             }
-            Region::Wd(r) => self.wd.read(r, self.mech.index(t, INDEX_FRACTION)),
+            Region::Wd(r) => self.wd.peek(r, self.mech.index(t, INDEX_FRACTION)),
+            Region::Fdc(r) => self.fdc.peek(r, t as i64),
+            Region::Cia(r) if self.is_1581() && r < 2 => {
+                let pins = match r {
+                    0 => self.fdc.peek_inputs(t as i64, self.unit_pins()),
+                    _ => self.cia_pb_pins(t, false),
+                };
+                self.cia.port_in(r, pins)
+            }
             Region::Cia(r) => self.cia.peek(r, t),
             Region::Open => (addr >> 8) as u8,
             Region::Unmapped => 0,
@@ -541,10 +839,16 @@ impl State {
     fn reset(&mut self, t: u64) {
         self.via1.reset(t);
         self.via2.reset(t);
-        if self.is_1571() {
+        if self.has_cia() {
             self.cia.reset(t);
         }
-        self.wd.write(0, FORCE);
+        self.wd.write(0, FORCE, -1);
+        if self.is_1581() {
+            self.fdc.write(0, FORCE, t as i64, -1);
+        }
+        if self.is_1571() {
+            self.set_clock(t, HZ);
+        }
         (self.so_a, self.so_b) = (NEVER, NEVER);
         self.outputs(t);
     }
@@ -558,11 +862,21 @@ impl State {
         self.via1.init_ca1(self.atn);
         self.srq = self.level(SRQ, t);
         self.driven = 0;
+        self.wired = 0;
+        self.armed = None;
         self.drive_iec(t);
     }
 
-    const SAVE_LEN: usize =
-        2 * Via::SAVE_LEN + Mech::SAVE_LEN + Cia::SAVE_LEN + Wd::SAVE_LEN + 3 + 8 * 6 + 4;
+    const SAVE_LEN: usize = 2 * Via::SAVE_LEN
+        + Mech::SAVE_LEN
+        + Cia::SAVE_LEN
+        + Wd::SAVE_LEN
+        + wd1772::Wd::SAVE_LEN
+        + 3
+        + 8 * 6
+        + 4
+        + 4
+        + 1;
 
     fn save(&self, out: &mut Vec<u8>) {
         self.via1.save(out);
@@ -570,6 +884,7 @@ impl State {
         self.mech.save(out);
         self.cia.save(out);
         self.wd.save(out);
+        self.fdc.save(out);
         [self.atn, self.srq, self.irq].put(out);
         [
             self.seen,
@@ -581,14 +896,18 @@ impl State {
         ]
         .put(out);
         self.driven.put(out);
+        self.wired.put(out);
+        self.armed.map_or(2u8, u8::from).put(out);
     }
 
     fn load(&mut self, r: &mut &[u8]) {
+        self.quiet = (0, 0);
         self.via1.load(r);
         self.via2.load(r);
         self.mech.load(r);
         self.cia.load(r);
         self.wd.load(r);
+        self.fdc.load(r);
         [self.atn, self.srq, self.irq] = Wire::take(r);
         [
             self.seen,
@@ -599,6 +918,11 @@ impl State {
             self.cia_out,
         ] = Wire::take(r);
         self.driven = u32::take(r);
+        self.wired = u32::take(r);
+        self.armed = match u8::take(r) {
+            2 => None,
+            a => Some(a != 0),
+        };
     }
 }
 
@@ -680,10 +1004,10 @@ impl Drop for Drive {
     }
 }
 
-/// `[lo, hi)` spans of `0x0800..0x8000` not covered by `holes`.
-fn device_ranges(holes: &[(u16, u32)]) -> Vec<(u32, u32)> {
+/// `[lo, hi)` spans of `top..0x8000` not covered by `holes`.
+fn device_ranges(top: u32, holes: &[(u16, u32)]) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
-    let mut lo = 0x0800u32;
+    let mut lo = top;
     let mut cuts: Vec<(u32, u32)> = holes.iter().map(|&(l, h)| (l as u32, h)).collect();
     cuts.sort();
     for (l, h) in cuts {
@@ -722,6 +1046,20 @@ impl Drive {
         disk: Option<Disk>,
         expansion: &[(u16, u16)],
     ) -> Result<Self, String> {
+        Self::with_media(model, rom, unit, disk, None, WdConfig::default(), expansion)
+    }
+
+    /// As [`Drive::with_expansion`], a 1581 holding `mfm` (or none) with its WD1772 tuned
+    /// by `cfg`.
+    pub fn with_media(
+        model: DriveModel,
+        rom: &[u8],
+        unit: u8,
+        disk: Option<Disk>,
+        mfm: Option<MfmDisk>,
+        cfg: WdConfig,
+        expansion: &[(u16, u16)],
+    ) -> Result<Self, String> {
         if rom.len() != model.rom_size() {
             return Err(format!(
                 "a {model:?} ROM is {} bytes, not {}",
@@ -732,10 +1070,11 @@ impl Drive {
         if !(8..=11).contains(&unit) {
             return Err(format!("unit {unit} is not 8 to 11"));
         }
-        let mut ram = vec![(0u16, 0x800u32)];
+        let top = model.ram_top();
+        let mut ram = vec![(0u16, top)];
         for &(lo, hi) in expansion {
             let hi = if hi == 0 { 0x10000 } else { hi as u32 };
-            if lo as u32 >= hi || ((lo as u32) < 0x800) {
+            if lo as u32 >= hi || ((lo as u32) < top) {
                 return Err(format!(
                     "expansion ${lo:04X}-${hi:04X} is empty or over RAM"
                 ));
@@ -749,6 +1088,13 @@ impl Drive {
         if !(disk.rpm.is_finite() && disk.rpm > 0.0) {
             return Err(format!("{} rpm", disk.rpm));
         }
+        if !(disk.wander.0.is_finite() && disk.wander.1.is_finite() && disk.wander.1 > 0.0) {
+            return Err(format!("wander {:?}", disk.wander));
+        }
+        if mfm.is_some() && model != DriveModel::D1581 {
+            return Err(format!("a {model:?} takes no MFM disk"));
+        }
+        let fdc = wd1772::Wd::new(cfg, mfm, true)?;
         let mem = Box::into_raw(Box::new(FlatMemory::new()));
         // SAFETY: just made, owned by the drive from here on.
         let m = unsafe { &*mem };
@@ -761,11 +1107,11 @@ impl Drive {
             let off = (at as usize) & (size - 1);
             m.set_page(page, Some(&rom[off..off + 0x1000]));
         }
-        let st = Box::into_raw(Box::new(State::new(model, unit, mem, disk)));
+        let st = Box::into_raw(Box::new(State::new(model, unit, mem, disk, fdc)));
         let template = export(
             DriveDev(st),
             &[PartSpec {
-                ranges: device_ranges(&ram[1..]),
+                ranges: device_ranges(top, &ram[1..]),
                 ..PartSpec::default()
             }],
             State::SAVE_LEN as u32,
@@ -835,11 +1181,86 @@ impl Drive {
     pub fn disconnect(&mut self) {
         // SAFETY: a null handle detaches.
         unsafe { self.machine.attach(std::ptr::null(), 0) };
+        self.st_mut().wires = std::ptr::null();
     }
 
     /// Run alone, off any wires, to the first instruction boundary at or past `cycles`.
     pub fn run_to(&mut self, cycles: u64) -> u64 {
         DriveCore { d: self, index: 0 }.run_loop(cycles, None)
+    }
+
+    /// Attach the drive to `wires` as core `index` in bus slot `slot` (`iec::SLOTS`), its
+    /// lines driven as they stand; with `own` it also holds copies of its own lines and its
+    /// halt line.
+    pub fn connect_slot(&mut self, wires: &Wires, index: u32, slot: u32, own: bool) {
+        wires.connect(index, &mut self.machine);
+        let t = self.cpu.cycles;
+        let hz = self.hz();
+        if hz != self.model.clocks()[0] {
+            let _ = wires.set_clock(index, hz, t);
+        }
+        let halted = self.halted;
+        let s = self.st_mut();
+        (s.slot, s.own, s.wires, s.quiet) = (slot, own, wires, (0, 0));
+        s.attach(t);
+        s.drive_halt(halted, t);
+    }
+
+    /// Halt or resume the CPU, its halt line following from cycle `t`.
+    fn halt_at(&mut self, halted: bool, t: u64) {
+        if halted != self.halted {
+            self.halted = halted;
+            self.st_mut().drive_halt(halted, t);
+        }
+    }
+
+    /// The CPU's clock in Hz from its next instruction on.
+    pub fn hz(&self) -> u64 {
+        match self.model {
+            DriveModel::D1541 => HZ,
+            DriveModel::D1571 => self.st().mech.clock.hz(self.cpu.cycles + 1),
+            DriveModel::D1581 => HZ2,
+        }
+    }
+
+    /// The disk mechanism of a 1541 or 1571.
+    pub fn mech(&self) -> &Mech {
+        &self.st().mech
+    }
+
+    pub fn mech_mut(&mut self) -> &mut Mech {
+        &mut self.st_mut().mech
+    }
+
+    /// The 1581's WD1772 and mechanism.
+    pub fn fdc(&self) -> &wd1772::Wd {
+        &self.st().fdc
+    }
+
+    pub fn fdc_mut(&mut self) -> &mut wd1772::Wd {
+        let t = self.cpu.cycles as i64;
+        let s = self.st_mut();
+        s.fdc.sync(t);
+        &mut s.fdc
+    }
+
+    /// The 1571's WD1770 registers.
+    pub fn wd1770(&self) -> &Wd {
+        &self.st().wd
+    }
+
+    /// Put `disk` in the 1581 (`None`: eject), /DISK CHNG latching when `changed`.
+    pub fn insert(&mut self, disk: Option<MfmDisk>, changed: bool) -> Result<(), String> {
+        if self.model != DriveModel::D1581 {
+            return Err(format!("a {:?} takes no MFM disk", self.model));
+        }
+        let t = self.cpu.cycles as i64;
+        self.st_mut().fdc.insert(disk, t, changed)
+    }
+
+    /// The 1581's disk as it now is, if any.
+    pub fn mfm_disk(&self) -> Option<MfmDisk> {
+        self.st().fdc.disk()
     }
 
     /// RESET: the CPU from the reset vector, the cycle count kept; the VIAs, 6526 and WD1770
@@ -851,7 +1272,7 @@ impl Drive {
         let mem = unsafe { &*self.mem };
         self.cpu.reset(&mut mem.bus(&mut NoHooks), None);
         self.cpu.cycles = t;
-        self.halted = false;
+        self.halt_at(false, t);
         self.calling = false;
     }
 
@@ -863,7 +1284,8 @@ impl Drive {
         self.mem().set_ram(0x1FE, ret as u8);
         self.cpu.sp = 0xFD;
         self.cpu.pc = addr;
-        self.halted = false;
+        let t = self.cpu.cycles;
+        self.halt_at(false, t);
         self.calling = true;
     }
 
@@ -873,7 +1295,8 @@ impl Drive {
     }
 
     pub fn set_halted(&mut self, halted: bool) {
-        self.halted = halted;
+        let t = self.cpu.cycles;
+        self.halt_at(halted, t);
     }
 
     /// The byte at `addr` as the CPU would read it, changing nothing.
@@ -913,21 +1336,32 @@ impl Drive {
         self.st().driven
     }
 
+    /// Whether it records a [`Trace`].
+    pub fn tracing(&self) -> bool {
+        self.st().trace.is_some()
+    }
+
     /// Record a [`Trace`] from now (`true`) or stop.
     pub fn set_trace(&mut self, on: bool) {
         let s = self.st_mut();
         if on != s.trace.is_some() {
             s.trace = on.then(Box::default);
+            s.mech.log = on.then(Vec::new);
         }
     }
 
     /// The trace since last taken.
     pub fn take_trace(&mut self) -> Trace {
-        self.st_mut()
+        let s = self.st_mut();
+        let mut t = s
             .trace
             .as_mut()
             .map(|t| std::mem::take(&mut **t))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(log) = s.mech.log.as_mut() {
+            t.mech = std::mem::take(log);
+        }
+        t
     }
 
     /// The disk as it now is: the tracks given and those written.
@@ -949,6 +1383,7 @@ impl Drive {
                 })
                 .collect(),
             rpm: m.rpm,
+            wander: m.wander,
             seed: m.seed,
             write_protect: m.write_protect,
         }
@@ -986,6 +1421,7 @@ impl Drive {
                 );
             }
         }
+        self.st().fdc.save_tracks(&mut out);
         out
     }
 
@@ -1044,6 +1480,7 @@ impl Drive {
                 },
             );
         }
+        let mfm = wd1772::Wd::load_tracks(&mut r)?;
         if !r.is_empty() {
             return Err("a drive state with bytes left over");
         }
@@ -1055,7 +1492,9 @@ impl Drive {
             }
         }
         self.machine.load(dev);
-        self.st_mut().mech.tracks = tracks;
+        let s = self.st_mut();
+        s.mech.tracks = tracks;
+        s.fdc.tracks = mfm;
         self.cpu = cpu;
         (self.halted, self.calling) = (halted, calling);
         Ok(())
@@ -1063,19 +1502,14 @@ impl Drive {
 }
 
 impl Peer for Drive {
-    /// The 1541's clock; the 1571's two, though it stays at the first.
+    /// The 1541's clock, the 1571's two and the 1581's.
     fn clocks(&self) -> Vec<u64> {
-        match self.model {
-            DriveModel::D1541 => vec![HZ],
-            DriveModel::D1571 => vec![HZ, 2 * HZ],
-        }
+        self.model.clocks()
     }
 
     /// Attach the drive to `wires` as core `index`, its lines driven as they stand.
     fn connect(&mut self, wires: &Wires, index: u32) {
-        wires.connect(index, &mut self.machine);
-        let t = self.cpu.cycles;
-        self.st_mut().attach(t);
+        self.connect_slot(wires, index, index - 1, false);
     }
 
     fn core(&mut self, index: u32) -> Box<dyn Core + '_> {
@@ -1122,21 +1556,28 @@ impl DriveCore<'_> {
                 tr.inst.extend(cpu.pc.to_le_bytes());
                 tr.inst.extend([cpu.a, cpu.x, cpu.y, cpu.sp, cpu.p()]);
             }
+            // SAFETY: between instructions nothing else holds the state.
+            unsafe { (*st).pc = cpu.pc as i64 };
             cpu.step(&mut dev);
             if d.calling && cpu.pc == RETURN_TRAP {
                 d.halted = true;
                 d.calling = false;
+                // SAFETY: as above.
+                unsafe { (*st).drive_halt(true, cpu.cycles - 1) };
             }
         }
         // SAFETY: the run is over.
-        unsafe { (*st).flush(cpu.cycles.saturating_sub(1)) };
+        unsafe {
+            (*st).pc = -1;
+            (*st).flush(cpu.cycles.saturating_sub(1));
+        }
         cpu.cycles
     }
 }
 
 impl Core for DriveCore<'_> {
     fn hz(&self) -> u64 {
-        HZ
+        self.d.hz()
     }
 
     fn cycles(&self) -> u64 {

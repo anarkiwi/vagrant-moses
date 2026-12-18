@@ -385,6 +385,10 @@ class Machine(Bus, Inputs):
         """Disk drives run on the native machine only (``vagrant_moses.drive.attach``)."""
         raise NotImplementedError("disk drives need the native backend")
 
+    def set_bus(self, rise_us: float = 0.0):
+        """The serial bus's rise time: native machine only (``docs/drives.md``)."""
+        raise NotImplementedError("disk drives need the native backend")
+
     @staticmethod
     def from_vsf(data, ram, regs, roms=None, sids=None, backend=None):
         """A machine resumed from VICE snapshot ``data`` (:func:`~vagrant_moses.vsf.machine`):
@@ -744,9 +748,10 @@ class Machine(Bus, Inputs):
             mpu.p = (mpu.p & 0x7D) | (value & 0x80) | (0 if value else 0x02)
             mpu.pc = (mpu.pc + 2) & 0xFFFF
 
-    def run(self, limit: int) -> None:
+    def run(self, limit: int, boundary: bool = False) -> None:
         """Run the CPU and the chips up to cycle ``limit``, or until something sets ``stop``
-        (the run then ends after the cycle that set it)."""
+        (the run then ends after the cycle that set it); ``boundary`` runs on to the first
+        decode at or after ``limit``, the CPU at an instruction boundary."""
         if self._running:
             raise RuntimeError("the machine is already running")
         self.stop = False
@@ -757,6 +762,10 @@ class Machine(Bus, Inputs):
                 if self.moved():
                     self._decode()
             self._run(limit)
+            while boundary and not (self.idx == 0 and self.t >= limit):
+                if self.jammed or self.stop:
+                    break
+                self._run(self.t + 1)
         finally:
             self._obs, self._running = None, False
 

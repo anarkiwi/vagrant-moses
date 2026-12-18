@@ -1,11 +1,16 @@
-//! `vagrant_moses._core.Drive`: a 1541 or 1571 on its own wires with the host end of the
-//! bus (`moses_core::drive::standalone`), for `vagrant_moses.drive`.
+//! `vagrant_moses._core.Drive`: a 1541, 1571 or 1581 on its own wires with the host end of
+//! the bus (`moses_core::drive::standalone`), for `vagrant_moses.drive`.
 
-use moses_core::drive::standalone::Standalone;
-use moses_core::drive::{Disk, Drive as Inner, DriveModel, Track};
+use std::cell::{RefCell, RefMut};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use moses_core::drive::standalone::{Standalone, TICKS_US};
+use moses_core::drive::wd1772::{self, MfmDisk};
+use moses_core::drive::{Disk, Drive as Inner, DriveModel, Stop, Track, WdConfig};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict};
 
 /// `(side, halftrack, cells, weak)` as Python passes a track.
 pub type TrackArg<'py> = (u8, u8, Bound<'py, PyBytes>, Bound<'py, PyBytes>);
@@ -15,89 +20,450 @@ pub type DiskOut<'py> = (
     f64,
     u64,
     bool,
+    (f64, f64),
+);
+/// `(tracks, rpm, index_fraction, seed, write_protect)` of an MFM disk, each track
+/// `(cylinder, head, data, flags)`.
+pub type MfmArg<'py> = (Vec<TrackArg<'py>>, f64, f64, u64, bool);
+pub type MfmOut<'py> = (
+    Vec<(u8, u8, Bound<'py, PyBytes>, Bound<'py, PyBytes>)>,
+    f64,
+    f64,
+    u64,
+    bool,
 );
 
 pub fn model_of(name: &str) -> PyResult<DriveModel> {
     match name {
         "1541" => Ok(DriveModel::D1541),
         "1571" => Ok(DriveModel::D1571),
+        "1581" => Ok(DriveModel::D1581),
         _ => Err(PyValueError::new_err(format!(
             "unknown drive model {name:?}"
         ))),
     }
 }
 
+/// A drive on a standalone bus: the bus, shared with the drives joined to it, and its place.
 #[pyclass(module = "vagrant_moses._core", name = "Drive", unsendable)]
 pub struct Drive {
-    s: Standalone,
+    s: Rc<RefCell<Option<Standalone>>>,
+    i: usize,
 }
 
 impl Drive {
-    fn inner(&mut self) -> &mut Inner {
-        &mut self.s.drive
+    fn bus(&self) -> RefMut<'_, Standalone> {
+        RefMut::map(self.s.borrow_mut(), |s| s.as_mut().expect("a bus"))
+    }
+
+    fn inner(&self) -> RefMut<'_, Inner> {
+        let i = self.i;
+        RefMut::map(self.bus(), |s| &mut s.drives[i])
+    }
+}
+
+/// Microseconds as ticks of a standalone bus, rounded.
+fn tick_of(us: f64) -> PyResult<u64> {
+    if !(us.is_finite() && us >= 0.0) {
+        return Err(PyValueError::new_err(format!("a time of {us} us")));
+    }
+    Ok((us * TICKS_US).round() as u64)
+}
+
+/// The media and tunables a drive is built with beyond its model, ROM and unit.
+#[derive(Default)]
+pub struct MediaArgs<'py> {
+    pub tracks: Option<Vec<TrackArg<'py>>>,
+    pub rpm: Option<f64>,
+    pub seed: Option<u64>,
+    pub write_protect: Option<bool>,
+    pub wander: Option<(f64, f64)>,
+    pub mfm: Option<MfmArg<'py>>,
+    pub wd: Option<HashMap<String, i64>>,
+}
+
+fn item<'py, T: for<'a> FromPyObject<'a, 'py>>(
+    d: &Bound<'py, PyDict>,
+    k: &str,
+) -> PyResult<Option<T>> {
+    match d.get_item(k)? {
+        Some(v) if !v.is_none() => Ok(Some(v.extract().map_err(Into::into)?)),
+        _ => Ok(None),
+    }
+}
+
+impl<'py> MediaArgs<'py> {
+    fn from_dict(d: &Bound<'py, PyDict>) -> PyResult<Self> {
+        Ok(MediaArgs {
+            tracks: item(d, "tracks")?,
+            rpm: item(d, "rpm")?,
+            seed: item(d, "seed")?,
+            write_protect: item(d, "write_protect")?,
+            wander: item(d, "wander")?,
+            mfm: item(d, "mfm")?,
+            wd: item(d, "wd")?,
+        })
+    }
+}
+
+/// A drive of `model` with `media`.
+pub fn build<'py>(
+    model: &str,
+    rom: &[u8],
+    unit: u8,
+    media: &Bound<'py, PyDict>,
+    expansion: &[(u16, u16)],
+) -> PyResult<Inner> {
+    let m = MediaArgs::from_dict(media)?;
+    let disk = m.tracks.map(|ts| Disk {
+        tracks: ts.iter().map(gcr_track).collect(),
+        rpm: m.rpm.unwrap_or(300.0),
+        wander: m.wander.unwrap_or((0.0, 1.0)),
+        seed: m.seed.unwrap_or(0),
+        write_protect: m.write_protect.unwrap_or(false),
+    });
+    let cfg = wd_config(m.wd.unwrap_or_default())?;
+    Inner::with_media(
+        model_of(model)?,
+        rom,
+        unit,
+        disk,
+        m.mfm.map(mfm_in),
+        cfg,
+        expansion,
+    )
+    .map_err(PyValueError::new_err)
+}
+
+fn gcr_track((side, ht, cells, weak): &TrackArg<'_>) -> ((u8, u8), Track) {
+    let track = Track {
+        cells: cells.as_bytes().to_vec(),
+        weak: weak.as_bytes().to_vec(),
+    };
+    ((*side, *ht), track)
+}
+
+fn wd_config(kw: HashMap<String, i64>) -> PyResult<WdConfig> {
+    let mut c = WdConfig::default();
+    for (k, v) in kw {
+        match k.as_str() {
+            "chip" => c.chip = (v == 1770) as i64,
+            "spinup" => c.spinup = v,
+            "force_busy" => c.force_busy = v,
+            "drq_lead" => c.drq_lead = v,
+            "drq_window" => c.drq_window = v,
+            "tr00" => c.tr00 = v,
+            "outer_stop" => c.stops.0 = v,
+            "inner_stop" => c.stops.1 = v,
+            "busy_min" => c.busy_min = v,
+            "ra_tail" => c.ra_tail = v,
+            _ => return Err(PyValueError::new_err(format!("no WD1772 setting {k:?}"))),
+        }
+    }
+    Ok(c)
+}
+
+pub fn mfm_in((tracks, rpm, index_fraction, seed, write_protect): MfmArg<'_>) -> MfmDisk {
+    MfmDisk {
+        tracks: tracks
+            .iter()
+            .map(|(c, h, d, f)| ((*c, *h), (d.as_bytes().to_vec(), f.as_bytes().to_vec())))
+            .collect(),
+        rpm,
+        index_fraction,
+        seed,
+        write_protect,
+    }
+}
+
+pub fn mfm_out<'py>(py: Python<'py>, d: Option<MfmDisk>) -> Option<MfmOut<'py>> {
+    d.map(|d| {
+        let tracks = d
+            .tracks
+            .iter()
+            .map(|((c, h), (data, flags))| {
+                (*c, *h, PyBytes::new(py, data), PyBytes::new(py, flags))
+            })
+            .collect();
+        (tracks, d.rpm, d.index_fraction, d.seed, d.write_protect)
+    })
+}
+
+/// The 1581 WD1772's registers and counters by name, its events run to the drive's cycle.
+pub fn wd_stats<'py>(py: Python<'py>, d: &mut Inner) -> PyResult<Bound<'py, PyDict>> {
+    let w = &d.fdc_mut().w;
+    let out = PyDict::new(py);
+    for (k, v) in [
+        ("cylinder", w.cyl),
+        ("head", w.head),
+        ("track", w.trk),
+        ("sector", w.sec),
+        ("data", w.dat),
+        ("status", w.stat),
+        ("command", w.cmd),
+        ("busy", (w.stat & wd1772::BUSY != 0) as i64),
+        ("motor", w.motor),
+        ("write_protect", w.wp),
+        ("changed", w.chg),
+        ("pulses", w.pulses),
+        ("bumps", w.bumps),
+        ("inner_stops", w.inner),
+        ("violations", w.viol),
+        ("early", w.early),
+        ("drq_slack", w.slack),
+        ("drq_wait", w.wait),
+    ] {
+        out.set_item(k, v)?;
+    }
+    Ok(out)
+}
+
+/// The 1541/1571 mechanism's counters by name.
+pub fn mech_stats<'py>(py: Python<'py>, d: &Inner) -> PyResult<Bound<'py, PyDict>> {
+    let m = d.mech();
+    let out = PyDict::new(py);
+    out.set_item("bumps", m.bumps)?;
+    out.set_item("inner_stops", m.inner_stops)?;
+    out.set_item("underruns", m.underruns)?;
+    out.set_item("writing", m.writing)?;
+    out.set_item("wd_violations", d.wd1770().violations)?;
+    Ok(out)
+}
+
+pub fn stop_name(s: Stop) -> &'static str {
+    match s {
+        Stop::Changed => "changed",
+        Stop::Limit => "limit",
+        Stop::Halted => "halted",
     }
 }
 
 #[pymethods]
 impl Drive {
     #[new]
-    #[pyo3(signature = (model, rom, unit=8, tracks=None, rpm=300.0, seed=0, write_protect=false, expansion=Vec::new(), trace=false))]
+    #[pyo3(signature = (model, rom, unit=8, media=None, expansion=Vec::new(), trace=false,
+                        rise_us=0.0, jitter_us=0.0, seed=0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         model: &str,
         rom: &[u8],
         unit: u8,
-        tracks: Option<Vec<TrackArg<'_>>>,
-        rpm: f64,
-        seed: u64,
-        write_protect: bool,
+        media: Option<&Bound<'_, PyDict>>,
         expansion: Vec<(u16, u16)>,
         trace: bool,
+        rise_us: f64,
+        jitter_us: f64,
+        seed: u64,
     ) -> PyResult<Self> {
-        let disk = disk_in(tracks, rpm, seed, write_protect);
-        let d = Inner::with_expansion(model_of(model)?, rom, unit, disk, &expansion)
+        let d = match media {
+            Some(m) => build(model, rom, unit, m, &expansion)?,
+            None => Inner::with_expansion(model_of(model)?, rom, unit, None, &expansion)
+                .map_err(PyValueError::new_err)?,
+        };
+        let mut s = Standalone::join(vec![d], rise_us.max(0.0)).map_err(PyValueError::new_err)?;
+        s.set_jitter(0, jitter_us, seed)
             .map_err(PyValueError::new_err)?;
-        let mut s = Standalone::new(d);
-        s.set_trace(trace);
-        Ok(Drive { s })
+        s.set_trace(0, trace);
+        Ok(Drive {
+            s: Rc::new(RefCell::new(Some(s))),
+            i: 0,
+        })
     }
 
-    /// The host pulls `line` low (`low`) or releases it, now.
-    fn set_line(&mut self, line: u32, low: bool) {
-        self.s.set_line(line, low)
+    /// Put `drives`, each alone on its bus, on one bus from their cycle 0, the first leading,
+    /// released lines rising for `rise_us`; each keeps its read jitter.
+    #[staticmethod]
+    fn join(drives: Vec<Bound<'_, Drive>>, rise_us: f64) -> PyResult<()> {
+        let mut inner = Vec::new();
+        let mut jitter = Vec::new();
+        for (k, d) in drives.iter().enumerate() {
+            let d = d.borrow();
+            if drives[..k].iter().any(|e| Rc::ptr_eq(&e.borrow().s, &d.s)) {
+                return Err(PyValueError::new_err("a drive given twice"));
+            }
+            if d.bus().drives.len() != 1 {
+                return Err(PyValueError::new_err("a drive already on a shared bus"));
+            }
+        }
+        for d in &drives {
+            let s = d.borrow().s.borrow_mut().take();
+            let Some(s) = s else {
+                return Err(PyValueError::new_err("a drive given twice"));
+            };
+            jitter.push(s.jitter(0));
+            inner.extend(s.split());
+        }
+        let mut bus = Standalone::join(inner, rise_us.max(0.0)).map_err(PyValueError::new_err)?;
+        for (i, (us, seed)) in jitter.into_iter().enumerate() {
+            bus.set_jitter(i, us, seed).map_err(PyValueError::new_err)?;
+        }
+        let bus = Rc::new(RefCell::new(Some(bus)));
+        for (i, d) in drives.iter().enumerate() {
+            let mut d = d.borrow_mut();
+            d.s = Rc::clone(&bus);
+            d.i = i;
+        }
+        Ok(())
     }
 
-    /// The lines low on the bus, one bit per line.
+    /// This drive's place on its bus, and how many drives the bus has.
+    #[getter]
+    fn place(&self) -> (usize, usize) {
+        (self.i, self.bus().drives.len())
+    }
+
+    /// Run until the drive changes a line in `mask` it drives, a `call` returns or `limit`
+    /// cycles pass: `(reason, cycle)`.
+    fn run_until(&mut self, mask: u32, limit: u64) -> (&'static str, u64) {
+        let (why, at) = self.bus().run_until_of(&[self.i], mask, limit);
+        (stop_name(why), at)
+    }
+
+    /// [`Drive::run_until`] on any drive of the bus, `limit` and the cycle the leader's.
+    fn run_until_any(&mut self, mask: u32, limit: u64) -> (&'static str, u64) {
+        let (why, at) = self.bus().run_until(mask, limit);
+        (stop_name(why), at)
+    }
+
+    /// The CPU's clock in Hz.
+    #[getter]
+    fn hz(&self) -> u64 {
+        self.inner().hz()
+    }
+
+    /// Put an MFM disk (or none) in the 1581.
+    fn insert(&mut self, disk: Option<MfmArg<'_>>, changed: bool) -> PyResult<()> {
+        self.inner()
+            .insert(disk.map(mfm_in), changed)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// The 1581's disk as it now is.
+    fn mfm_disk<'py>(&self, py: Python<'py>) -> Option<MfmOut<'py>> {
+        mfm_out(py, self.inner().mfm_disk())
+    }
+
+    fn wd_stats<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        wd_stats(py, &mut self.inner())
+    }
+
+    /// Set a WD1772 counter or the write protect sensor.
+    fn set_wd(&mut self, name: &str, value: i64) -> PyResult<()> {
+        let mut d = self.inner();
+        let w = &mut d.fdc_mut().w;
+        match name {
+            "write_protect" => w.wp = (value != 0) as i64,
+            "drq_slack" => w.slack = value,
+            "drq_wait" => w.wait = value,
+            _ => return Err(PyValueError::new_err(format!("{name:?} is not settable"))),
+        }
+        Ok(())
+    }
+
+    fn mech_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        mech_stats(py, &self.inner())
+    }
+
+    /// The host pulls `line` low (`low`) or releases it at `at_us` (None: now).
+    #[pyo3(signature = (line, low, at_us=None))]
+    fn set_line(&mut self, line: u32, low: bool, at_us: Option<f64>) -> PyResult<()> {
+        if line >= moses_core::drive::IEC_LINES {
+            return Err(PyValueError::new_err(format!("no line {line}")));
+        }
+        let at = at_us.map(tick_of).transpose()?;
+        let mut s = self.bus();
+        let at = at.unwrap_or_else(|| s.tick(self.i));
+        s.set_line(line, low, Some(at));
+        Ok(())
+    }
+
+    /// Replace the host's changes after `after_us` (None: now) with `changes`, `(time in
+    /// us, lines held low)`.
+    #[pyo3(signature = (changes, after_us=None))]
+    fn schedule_lines(&mut self, changes: Vec<(f64, u32)>, after_us: Option<f64>) -> PyResult<()> {
+        let ticks = changes
+            .iter()
+            .map(|&(t, low)| Ok((tick_of(t)?, low)))
+            .collect::<PyResult<Vec<_>>>()?;
+        let after = after_us.map(tick_of).transpose()?;
+        let mut s = self.bus();
+        let after = after.unwrap_or_else(|| s.tick(self.i));
+        s.schedule(Some(after), &ticks)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// The time the drive's next instruction starts, in microseconds from its cycle 0.
+    #[getter]
+    fn now_us(&self) -> f64 {
+        self.bus().tick(self.i) as f64 / TICKS_US
+    }
+
+    /// The lines low on the bus now (or at `at_us`), one bit per line.
+    #[pyo3(signature = (at_us=None))]
+    fn bus_low_at(&self, at_us: Option<f64>) -> PyResult<u32> {
+        let at = at_us.map(tick_of).transpose()?;
+        let s = self.bus();
+        Ok(s.bus_low(at.unwrap_or_else(|| s.seen(self.i))))
+    }
+
+    /// The lines low on the bus as the drive's current cycle sees them, one bit per line.
     #[getter]
     fn bus_low(&self) -> u32 {
-        self.s.bus_low()
+        let s = self.bus();
+        s.bus_low(s.seen(self.i))
     }
 
     /// The lines the host holds low.
     #[getter]
     fn host_low(&self) -> u32 {
-        self.s.host_low()
+        let s = self.bus();
+        s.host_low(s.seen(self.i))
     }
 
     /// The lines the drive holds low.
     #[getter]
     fn drive_low(&self) -> u32 {
-        self.s.drive.driven()
+        self.inner().driven()
     }
 
-    /// Run `cycles` drive cycles, to the first instruction boundary past them.
+    /// The bus's released CLK, DATA and SRQ read low this many more microseconds.
+    #[getter]
+    fn rise_us(&self) -> f64 {
+        self.bus().rise_us()
+    }
+    #[setter]
+    fn set_rise_us(&mut self, v: f64) {
+        self.bus().set_rise(v.max(0.0));
+    }
+
+    /// The drive's port B bus read jitter (us) and its seed.
+    #[getter]
+    fn jitter(&self) -> (f64, u64) {
+        self.bus().jitter(self.i)
+    }
+
+    fn set_jitter(&mut self, jitter_us: f64, seed: u64) -> PyResult<()> {
+        let i = self.i;
+        self.bus()
+            .set_jitter(i, jitter_us, seed)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Run `cycles` drive cycles, to the first instruction boundary past them; the other
+    /// drives on the bus to the same time.
     fn run(&mut self, cycles: u64) {
-        self.s.run(cycles);
+        let i = self.i;
+        self.bus().run_drive(i, cycles);
     }
 
     #[getter]
     fn cycles(&self) -> u64 {
-        self.s.drive.cpu().cycles
+        self.inner().cpu().cycles
     }
 
     #[getter]
     fn pc(&self) -> u16 {
-        self.s.drive.cpu().pc
+        self.inner().cpu().pc
     }
     #[setter]
     fn set_pc(&mut self, v: u16) {
@@ -105,7 +471,7 @@ impl Drive {
     }
     #[getter]
     fn a(&self) -> u8 {
-        self.s.drive.cpu().a
+        self.inner().cpu().a
     }
     #[setter]
     fn set_a(&mut self, v: u8) {
@@ -113,7 +479,7 @@ impl Drive {
     }
     #[getter]
     fn x(&self) -> u8 {
-        self.s.drive.cpu().x
+        self.inner().cpu().x
     }
     #[setter]
     fn set_x(&mut self, v: u8) {
@@ -121,7 +487,7 @@ impl Drive {
     }
     #[getter]
     fn y(&self) -> u8 {
-        self.s.drive.cpu().y
+        self.inner().cpu().y
     }
     #[setter]
     fn set_y(&mut self, v: u8) {
@@ -129,7 +495,7 @@ impl Drive {
     }
     #[getter]
     fn sp(&self) -> u8 {
-        self.s.drive.cpu().sp
+        self.inner().cpu().sp
     }
     #[setter]
     fn set_sp(&mut self, v: u8) {
@@ -137,7 +503,7 @@ impl Drive {
     }
     #[getter]
     fn p(&self) -> u8 {
-        self.s.drive.cpu().p()
+        self.inner().cpu().p()
     }
     #[setter]
     fn set_p(&mut self, v: u8) {
@@ -145,7 +511,7 @@ impl Drive {
     }
 
     fn peek(&self, addr: u16) -> u8 {
-        self.s.drive.peek(addr)
+        self.inner().peek(addr)
     }
 
     fn poke(&mut self, addr: u16, v: u8) {
@@ -154,16 +520,18 @@ impl Drive {
 
     /// `n` bytes from `addr` as `peek` reads them.
     fn read<'py>(&self, py: Python<'py>, addr: u16, n: usize) -> Bound<'py, PyBytes> {
+        let d = self.inner();
         let out: Vec<u8> = (0..n)
-            .map(|i| self.s.drive.peek(addr.wrapping_add(i as u16)))
+            .map(|i| d.peek(addr.wrapping_add(i as u16)))
             .collect();
         PyBytes::new(py, &out)
     }
 
     /// `data` from `addr` as `poke` writes it.
     fn write(&mut self, addr: u16, data: &[u8]) {
+        let mut d = self.inner();
         for (i, &b) in data.iter().enumerate() {
-            self.inner().poke(addr.wrapping_add(i as u16), b);
+            d.poke(addr.wrapping_add(i as u16), b);
         }
     }
 
@@ -173,7 +541,7 @@ impl Drive {
 
     #[getter]
     fn halted(&self) -> bool {
-        self.s.drive.halted()
+        self.inner().halted()
     }
     #[setter]
     fn set_halted(&mut self, v: bool) {
@@ -182,7 +550,7 @@ impl Drive {
 
     #[getter]
     fn halftrack(&self) -> u8 {
-        self.s.drive.halftrack()
+        self.inner().halftrack()
     }
     #[setter]
     fn set_halftrack(&mut self, v: u8) {
@@ -193,16 +561,18 @@ impl Drive {
         self.inner().reset()
     }
 
+    /// The whole bus's state: its settings, every drive, the host and the wires.
     fn save<'py>(&mut self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, &self.s.save())
+        PyBytes::new(py, &self.bus().save())
     }
 
     fn load(&mut self, state: &[u8]) -> PyResult<()> {
-        self.s.load(state).map_err(PyRuntimeError::new_err)
+        self.bus().load(state).map_err(PyRuntimeError::new_err)
     }
 
     fn set_trace(&mut self, on: bool) {
-        self.s.set_trace(on)
+        let i = self.i;
+        self.bus().set_trace(i, on)
     }
 
     /// The instruction, access and line records since last taken, as packed bytes.
@@ -213,43 +583,22 @@ impl Drive {
         Bound<'py, PyBytes>,
         Bound<'py, PyBytes>,
         Bound<'py, PyBytes>,
+        Bound<'py, PyBytes>,
     ) {
-        let t = self.s.take_trace();
+        let i = self.i;
+        let t = self.bus().take_trace(i);
         (
             PyBytes::new(py, &t.inst),
             PyBytes::new(py, &t.access),
             PyBytes::new(py, &t.lines),
+            PyBytes::new(py, &t.mech),
         )
     }
 
     /// The tracks given or written, and the disk's rpm, seed and write protect.
     fn disk<'py>(&self, py: Python<'py>) -> DiskOut<'py> {
-        disk_out(py, &self.s.drive)
+        disk_out(py, &self.inner())
     }
-}
-
-/// The disk Python passes, if any.
-pub fn disk_in(
-    tracks: Option<Vec<TrackArg<'_>>>,
-    rpm: f64,
-    seed: u64,
-    write_protect: bool,
-) -> Option<Disk> {
-    tracks.map(|ts| Disk {
-        tracks: ts
-            .iter()
-            .map(|(side, ht, cells, weak)| {
-                let track = Track {
-                    cells: cells.as_bytes().to_vec(),
-                    weak: weak.as_bytes().to_vec(),
-                };
-                ((*side, *ht), track)
-            })
-            .collect(),
-        rpm,
-        seed,
-        write_protect,
-    })
 }
 
 /// `drive`'s disk as Python takes it.
@@ -267,7 +616,7 @@ pub fn disk_out<'py>(py: Python<'py>, drive: &Inner) -> DiskOut<'py> {
             )
         })
         .collect();
-    (tracks, d.rpm, d.seed, d.write_protect)
+    (tracks, d.rpm, d.seed, d.write_protect, d.wander)
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

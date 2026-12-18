@@ -2,8 +2,10 @@
 //! read and write shift registers, SYNC and BYTE READY.
 //!
 //! Cell `j` of an `n`-cell track passes the head at turn `j / n` (the index at cell 0),
-//! the turn at drive cycle `t` being `rpm * t / 60e6`; the arithmetic is nybulah's
-//! `simdisk.Media` in f64, step for step, so the cells a cycle reaches agree with it.
+//! the turn at media time `t` (microseconds) being `rpm * t / 60e6` plus the wander's
+//! sinusoid; the arithmetic is nybulah's `simdisk.Media` in f64, step for step, so the
+//! cells a cycle reaches agree with it. A [`Clock`] maps drive cycles to media time across
+//! the CPU's clock changes, so the disk turns at the same real rate at 1 and 2 MHz.
 //! Reading follows the track's own cell rate and writing the density VIA2 PB5-6 selects.
 //! Ten ones in a row hold the bit counter in SYNC; otherwise each eighth cell latches a
 //! byte and pulses BYTE READY. Work happens only when asked, up to the cycle asked for.
@@ -15,6 +17,9 @@ use crate::wire::Wire;
 use super::via::NEVER;
 
 pub const CPU_HZ: f64 = 1_000_000.0;
+/// Media time units (half microseconds) per second.
+pub const UNIT_HZ: u64 = 2_000_000;
+pub const WANDER_NEWTON: usize = 4;
 pub const CELL_EPS: f64 = 1e-6;
 pub const SYNC_ONES: u32 = 10;
 pub const HT_STOP: i32 = 0;
@@ -26,6 +31,7 @@ pub const PB_WPS: u8 = 0x10;
 pub const PB_SYNC: u8 = 0x80;
 const CLOCK_HZ: f64 = 16_000_000.0;
 const ZONE_BOUNDARIES: [u8; 3] = [18, 25, 31];
+const EXTRA_LEN: usize = 16 + Clock::SAVE_LEN + 8 + 2 + 8;
 
 /// The density zone DOS formats whole track `track` at (3 is the fastest).
 pub fn speed_zone(track: u8) -> u8 {
@@ -61,6 +67,103 @@ pub struct Surface {
     pub real: bool,
 }
 
+/// Drive cycles against media time in [`UNIT_HZ`] units: the run of cycles at the current
+/// clock from cycle `c0` (unit `u0`, `k` units a cycle) and the run before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    pub c0: u64,
+    pub u0: u64,
+    pub k: u64,
+    pub prev: (u64, u64, u64),
+}
+
+impl Clock {
+    /// A clock of `hz` from cycle 0.
+    pub fn new(hz: u64) -> Self {
+        let k = UNIT_HZ / hz;
+        Clock {
+            c0: 0,
+            u0: 0,
+            k,
+            prev: (0, 0, k),
+        }
+    }
+
+    /// The unit cycle `c` starts on.
+    pub fn unit(&self, c: u64) -> u64 {
+        if c >= self.c0 {
+            self.u0 + (c - self.c0) * self.k
+        } else {
+            let (c0, u0, k) = self.prev;
+            u0 + c.saturating_sub(c0) * k
+        }
+    }
+
+    /// The clock in Hz from cycle `c` on.
+    pub fn hz(&self, c: u64) -> u64 {
+        UNIT_HZ / if c >= self.c0 { self.k } else { self.prev.2 }
+    }
+
+    /// The first cycle starting on or after unit `x`.
+    pub fn cycle_at(&self, x: f64) -> u64 {
+        let (c0, u0, k) = if x > self.u0 as f64 {
+            (self.c0, self.u0, self.k)
+        } else {
+            self.prev
+        };
+        let mut c = c0 + ((x - u0 as f64) / k as f64).ceil().max(0.0) as u64;
+        while (self.unit(c) as f64) < x {
+            c += 1;
+        }
+        while c > 0 && self.unit(c - 1) as f64 >= x {
+            c -= 1;
+        }
+        c
+    }
+
+    /// Run at `hz` from cycle `c` on.
+    pub fn set(&mut self, c: u64, hz: u64) {
+        let k = UNIT_HZ / hz;
+        if c == self.c0 {
+            self.k = k;
+        } else if k != self.k {
+            let u = self.unit(c);
+            self.prev = (self.c0, self.u0, self.k);
+            (self.c0, self.u0, self.k) = (c, u, k);
+        }
+    }
+
+    pub const SAVE_LEN: usize = 6 * 8;
+
+    pub fn save(&self, out: &mut Vec<u8>) {
+        [
+            self.c0,
+            self.u0,
+            self.k,
+            self.prev.0,
+            self.prev.1,
+            self.prev.2,
+        ]
+        .put(out);
+    }
+
+    pub fn load(&mut self, r: &mut &[u8]) {
+        let [c0, u0, k, p0, p1, p2]: [u64; 6] = Wire::take(r);
+        *self = Clock {
+            c0,
+            u0,
+            k,
+            prev: (p0, p1, p2),
+        };
+    }
+}
+
+/// Kinds of [`Mech::log`] records.
+pub const LOG_BYTE: u8 = 0;
+pub const LOG_SYNC: u8 = 1;
+/// Bytes of one log record: kind, start and end media times (f64 microseconds), value.
+pub const LOG_BYTES: usize = 1 + 8 + 8 + 4;
+
 /// What a processed byte boundary does: the cell index past it, the latched byte, and the
 /// cycle its BYTE READY reaches the CPU's SO pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +178,9 @@ pub struct Byte {
 pub struct Mech {
     pub tracks: BTreeMap<(u8, u8), Surface>,
     pub rpm: f64,
+    /// Sinusoidal speed variation: amplitude (rpm) and period (s).
+    pub wander: (f64, f64),
+    pub clock: Clock,
     pub seed: u64,
     pub write_protect: bool,
     pub halftrack: u8,
@@ -98,6 +204,15 @@ pub struct Mech {
     pub due: u64,
     rng: u64,
     pub bumps: u32,
+    pub inner_stops: u32,
+    pub underruns: u32,
+    /// An ORA write since write mode began, and since the last byte boundary.
+    pub armed: bool,
+    pub written: bool,
+    /// Media time the current SYNC began, NaN outside one.
+    sync_start: f64,
+    /// Byte and SYNC records ([`LOG_BYTES`] each) while logging.
+    pub log: Option<Vec<u8>>,
 }
 
 impl Mech {
@@ -110,6 +225,8 @@ impl Mech {
         Mech {
             tracks,
             rpm,
+            wander: (0.0, 1.0),
+            clock: Clock::new(CPU_HZ as u64),
             seed,
             write_protect,
             halftrack: 36,
@@ -129,6 +246,12 @@ impl Mech {
             due: NEVER,
             rng: seed ^ 0x5745_414B,
             bumps: 0,
+            inner_stops: 0,
+            underruns: 0,
+            armed: false,
+            written: false,
+            sync_start: f64::NAN,
+            log: None,
         }
     }
 
@@ -158,9 +281,33 @@ impl Mech {
         v
     }
 
-    /// Revolutions since cycle 0.
+    /// Media time in microseconds at drive cycle `t`.
+    pub fn now(&self, t: u64) -> f64 {
+        self.clock.unit(t) as f64 * 0.5
+    }
+
+    /// Revolutions by media time `now`.
+    pub fn turns_at(&self, now: f64) -> f64 {
+        let (amp, period) = self.wander;
+        let w = 2.0 * std::f64::consts::PI / (period * CPU_HZ);
+        (self.rpm * now + amp * (1.0 - (w * now).cos()) / w) / (60.0 * CPU_HZ)
+    }
+
+    /// Media time by which the spindle has made `turns` revolutions.
+    pub fn time_at(&self, turns: f64) -> f64 {
+        let (amp, period) = self.wander;
+        let w = 2.0 * std::f64::consts::PI / (period * CPU_HZ);
+        let mut t = turns * 60.0 * CPU_HZ / self.rpm;
+        for _ in 0..if amp != 0.0 { WANDER_NEWTON } else { 0 } {
+            let rate = (self.rpm + amp * (w * t).sin()) / (60.0 * CPU_HZ);
+            t -= (self.turns_at(t) - turns) / rate;
+        }
+        t
+    }
+
+    /// Revolutions since cycle 0, at drive cycle `t`.
     pub fn turns(&self, t: u64) -> f64 {
-        self.rpm * t as f64 / (60.0 * CPU_HZ)
+        self.turns_at(self.now(t))
     }
 
     fn cell_at(&self, t: u64) -> u64 {
@@ -168,7 +315,21 @@ impl Mech {
     }
 
     fn time_of(&self, cell: u64) -> f64 {
-        cell as f64 / self.n as f64 * 60.0 * CPU_HZ / self.rpm
+        self.time_at(cell as f64 / self.n as f64)
+    }
+
+    /// The first cycle starting at or after media time `time`.
+    fn cycle_of(&self, time: f64) -> u64 {
+        self.clock.cycle_at(time * 2.0)
+    }
+
+    fn record(&mut self, kind: u8, t0: f64, t1: f64, value: u32) {
+        if let Some(log) = self.log.as_mut() {
+            log.push(kind);
+            log.extend(t0.to_le_bytes());
+            log.extend(t1.to_le_bytes());
+            log.extend(value.to_le_bytes());
+        }
     }
 
     /// The surface at `key`, made from seeded noise when it has none.
@@ -215,11 +376,11 @@ impl Mech {
         if end > self.k {
             self.cells(end, &mut on_byte);
         }
-        self.due = self.time_of(self.k + 8 - self.count as u64).ceil() as u64;
+        self.due = self.cycle_of(self.time_of(self.k + 8 - self.count as u64));
     }
 
     fn so_cycle(&self, end: u64) -> u64 {
-        let mut c = self.time_of(end).ceil() as u64;
+        let mut c = self.cycle_of(self.time_of(end));
         while self.cell_at(c) < end {
             c += 1;
         }
@@ -230,6 +391,10 @@ impl Mech {
         while self.k < end {
             if let Some((end, value)) = self.run_cells(end) {
                 self.latch = value;
+                if self.log.is_some() {
+                    let t = self.time_of(end);
+                    self.record(LOG_BYTE, t, t, value as u32);
+                }
                 on_byte(Byte {
                     end,
                     value,
@@ -248,11 +413,14 @@ impl Mech {
         let mut rng = self.rng;
         let wbyte = self.wbyte;
         let key = self.key;
+        let mut sync_start = self.sync_start;
+        let (armed, mut written, mut under) = (self.armed, self.written, 0);
         let surf = self.surface(key);
         surf.real |= writing;
         let weak = !surf.weak.is_empty();
         let mut byte = None;
-        while k < end && byte.is_none() {
+        let mut ended = None;
+        while k < end && byte.is_none() && ended.is_none() {
             let p = pos as usize;
             if writing {
                 surf.cells[p] = shreg >> 7;
@@ -263,6 +431,10 @@ impl Mech {
                 count += 1;
                 if count == 8 {
                     count = 0;
+                    if armed && !written {
+                        under += 1;
+                    }
+                    written = false;
                     shreg = wbyte;
                     byte = Some((k + 1, shreg));
                 }
@@ -274,8 +446,16 @@ impl Mech {
                 shreg = shreg << 1 | b;
                 let held = if b != 0 {
                     ones += 1;
+                    if ones >= SYNC_ONES && sync_start.is_nan() {
+                        sync_start = f64::INFINITY;
+                        ended = Some((k + 1, 0));
+                    }
                     ones >= SYNC_ONES
                 } else {
+                    if !sync_start.is_nan() {
+                        ended = Some((k + 1, ones));
+                    }
+                    sync_start = f64::NAN;
                     ones = 0;
                     false
                 };
@@ -297,6 +477,21 @@ impl Mech {
         }
         (self.k, self.pos) = (k, pos);
         (self.ones, self.count, self.shreg, self.rng) = (ones, count, shreg, rng);
+        self.written = written;
+        self.underruns += under;
+        match ended {
+            Some((at, 0)) if sync_start.is_infinite() => {
+                self.sync_start = self.time_of(at);
+            }
+            Some((at, run)) => {
+                if self.log.is_some() {
+                    let t = self.time_of(at);
+                    self.record(LOG_SYNC, self.sync_start, t, run);
+                }
+                self.sync_start = f64::NAN;
+            }
+            None => self.sync_start = sync_start,
+        }
         byte
     }
 
@@ -350,6 +545,7 @@ impl Mech {
                 self.bumps += 1;
                 ht = HT_STOP + ((phase - HT_STOP) & PB_PHASE as i32);
             } else if ht > HT_MAX {
+                self.inner_stops += 1;
                 ht = HT_MAX - ((HT_MAX - phase) & PB_PHASE as i32);
             }
             self.halftrack = ht as u8;
@@ -378,7 +574,8 @@ impl Mech {
         self.motor() && self.turns(t) % 1.0 < fraction
     }
 
-    pub const SAVE_LEN: usize = 8 + 8 + 1 + 6 + 1 + 1 + 2 + 3 * 8 + 4 + 4 + 1 + 1 + 8 + 8 + 4;
+    pub const SAVE_LEN: usize =
+        8 + 8 + 1 + 6 + 1 + 1 + 2 + 3 * 8 + 4 + 4 + 1 + 1 + 8 + 8 + 4 + EXTRA_LEN;
 
     /// The fixed-size state; the tracks are saved apart.
     pub fn save(&self, out: &mut Vec<u8>) {
@@ -405,6 +602,11 @@ impl Mech {
         self.due.put(out);
         self.rng.put(out);
         self.bumps.put(out);
+        [self.wander.0.to_bits(), self.wander.1.to_bits()].put(out);
+        self.clock.save(out);
+        [self.inner_stops, self.underruns].put(out);
+        [self.armed, self.written].put(out);
+        self.sync_start.to_bits().put(out);
     }
 
     pub fn load(&mut self, r: &mut &[u8]) {
@@ -425,6 +627,12 @@ impl Mech {
         self.due = u64::take(r);
         self.rng = u64::take(r);
         self.bumps = u32::take(r);
+        let [a, p]: [u64; 2] = Wire::take(r);
+        self.wander = (f64::from_bits(a), f64::from_bits(p));
+        self.clock.load(r);
+        [self.inner_stops, self.underruns] = Wire::take(r);
+        [self.armed, self.written] = Wire::take(r);
+        self.sync_start = f64::from_bits(u64::take(r));
     }
 }
 
@@ -561,5 +769,55 @@ mod tests {
         m2.save(&mut again);
         assert_eq!(out, again);
         assert!(m.index(0, 0.02) == m.motor());
+    }
+
+    #[test]
+    fn log_records_bytes_and_syncs_and_underruns_count() {
+        let mut cells = vec![0u8; 2000];
+        cells[100..112].fill(1);
+        let mut m = mech_with(cells);
+        m.log = Some(Vec::new());
+        m.set_pins(0, PB_MOTOR, |_| {});
+        m.update(100_000, |_| {});
+        let log = m.log.take().expect("a log");
+        assert_eq!(log.len() % LOG_BYTES, 0);
+        let kinds: Vec<u8> = log.chunks(LOG_BYTES).map(|r| r[0]).collect();
+        assert!(kinds.contains(&LOG_BYTE) && kinds.contains(&LOG_SYNC));
+        let sync = log
+            .chunks(LOG_BYTES)
+            .find(|r| r[0] == LOG_SYNC)
+            .expect("a sync");
+        let f = |i: usize| f64::from_le_bytes(sync[i..i + 8].try_into().expect("8"));
+        assert!(f(9) > f(1) && u32::from_le_bytes(sync[17..21].try_into().expect("4")) >= 12);
+        m.armed = true;
+        m.set_writing(100_000, true, |_| {});
+        m.update(101_000, |_| {});
+        assert!(m.underruns > 0);
+    }
+
+    #[test]
+    fn wander_and_clock_keep_time_consistent() {
+        let mut m = mech_with(vec![0; 1000]);
+        let plain = m.turns(1_100_000);
+        m.wander = (3.0, 0.5);
+        assert!((m.turns(1_100_000) - plain).abs() > 1e-6);
+        for x in [0.1, 1.0, 7.25] {
+            assert!((m.turns_at(m.time_at(x)) - x).abs() < 1e-9);
+        }
+        m.clock.set(1000, 2_000_000);
+        assert_eq!(m.clock.hz(1001), 2_000_000);
+        assert_eq!(m.clock.unit(1002) - m.clock.unit(1001), 1);
+        assert_eq!(m.clock.cycle_at(m.clock.unit(5000) as f64), 5000);
+        let mut out = Vec::new();
+        m.clock.save(&mut out);
+        let mut c = Clock::new(1);
+        c.load(&mut &out[..]);
+        assert_eq!(c, m.clock);
+        m.place(0, 1, |_| {});
+        m.set_pins(10, PB_MOTOR, |_| {});
+        for k in 0..200u64 {
+            m.set_pins(20 + k * 4, PB_MOTOR | (k as u8 + 1) & 3, |_| {});
+        }
+        assert!(m.inner_stops > 0);
     }
 }
