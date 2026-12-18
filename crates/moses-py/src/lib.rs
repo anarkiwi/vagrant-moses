@@ -1526,7 +1526,8 @@ impl Machine {
         let table: [u8; 256] = octets(table)?
             .try_into()
             .map_err(|_| PyValueError::new_err("the opcode table is 256 bytes"))?;
-        self.core()?.s.rec = Some(Box::new(Recorder::new(base, table, banked)));
+        self.core()?
+            .arm(Box::new(Recorder::new(base, table, banked)));
         Ok(())
     }
 

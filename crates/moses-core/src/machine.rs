@@ -545,6 +545,15 @@ impl Core {
         }
     }
 
+    /// Arm `rec`; parked at a decode, it takes that decode as its first, so the parked
+    /// instruction owns its writes.
+    pub fn arm(&mut self, rec: Box<smc::Recorder>) {
+        self.s.rec = Some(rec);
+        if self.boundary() && !self.moved() {
+            self.record();
+        }
+    }
+
     /// The SMC recorder's look at the instruction about to be decoded.
     #[inline(always)]
     fn record(&mut self) {
@@ -561,7 +570,7 @@ impl Core {
             h.ext_write(addr as u16, value);
         }
         if let Some(r) = self.s.rec.as_deref_mut() {
-            r.note(addr as u16, self.s.ram[addr], true);
+            r.note(addr as u16, self.s.ram[addr], true, None);
         }
         if H::SEG {
             if let Some(g) = self.s.seg.as_deref_mut() {

@@ -308,3 +308,32 @@ def test_the_beam_of_each_traced_raster_read_is_the_line_it_read(ntsc):
     line = (lo[:n] | hi[:n] << 8)[keep[:n]]
     assert len(line) > 1000 and np.array_equal(line, rows["line"][:n][keep[:n]])
     assert len(set(rows["frame"].tolist())) >= 2
+
+
+PARKED = """
+        LDA #$05
+first:  STA $D020
+        STA $2000
+        LDA #$06
+second: STA $2001
+spin:   JMP spin
+"""
+
+
+@native
+def test_a_recorder_armed_at_a_parked_pc_gives_that_instruction_its_writes():
+    m = Machine(backend="native")
+    labels = place(m.ram, PARKED, 0x4000)
+    m.reset(0x4000)
+    m.run_program(Program(1000).run_to(labels["first"]))
+    rec = smc.Recorder(m, bytes(m.ram))
+    io, ram = rec.watch(0xD020, 0xD020), rec.watch(0x2000, 0x2001)
+    m.run(m.cycle + 40)
+    rec.finish()
+    border = rec.writes(io).log
+    assert list(border["pc"]) == [labels["first"]] and list(border["value"]) == [5]
+    assert border["op"][0] == 0x8D
+    stores = rec.writes(ram).log
+    assert list(stores["pc"]) == [labels["first"] + 3, labels["second"]]
+    assert list(stores["value"]) == [5, 6]
+    assert rec.writer(0x2000).pc == labels["first"] + 3
