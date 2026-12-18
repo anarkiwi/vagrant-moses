@@ -429,6 +429,23 @@ class Drive:  # pylint: disable=too-many-public-methods
         as one too (bit ``LINES[name]``): ``(reason, cycle, low)``."""
         return self._core.run_until_low(mask, limit, until_us)
 
+    def wait_low(
+        self, mask: int, low: int, limit: int = 1 << 62, until_us=None
+    ) -> Tuple[str, int, int, float]:
+        """Run every drive on the bus until the lines in the int ``mask`` read ``low`` held
+        low as this drive sees them, rise included (``"reached"``), a :meth:`call`
+        returns, ``limit`` cycles pass or as :meth:`run_until` before ``until_us``:
+        ``(reason, cycle, lines low, at_us)``, the lines as read at ``at_us``. A level a
+        host change or a rise brings is read at its time, the drive stopped before it as
+        ``until_us`` stops it, so ``at_us`` may be past :attr:`now_us`."""
+        return self._core.wait_low(mask, low, limit, until_us)
+
+    @property
+    def settled_us(self) -> float:
+        """The time from which no change already made or scheduled, rise included, can
+        change a line: no earlier than :attr:`now_us`."""
+        return self._core.settled_us
+
     @property
     def lines_low(self) -> int:
         """The lines low on the bus now, one bit per :data:`LINES` number."""
@@ -662,6 +679,18 @@ class Drives:
     ) -> Tuple[str, int, int]:
         """:meth:`run_until` as :meth:`Drive.run_until_low`: ``(reason, cycle, low)``."""
         return self.drives[0]._core.run_until_any_low(mask, limit, until_us)
+
+    def wait_low(
+        self, mask: int, low: int, limit: int = 1 << 62, until_us=None
+    ) -> Tuple[str, int, int, float]:
+        """:meth:`Drive.wait_low` as the leader sees the bus, ``limit`` and the cycle
+        the leader's."""
+        return self.drives[0].wait_low(mask, low, limit, until_us)
+
+    @property
+    def settled_us(self) -> float:
+        """:attr:`Drive.settled_us` of the shared bus."""
+        return self.drives[0].settled_us
 
     @property
     def lines_low(self) -> int:

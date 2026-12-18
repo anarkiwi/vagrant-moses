@@ -109,6 +109,14 @@ bus.run_until("data")             # until any drive changes a line it drives
   is `run_until` returning `(reason, cycle, low)`, `lines_low` is `lines` and
   `set_host_low(low, at_us=None)` holds exactly `low` and releases the rest. `Drives`
   has all three.
+- `wait_low(mask, low, limit=1 << 62, until_us=None)` runs every drive on the bus until
+  the lines in `mask` read `low` held low as the drive sees them, rise included, and
+  returns `(reason, cycle, lines low, at_us)`: `"reached"`, `"halted"`, `"limit"` or
+  `"until"`, the lines as read at `at_us`. A drive's own change is read at the boundary
+  after it; a level a host change or a rise brings is read at its time, with the drives
+  stopped before it as `until_us` stops them, so `at_us` may be past `now_us`.
+  `settled_us` is the time from which nothing already on the wires, made or scheduled,
+  rise included, changes a line (no earlier than `now_us`).
 - `cia_delay` (settable, kept by `save` and `reset`, 0 to `CIA_DELAY_MAX`): the 1571's
   6526 and the 1581's 8520 serial port start latency, nybulah's `Cia.delay`. In output
   mode a byte written to SDR with the shifter idle, or pending when CRA turns output on,

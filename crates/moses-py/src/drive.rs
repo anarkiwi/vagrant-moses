@@ -267,6 +267,7 @@ pub fn stop_name(s: Stop) -> &'static str {
         Stop::Limit => "limit",
         Stop::Halted => "halted",
         Stop::Until => "until",
+        Stop::Reached => "reached",
     }
 }
 
@@ -382,6 +383,32 @@ impl Drive {
         let (why, at) = self.run_until_any(mask, limit, until_us)?;
         let s = self.bus();
         Ok((why, at, s.bus_low(s.seen(0))))
+    }
+
+    /// Run until the bus lines in `mask` read `low` held low as this drive sees the bus,
+    /// rise included, the drive halts, `limit` cycles pass or before `until_us`:
+    /// `(reason, cycle, bus low, the time read)`, every drive of the bus running.
+    #[pyo3(signature = (mask, low, limit, until_us=None))]
+    fn wait_low(
+        &mut self,
+        mask: u32,
+        low: u32,
+        limit: u64,
+        until_us: Option<f64>,
+    ) -> PyResult<(&'static str, u64, u32, f64)> {
+        let until = until_us.map(tick_of).transpose()?;
+        let mut bus = self.bus();
+        let mut watch: Vec<usize> = (0..bus.drives.len()).collect();
+        watch.swap(0, self.i);
+        let (why, cycle, at, now) = bus.wait_low(&watch, mask, low, limit, until);
+        Ok((stop_name(why), cycle, now, at as f64 / TICKS_US))
+    }
+
+    /// The time from which nothing already on the wires can change a line, in
+    /// microseconds: no earlier than now.
+    #[getter]
+    fn settled_us(&self) -> f64 {
+        self.bus().settled() as f64 / TICKS_US
     }
 
     /// [`Drive::run_until`] on any drive of the bus, `limit` and the cycle the leader's.
