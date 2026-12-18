@@ -77,6 +77,8 @@ pub trait Peer: Send {
     /// Attach its devices to `wires` as core `index`.
     fn connect(&mut self, wires: &Wires, index: u32);
     fn core(&mut self, index: u32) -> Box<dyn Lagger + '_>;
+    /// The peer itself, for its owner to reach its own type.
+    fn as_any(&mut self) -> &mut dyn std::any::Any;
 }
 
 /// The C64 as the system's leading core.
@@ -146,6 +148,13 @@ impl Bus {
             held: 0,
             srq: true,
         })
+    }
+
+    /// The bus with `peer` added as the last core; drives start their lines afresh.
+    pub fn with(self, peer: Box<dyn Peer>) -> Result<Self, String> {
+        let mut peers = self.peers;
+        peers.push(peer);
+        Bus::new(self.hz, peers, self.quantum)
     }
 
     /// The lines held low now, one bit per line number.

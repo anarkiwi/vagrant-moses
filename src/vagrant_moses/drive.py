@@ -86,6 +86,26 @@ def _disk_args(disk: Disk) -> list:
     ]
 
 
+def _drive_args(model: str, unit: int, disk, rom) -> tuple:
+    """``(model, rom, unit, tracks, rpm, seed, write_protect)`` as the native side takes them."""
+    if model not in MODELS:
+        raise ValueError(f"unknown drive model {model!r}")
+    if isinstance(disk, dict):
+        disk = Disk(disk)
+    rom = roms.drive_rom(model) if rom is None else bytes(rom)
+    if disk is None:
+        return model, rom, unit, None, 300.0, 0, False
+    return (
+        model,
+        rom,
+        unit,
+        _disk_args(disk),
+        float(disk.rpm),
+        int(disk.seed),
+        bool(disk.write_protect),
+    )
+
+
 def _named(low: int) -> Dict[str, bool]:
     """``{line: held low}`` of a mask with one bit per line number."""
     return {name: bool(low >> n & 1) for name, n in LINES.items()}
@@ -109,20 +129,9 @@ class Drive:  # pylint: disable=too-many-public-methods
     ):
         if _core is None:  # pragma: no cover
             raise ImportError("vagrant_moses._core is not built")
-        if model not in MODELS:
-            raise ValueError(f"unknown drive model {model!r}")
-        if isinstance(disk, dict):
-            disk = Disk(disk)
-        rom = roms.drive_rom(model) if rom is None else bytes(rom)
         self.model = model
         self._core = _core.Drive(
-            model,
-            rom,
-            unit,
-            None if disk is None else _disk_args(disk),
-            300.0 if disk is None else float(disk.rpm),
-            0 if disk is None else int(disk.seed),
-            False if disk is None else bool(disk.write_protect),
+            *_drive_args(model, unit, disk, rom),
             [(int(lo), int(hi)) for lo, hi in expansion],
             trace,
         )
@@ -229,19 +238,43 @@ class Drive:  # pylint: disable=too-many-public-methods
 
     def disk(self) -> Disk:
         """The disk as it now is: the tracks given and every track written."""
-        tracks, rpm, seed, wp = self._core.disk()
-        return Disk(
-            {
-                (s, h): Track(
-                    np.frombuffer(c, np.uint8).copy(),
-                    np.frombuffer(w, np.uint8).copy() if w else None,
-                )
-                for s, h, c, w in tracks
-            },
-            rpm,
-            seed,
-            wp,
-        )
+        return _disk_out(self._core.disk())
+
+
+def _disk_out(raw) -> Disk:
+    tracks, rpm, seed, wp = raw
+    return Disk(
+        {
+            (s, h): Track(
+                np.frombuffer(c, np.uint8).copy(),
+                np.frombuffer(w, np.uint8).copy() if w else None,
+            )
+            for s, h, c, w in tracks
+        },
+        rpm,
+        seed,
+        wp,
+    )
+
+
+def attach(
+    machine,
+    unit: int = 8,
+    model: str = "1541",
+    disk: Disk | dict | None = None,
+    rom: Optional[bytes] = None,
+) -> None:
+    """Put a ``model`` drive on native ``machine``'s serial bus as ``unit``, ``disk`` in.
+
+    The drive runs as from the machine's cycle 0, so its first run catches it up.
+    """
+    # pylint: disable-next=protected-access
+    machine._attach_drive(*_drive_args(model, unit, disk, rom))
+
+
+def disk_of(machine, unit: int = 8) -> Disk:
+    """The disk in ``machine``'s drive ``unit`` as it now is."""
+    return _disk_out(machine._drive_disk(unit))  # pylint: disable=protected-access
 
 
 def _register(name: str):
@@ -258,6 +291,8 @@ for _reg in ("pc", "a", "x", "y", "sp", "p"):
     setattr(Drive, _reg, _register(_reg))
 
 __all__ = [
+    "attach",
+    "disk_of",
     "ACCESS_DTYPE",
     "Disk",
     "Drive",

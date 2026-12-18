@@ -166,6 +166,9 @@ impl Peer for Mirror {
             index,
         })
     }
+    fn as_any(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
 }
 
 /// The samples and the cycles each side reached, run in `steps` of `cycles`.

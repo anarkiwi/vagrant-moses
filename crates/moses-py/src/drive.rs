@@ -8,16 +8,16 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 /// `(side, halftrack, cells, weak)` as Python passes a track.
-type TrackArg<'py> = (u8, u8, Bound<'py, PyBytes>, Bound<'py, PyBytes>);
+pub type TrackArg<'py> = (u8, u8, Bound<'py, PyBytes>, Bound<'py, PyBytes>);
 /// The tracks, rpm, seed and write protect of a disk as returned to Python.
-type DiskOut<'py> = (
+pub type DiskOut<'py> = (
     Vec<(u8, u8, Bound<'py, PyBytes>, Bound<'py, PyBytes>)>,
     f64,
     u64,
     bool,
 );
 
-fn model_of(name: &str) -> PyResult<DriveModel> {
+pub fn model_of(name: &str) -> PyResult<DriveModel> {
     match name {
         "1541" => Ok(DriveModel::D1541),
         "1571" => Ok(DriveModel::D1571),
@@ -54,21 +54,7 @@ impl Drive {
         expansion: Vec<(u16, u16)>,
         trace: bool,
     ) -> PyResult<Self> {
-        let disk = tracks.map(|ts| Disk {
-            tracks: ts
-                .iter()
-                .map(|(side, ht, cells, weak)| {
-                    let track = Track {
-                        cells: cells.as_bytes().to_vec(),
-                        weak: weak.as_bytes().to_vec(),
-                    };
-                    ((*side, *ht), track)
-                })
-                .collect(),
-            rpm,
-            seed,
-            write_protect,
-        });
+        let disk = disk_in(tracks, rpm, seed, write_protect);
         let d = Inner::with_expansion(model_of(model)?, rom, unit, disk, &expansion)
             .map_err(PyValueError::new_err)?;
         let mut s = Standalone::new(d);
@@ -238,21 +224,50 @@ impl Drive {
 
     /// The tracks given or written, and the disk's rpm, seed and write protect.
     fn disk<'py>(&self, py: Python<'py>) -> DiskOut<'py> {
-        let d = self.s.drive.disk();
-        let tracks = d
-            .tracks
-            .iter()
-            .map(|((side, ht), t)| {
-                (
-                    *side,
-                    *ht,
-                    PyBytes::new(py, &t.cells),
-                    PyBytes::new(py, &t.weak),
-                )
-            })
-            .collect();
-        (tracks, d.rpm, d.seed, d.write_protect)
+        disk_out(py, &self.s.drive)
     }
+}
+
+/// The disk Python passes, if any.
+pub fn disk_in(
+    tracks: Option<Vec<TrackArg<'_>>>,
+    rpm: f64,
+    seed: u64,
+    write_protect: bool,
+) -> Option<Disk> {
+    tracks.map(|ts| Disk {
+        tracks: ts
+            .iter()
+            .map(|(side, ht, cells, weak)| {
+                let track = Track {
+                    cells: cells.as_bytes().to_vec(),
+                    weak: weak.as_bytes().to_vec(),
+                };
+                ((*side, *ht), track)
+            })
+            .collect(),
+        rpm,
+        seed,
+        write_protect,
+    })
+}
+
+/// `drive`'s disk as Python takes it.
+pub fn disk_out<'py>(py: Python<'py>, drive: &Inner) -> DiskOut<'py> {
+    let d = drive.disk();
+    let tracks = d
+        .tracks
+        .iter()
+        .map(|((side, ht), t)| {
+            (
+                *side,
+                *ht,
+                PyBytes::new(py, &t.cells),
+                PyBytes::new(py, &t.weak),
+            )
+        })
+        .collect();
+    (tracks, d.rpm, d.seed, d.write_protect)
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

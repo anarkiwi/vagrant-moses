@@ -4,7 +4,35 @@ Native Commodore 1541 and 1571 drives in `moses_core::drive`, run on jennings' s
 wires: as a peer of the C64 on `moses_core::bus::Bus`, or alone with the host end of the
 serial bus through `vagrant_moses.drive.Drive`.
 
-## Python
+## On a C64
+
+```python
+from vagrant_moses import kernal
+from vagrant_moses.drive import Disk, disk_of
+from vagrant_moses.machine import Machine
+
+m = kernal.boot(Machine())                     # native backend, real ROMs
+m.attach_drive(8, "1541", Disk(tracks))        # rom=None: the DOS ROM
+kernal.type(m, 'LOAD"$",8\r')
+m.run(m.cycle + 3_000_000)                     # the drive runs alongside
+m.drives, m.iec_low                            # [8]; lines held low, one bit per line
+m.drive_read(8, 0x77, 2); m.drive_write(8, addr, data); m.drive_cpu(8)
+disk_of(m, 8)                                  # the disk as it now is
+```
+
+- `attach_drive(unit=8, model="1541" | "1571", disk=None, rom=None)` puts the drive on the
+  machine's `Bus` (`moses_core::bus`), the C64 leading and catching the drives up at least
+  once a frame and at every serial bus access. The drive runs as from the machine's cycle 0,
+  so its first run catches it up (DOS boots). Several units may be attached.
+- With a drive attached, `run(limit)` stops at the first instruction start at or after
+  `limit`, and `clone()` is refused. `digest()` and the machine's own state cover the C64
+  only. Native backend only: the Python `Machine` raises `NotImplementedError`.
+- CIA 2 port A drives ATN (PA3), CLK (PA4) and DATA (PA5) through inverters and reads
+  CLK (PA6) and DATA (PA7). Without a drive the C64 reads its own lines back, as VICE does,
+  on both backends. CIA 1's FLAG takes SRQ's falling edges, sampled at reads of its ICR
+  and, while FLAG's interrupt is enabled, at each instruction start.
+
+## Standalone
 
 ```python
 from vagrant_moses.drive import Disk, Drive, Track

@@ -1081,6 +1081,10 @@ impl Peer for Drive {
     fn core(&mut self, index: u32) -> Box<dyn Core + '_> {
         Box::new(DriveCore { d: self, index })
     }
+
+    fn as_any(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
 }
 
 /// A [`Drive`] as a [`Core`].

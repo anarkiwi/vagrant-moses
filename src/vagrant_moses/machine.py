@@ -381,6 +381,10 @@ class Machine(Bus, Inputs):
         self.cia2.reset()
         self.vic.reset()
 
+    def attach_drive(self, unit=8, model="1541", disk=None, rom=None):
+        """Disk drives run on the native machine only (``vagrant_moses.drive.attach``)."""
+        raise NotImplementedError("disk drives need the native backend")
+
     @staticmethod
     def from_vsf(data, ram, regs, roms=None, sids=None, backend=None):
         """A machine resumed from VICE snapshot ``data`` (:func:`~vagrant_moses.vsf.machine`):
