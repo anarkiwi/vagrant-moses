@@ -4,6 +4,7 @@
 use jennings_core::{Core, System, Wires};
 
 use super::{Drive, HZ, IEC_LINES, LINE_BYTES};
+use crate::bus::Peer;
 use crate::wire::Wire;
 
 /// Leader cycles between catch-ups.
@@ -57,7 +58,8 @@ pub struct Standalone {
 
 impl Standalone {
     pub fn new(mut drive: Drive) -> Self {
-        let wires = Wires::new(&[HZ, HZ]).expect("two equal clocks");
+        let clocks = drive.clocks();
+        let wires = Wires::with_clocks(&[&[HZ], &clocks]).expect("the drive's clocks");
         drive.connect(&wires, 1);
         Standalone {
             host: drive.cpu().cycles,

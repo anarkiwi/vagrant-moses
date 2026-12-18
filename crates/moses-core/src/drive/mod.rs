@@ -21,6 +21,7 @@ use jennings_core::{
     LINE_IRQ, LINE_SO,
 };
 
+use crate::bus::Peer;
 use crate::iec::{ATN, CLK, DATA, SRQ};
 use crate::wire::{take_bytes, Wire};
 
@@ -822,10 +823,6 @@ impl Drive {
         self.unit
     }
 
-    pub fn hz(&self) -> u64 {
-        HZ
-    }
-
     pub fn cpu(&self) -> &Cpu {
         &self.cpu
     }
@@ -834,22 +831,10 @@ impl Drive {
         &mut self.cpu
     }
 
-    /// Attach the drive to `wires` as core `core`, its machine entered.
-    pub fn connect(&mut self, wires: &Wires, core: u32) {
-        wires.connect(core, &mut self.machine);
-        let t = self.cpu.cycles;
-        self.st_mut().attach(t);
-    }
-
     /// Leave the wires.
     pub fn disconnect(&mut self) {
         // SAFETY: a null handle detaches.
         unsafe { self.machine.attach(std::ptr::null(), 0) };
-    }
-
-    /// The drive as core `index` of a system.
-    pub fn core(&mut self, index: u32) -> Box<dyn Core + '_> {
-        Box::new(DriveCore { d: self, index })
     }
 
     /// Run alone, off any wires, to the first instruction boundary at or past `cycles`.
@@ -1077,6 +1062,27 @@ impl Drive {
     }
 }
 
+impl Peer for Drive {
+    /// The 1541's clock; the 1571's two, though it stays at the first.
+    fn clocks(&self) -> Vec<u64> {
+        match self.model {
+            DriveModel::D1541 => vec![HZ],
+            DriveModel::D1571 => vec![HZ, 2 * HZ],
+        }
+    }
+
+    /// Attach the drive to `wires` as core `index`, its lines driven as they stand.
+    fn connect(&mut self, wires: &Wires, index: u32) {
+        wires.connect(index, &mut self.machine);
+        let t = self.cpu.cycles;
+        self.st_mut().attach(t);
+    }
+
+    fn core(&mut self, index: u32) -> Box<dyn Core + '_> {
+        Box::new(DriveCore { d: self, index })
+    }
+}
+
 /// A [`Drive`] as a [`Core`].
 pub struct DriveCore<'a> {
     d: &'a mut Drive,
@@ -1096,12 +1102,14 @@ impl DriveCore<'_> {
         let mut dev = DevBus::new(&mut bus, &mut d.machine);
         let cpu = &mut d.cpu;
         while cpu.cycles < until {
-            if d.halted {
-                cpu.cycles = until;
-                break;
-            }
             if let Some(w) = wires {
-                w.started(self.index, cpu.cycles);
+                if !w.started(self.index, cpu.cycles) {
+                    break;
+                }
+            }
+            if d.halted {
+                cpu.cycles += 1;
+                continue;
             }
             if tracing {
                 // SAFETY: between instructions nothing else holds the state.
@@ -1117,7 +1125,7 @@ impl DriveCore<'_> {
             }
         }
         // SAFETY: the run is over.
-        unsafe { (*st).flush(until.saturating_sub(1)) };
+        unsafe { (*st).flush(cpu.cycles.saturating_sub(1)) };
         cpu.cycles
     }
 }
