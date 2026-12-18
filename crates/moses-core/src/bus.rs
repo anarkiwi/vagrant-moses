@@ -1,78 +1,26 @@
 //! The serial bus: the C64 leading other CPUs on jennings' shared wires.
 //!
 //! CIA 2 port A drives ATN (PA3), CLK (PA4) and DATA (PA5) through inverters and reads CLK
-//! (PA6) and DATA (PA7); CIA 1's FLAG takes SRQ's falling edges, sampled while software can
-//! see them (its ICR read, and each instruction start while FLAG's interrupt is enabled).
+//! (PA6) and DATA (PA7); CIA 1's FLAG takes SRQ's falling edges, every one the wires hold
+//! since it last looked, looked at while software can see them (its ICR read, and each
+//! instruction start while FLAG's interrupt is enabled).
 //!
-//! [`Bus::run_until`] runs until a watched line's wired level changes: each core checks the
-//! lines after it drives them (the C64) or after each instruction (the drives), and the
-//! C64 stops at its next instruction start.
-
-use std::cell::Cell;
+//! [`Bus::run_until`] is jennings' `System::run_until`: the C64 stops at its first
+//! instruction start at or after a watched line's change, the drives before theirs.
 
 use jennings_core::{Core as Lagger, System, Wires};
 
-use crate::iec::{ATN, CLK, DATA, SRQ};
+use crate::iec::{ACK_MASK, ATN, CLK, DATA, SRQ};
 use crate::sys::Host;
 use crate::Core;
-
-/// Lines watched for a change of their wired level, and the tick of the first change.
-pub struct Watch {
-    pub mask: u32,
-    /// The watched lines low when the run began.
-    pub levels: Cell<u32>,
-    /// The tick of the first change seen, `u64::MAX` before one.
-    pub fired: Cell<u64>,
-    /// Whether the C64 has stopped for it; until then the drives run as far as it reads.
-    pub stopped: Cell<bool>,
-}
-
-impl Watch {
-    pub fn new(mask: u32) -> Self {
-        Watch {
-            mask,
-            levels: Cell::new(0),
-            fired: Cell::new(u64::MAX),
-            stopped: Cell::new(false),
-        }
-    }
-
-    /// Note the wired levels on tick `at`: a change from the start fires the watch.
-    pub fn check(&self, wires: &Wires, at: u64) {
-        if wires.low_at(at) & self.mask != self.levels.get() {
-            self.fired.set(self.fired.get().min(at));
-        }
-    }
-
-    pub fn fired(&self) -> bool {
-        self.fired.get() != u64::MAX
-    }
-}
-
-/// A peer's handle on a [`Bus::run_until`]'s watch: the watch, and whether the peer is to
-/// stop at its first instruction from the change on once the C64 has stopped.
-#[derive(Clone, Copy)]
-pub struct WatchRef {
-    pub watch: *const Watch,
-    pub sticky: bool,
-}
-
-// SAFETY: set only for the length of [`Bus::run_until`], on the thread running it.
-unsafe impl Send for WatchRef {}
-
-impl WatchRef {
-    pub fn get(&self) -> &Watch {
-        // SAFETY: the run that set it outlives it.
-        unsafe { &*self.watch }
-    }
-}
 
 /// The C64's view of the wires while a [`Bus`] runs it.
 pub struct Iec {
     wires: *const Wires,
     held: u32,
     srq: bool,
-    watch: *const Watch,
+    /// The cycle SRQ was last looked at, None before the first look.
+    srq_at: Option<u64>,
 }
 
 // SAFETY: set only for the length of [`Bus::run`], on the thread running it.
@@ -86,30 +34,33 @@ impl Iec {
         unsafe { &*self.wires }
     }
 
-    /// The instruction starting on cycle `t`: whether a watched line has changed, and the C64
-    /// is to stop here.
+    /// The instruction starting on cycle `t`: whether the C64 is to stop here, as a
+    /// [`Bus::run_until`] has seen its change or reached its limit.
     #[inline(always)]
     pub fn started(&self, t: i64) -> bool {
-        let _ = self.wires().started(0, t as u64);
-        // SAFETY: set by the run that owns the watch.
-        !self.watch.is_null() && unsafe { &*self.watch }.fired()
+        !self.wires().started(0, t as u64)
     }
 
-    /// Drive the lines CIA 2 port A's pins `out` (`PRA | !DDRA`) hold low, on cycle `t`.
+    /// Drive the lines CIA 2 port A's pins `out` (`PRA | !DDRA`) hold low, on cycle `t`;
+    /// the acknowledge lines follow ATN released.
     pub fn drive(&mut self, out: u8, t: i64) {
         let held = held(out);
         let changed = held ^ self.held;
+        let w = self.wires();
         for line in [ATN, CLK, DATA] {
             if changed >> line & 1 != 0 {
-                self.wires().drive(0, line, held >> line & 1 != 0, t as u64);
+                w.drive(0, line, held >> line & 1 != 0, t as u64);
+            }
+        }
+        if changed >> ATN & 1 != 0 {
+            let released = held >> ATN & 1 == 0;
+            let mut m = ACK_MASK;
+            while m != 0 {
+                w.drive(0, m.trailing_zeros(), released, t as u64);
+                m &= m - 1;
             }
         }
         self.held = held;
-        if changed != 0 && !self.watch.is_null() {
-            let w = self.wires();
-            // SAFETY: as in `started`.
-            unsafe { &*self.watch }.check(w, w.tick_of(0, t as u64));
-        }
     }
 
     /// PA6 and PA7 as the bus sets them on cycle `t`.
@@ -118,11 +69,21 @@ impl Iec {
         (w.level(0, CLK, t as u64) as u8) << 6 | (w.level(0, DATA, t as u64) as u8) << 7
     }
 
-    /// Whether SRQ fell since last sampled, sampling it on cycle `t`.
+    /// Whether SRQ fell since last looked at, looking on cycle `t`.
     pub fn srq_fell(&mut self, t: i64) -> bool {
-        let high = self.wires().level(0, SRQ, t as u64);
-        let fell = self.srq && !high;
-        self.srq = high;
+        let t = t as u64;
+        // SAFETY: as in `wires`; the wires are not part of `self`.
+        let w = unsafe { &*self.wires };
+        let Some(mut at) = self.srq_at.filter(|&a| a < t) else {
+            return false;
+        };
+        let mut fell = false;
+        while let Some((e, high)) = w.edge(0, SRQ, at).filter(|e| e.0 <= t) {
+            fell |= self.srq && !high;
+            self.srq = high;
+            at = e;
+        }
+        self.srq_at = Some(t);
         fell
     }
 }
@@ -146,8 +107,6 @@ pub trait Peer: Send {
     fn core(&mut self, index: u32) -> Box<dyn Lagger + '_>;
     /// The peer itself, for its owner to reach its own type.
     fn as_any(&mut self) -> &mut dyn std::any::Any;
-    /// Check `watch` after each instruction while it is set.
-    fn watch(&mut self, _watch: Option<WatchRef>) {}
 }
 
 /// The C64 as the system's leading core.
@@ -155,11 +114,6 @@ struct Lead<'a, H: Host> {
     core: &'a mut Core,
     h: &'a mut H,
     hz: u64,
-    watch: Option<&'a Watch>,
-    /// The cycle the system's run ends on, and once the watch has stopped the C64, how
-    /// many more times its true cycle count is given before that end.
-    end: u64,
-    honest: Cell<Option<u8>>,
 }
 
 impl<H: Host> Lagger for Lead<'_, H> {
@@ -167,34 +121,22 @@ impl<H: Host> Lagger for Lead<'_, H> {
         self.hz
     }
 
-    /// A C64 the watch stopped gives its cycle count for the system's catch-up of the run
-    /// it returns from, then the run's end, so that the system's run ends there.
     fn cycles(&self) -> u64 {
-        match self.honest.get() {
-            Some(0) => self.end,
-            Some(n) => {
-                self.honest.set(Some(n - 1));
-                self.core.start() as u64
-            }
-            None => self.core.start() as u64,
-        }
+        self.core.start() as u64
     }
 
+    /// Run to the first instruction start at or after `until`, or until the wires stop the
+    /// C64 at an instruction start.
     fn run(&mut self, until: u64, _wires: &Wires) -> u64 {
         let core = &mut *self.core;
         let until = until as i64;
-        let fired = |w: Option<&Watch>| w.is_some_and(Watch::fired);
         while !(core.boundary() && core.start() >= until) && !core.jammed && !self.h.failed() {
-            if core.boundary() && fired(self.watch) {
-                self.honest.set(Some(2));
-                if let Some(w) = self.watch {
-                    w.stopped.set(true);
-                }
-                break;
-            }
             let t = core.t;
             let target = until + core.boundary() as i64;
             core.run(self.h, target.max(t + 1));
+            if core.stop {
+                break;
+            }
         }
         core.start() as u64
     }
@@ -214,20 +156,55 @@ pub struct Bus {
     hz: u64,
     held: u32,
     srq: bool,
+    srq_at: Option<u64>,
+    rise_us: f64,
 }
 
 // SAFETY: the wires' cells and pointers are reached only from inside [`Bus::run`], by
 // the one thread running it; between runs the bus moves whole.
 unsafe impl Send for Bus {}
 
+/// `us` microseconds in ticks of `wires`, rounded.
+pub fn ticks(wires: &Wires, us: f64) -> u64 {
+    (us * wires.lcm as f64 / 1e6).round().max(0.0) as u64
+}
+
+/// Released CLK, DATA and SRQ read low `rise_us` more on `wires`.
+pub fn set_rise(wires: &Wires, rise_us: f64) {
+    let t = ticks(wires, rise_us);
+    for line in [CLK, DATA, SRQ] {
+        wires.set_rise(line, t).expect("a serial line");
+    }
+}
+
 impl Bus {
     /// A bus for a C64 clocked at `hz` and `peers`, caught up every `quantum` C64 cycles.
-    pub fn new(hz: u64, mut peers: Vec<Box<dyn Peer>>, quantum: u64) -> Result<Self, String> {
+    pub fn new(hz: u64, peers: Vec<Box<dyn Peer>>, quantum: u64) -> Result<Self, String> {
+        Self::with_rise(hz, peers, quantum, 0.0)
+    }
+
+    /// As [`Bus::new`], released CLK, DATA and SRQ reading low `rise_us` more.
+    pub fn with_rise(
+        hz: u64,
+        mut peers: Vec<Box<dyn Peer>>,
+        quantum: u64,
+        rise_us: f64,
+    ) -> Result<Self, String> {
+        if peers.len() > crate::iec::SLOTS as usize {
+            return Err(format!("{} drives on one bus", peers.len()));
+        }
         let clocks: Vec<Vec<u64>> = std::iter::once(vec![hz])
             .chain(peers.iter().map(|p| p.clocks()))
             .collect();
         let slices: Vec<&[u64]> = clocks.iter().map(Vec::as_slice).collect();
         let wires = Wires::with_clocks(&slices).map_err(str::to_string)?;
+        set_rise(&wires, rise_us);
+        wires.set_history(quantum * wires.ticks_per_cycle(0));
+        let mut m = ACK_MASK;
+        while m != 0 {
+            wires.drive(0, m.trailing_zeros(), true, 0);
+            m &= m - 1;
+        }
         for (i, p) in peers.iter_mut().enumerate() {
             p.connect(&wires, i as u32 + 1);
         }
@@ -238,6 +215,8 @@ impl Bus {
             hz,
             held: 0,
             srq: true,
+            srq_at: None,
+            rise_us,
         })
     }
 
@@ -245,25 +224,39 @@ impl Bus {
     pub fn with(self, peer: Box<dyn Peer>) -> Result<Self, String> {
         let mut peers = self.peers;
         peers.push(peer);
-        Bus::new(self.hz, peers, self.quantum)
+        Bus::with_rise(self.hz, peers, self.quantum, self.rise_us)
     }
 
-    /// The lines held low now, one bit per line number.
+    /// Released CLK, DATA and SRQ read low `rise_us` more, on every source.
+    pub fn set_rise(&mut self, rise_us: f64) {
+        self.rise_us = rise_us;
+        set_rise(&self.wires, rise_us);
+    }
+
+    pub fn rise_us(&self) -> f64 {
+        self.rise_us
+    }
+
+    /// The serial lines held low now, one bit per line number.
     pub fn low(&self, core: &Core) -> u32 {
-        self.wires
-            .low_at(core.start() as u64 * self.wires.ticks_per_cycle(0))
+        let at = core.start() as u64 * self.wires.ticks_per_cycle(0);
+        self.wires.low_at(at) & ((1 << crate::drive::IEC_LINES) - 1)
     }
 
-    /// Run `core` until its next instruction starts on or after cycle `limit` (see
-    /// [`Core::start`]), the peers to the same time.
+    /// Run `core` to its first instruction boundary at or after cycle `limit` (`t >= limit`
+    /// there, see [`Core::boundary`]), the peers to the same time.
     pub fn run<H: Host>(&mut self, core: &mut Core, h: &mut H, limit: i64) {
-        self.run_watched(core, h, limit, None);
+        if core.boundary() && core.start() >= limit - 1 {
+            return;
+        }
+        let cycles = (limit - 1 - core.start()).max(1) as u64;
+        self.with_system(core, h, |sys| sys.run(cycles));
     }
 
     /// Run as [`Bus::run`] until the wired level of a line in `mask` changes from its level
-    /// at the start, or `limit`: whether it changed. The C64 stops at its first instruction
-    /// start after the change. With one drive the drive stops at its first instruction
-    /// start from the change on; with more, they run to the C64's time.
+    /// at the start, or the C64's next instruction starts on or after `limit`: whether it
+    /// changed. The C64 stops at its first instruction start at or after the change, each
+    /// drive before its first instruction starting there.
     pub fn run_until<H: Host>(
         &mut self,
         core: &mut Core,
@@ -271,66 +264,48 @@ impl Bus {
         mask: u32,
         limit: i64,
     ) -> bool {
-        let watch = Watch::new(mask);
-        let sticky = self.peers.len() == 1;
-        for p in &mut self.peers {
-            p.watch(Some(WatchRef {
-                watch: &watch,
-                sticky,
-            }));
+        if core.start() >= limit {
+            return false;
         }
-        self.run_watched(core, h, limit, Some(&watch));
-        for p in &mut self.peers {
-            p.watch(None);
-        }
-        watch.fired()
+        let end = self.wires.tick_of(0, (limit as u64).min(1 << 44));
+        let mut fired = false;
+        self.with_system(core, h, |sys| fired = sys.run_until(mask, end).is_some());
+        fired
     }
 
-    fn run_watched<H: Host>(
+    fn with_system<H: Host>(
         &mut self,
         core: &mut Core,
         h: &mut H,
-        limit: i64,
-        watch: Option<&Watch>,
+        run: impl FnOnce(&mut System<'_>),
     ) {
-        if core.start() >= limit {
-            return;
-        }
         let out = core.s.cia[1].pa_pins();
         let mut iec = Iec {
             wires: &*self.wires,
             held: self.held,
             srq: self.srq,
-            watch: std::ptr::null(),
+            srq_at: self.srq_at,
         };
         iec.drive(out, core.t);
-        if let Some(w) = watch {
-            w.levels.set(
-                self.wires
-                    .low_at(self.wires.tick_of(0, core.start() as u64))
-                    & w.mask,
-            );
-            iec.watch = w;
+        if iec.srq_at.is_none() {
+            let t = core.t as u64;
+            (iec.srq, iec.srq_at) = (self.wires.level(0, SRQ, t), Some(t));
         }
         core.s.iec = Some(iec);
-        let cycles = (limit - core.start()) as u64;
         {
             let mut cores: Vec<Box<dyn Lagger + '_>> = vec![Box::new(Lead {
-                end: core.start() as u64 + cycles,
                 core: &mut *core,
                 h,
                 hz: self.hz,
-                watch,
-                honest: Cell::new(None),
             })];
             for (i, p) in self.peers.iter_mut().enumerate() {
                 cores.push(p.core(i as u32 + 1));
             }
             let mut sys = System::new(&self.wires, cores, self.quantum).expect("clocks");
-            sys.run(cycles);
+            run(&mut sys);
         }
         if let Some(iec) = core.s.iec.take() {
-            (self.held, self.srq) = (iec.held, iec.srq);
+            (self.held, self.srq, self.srq_at) = (iec.held, iec.srq, iec.srq_at);
         }
     }
 }

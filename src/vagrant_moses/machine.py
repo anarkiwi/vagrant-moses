@@ -385,6 +385,10 @@ class Machine(Bus, Inputs):
         """Disk drives run on the native machine only (``vagrant_moses.drive.attach``)."""
         raise NotImplementedError("disk drives need the native backend")
 
+    def set_bus(self, rise_us: float = 0.0):
+        """The serial bus's rise time: native machine only (``docs/drives.md``)."""
+        raise NotImplementedError("disk drives need the native backend")
+
     @staticmethod
     def from_vsf(data, ram, regs, roms=None, sids=None, backend=None):
         """A machine resumed from VICE snapshot ``data`` (:func:`~vagrant_moses.vsf.machine`):

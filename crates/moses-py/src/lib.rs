@@ -353,6 +353,8 @@ pub struct Machine {
     views: Mutex<[Option<Py<Memory>>; 6]>,
     /// The serial bus and the drives on it, once one is attached.
     bus: UnsafeCell<Option<moses_core::bus::Bus>>,
+    /// The serial bus's rise time in microseconds, as f64 bits.
+    bus_rise: std::sync::atomic::AtomicU64,
     /// The unit number of each drive on the bus, in core order.
     units: UnsafeCell<Vec<u8>>,
 }
@@ -534,6 +536,7 @@ impl Machine {
             ntsc,
             views: Default::default(),
             bus: UnsafeCell::new(None),
+            bus_rise: std::sync::atomic::AtomicU64::new(0),
             units: UnsafeCell::new(Vec::new()),
         }
     }
@@ -1440,14 +1443,38 @@ impl Machine {
         } else {
             (985_248, 312 * 63)
         };
+        let rise = f64::from_bits(self.bus_rise.load(std::sync::atomic::Ordering::Relaxed));
         let next = match bus.take() {
             Some(b) => b.with(Box::new(d)),
-            None => moses_core::bus::Bus::new(hz, vec![Box::new(d)], quantum),
+            None => moses_core::bus::Bus::with_rise(hz, vec![Box::new(d)], quantum, rise),
         }
         .map_err(PyRuntimeError::new_err)?;
         *bus = Some(next);
         units.push(unit);
         Ok(())
+    }
+
+    /// Released CLK, DATA and SRQ on the serial bus read low `rise_us` more, for every
+    /// source, now and on drives attached later.
+    #[pyo3(signature = (rise_us=0.0))]
+    fn set_bus(&self, rise_us: f64) -> PyResult<()> {
+        if !(rise_us.is_finite() && rise_us >= 0.0) {
+            return Err(PyValueError::new_err(format!("a rise of {rise_us} us")));
+        }
+        let _claims = self.claim()?;
+        self.bus_rise
+            .store(rise_us.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: claimed above, so no run holds the bus.
+        if let Some(b) = unsafe { &mut *self.bus.get() } {
+            b.set_rise(rise_us);
+        }
+        Ok(())
+    }
+
+    /// The serial bus's rise time in microseconds.
+    #[getter]
+    fn bus_rise_us(&self) -> f64 {
+        f64::from_bits(self.bus_rise.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// The unit numbers of the drives attached, in the order attached.
@@ -1524,8 +1551,8 @@ impl Machine {
     /// from its level now, or the C64's next instruction starts on or after cycle `limit`.
     /// `lines` is a mask (one bit per `vagrant_moses.iec` line number) or line names.
     /// `(reason, cycle, levels)`: `"changed"` or `"limit"`, the C64's cycle, and the lines
-    /// low, one bit per line. The C64 stops at its first instruction start after the change;
-    /// a lone drive at its first instruction start from the change on, several at the C64's.
+    /// low, one bit per line. The C64 stops at its first instruction start at or after the
+    /// change, each drive before its first instruction starting there.
     fn run_until_lines(
         slf: &Bound<'_, Self>,
         lines: &Bound<'_, PyAny>,

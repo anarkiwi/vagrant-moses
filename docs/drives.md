@@ -18,27 +18,29 @@ m.run(m.cycle + 3_000_000)                     # the drive runs alongside
 m.drives, m.iec_low                            # [8]; lines held low, one bit per line
 m.drive_read(8, 0x77, 2); m.drive_write(8, addr, data); m.drive_cpu(8)
 disk_of(m, 8)                                  # the disk as it now is
+m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise for 0.5 us
 ```
 
 - `attach_drive(unit=8, model="1541" | "1571" | "1581", disk=None, rom=None)` puts the drive on the
   machine's `Bus` (`moses_core::bus`), the C64 leading and catching the drives up at least
   once a frame and at every serial bus access. The drive runs as from the machine's cycle 0,
   so its first run catches it up (DOS boots). Several units may be attached.
-- With a drive attached, `run(limit)` stops at the first instruction start at or after
-  `limit`, and `clone()` is refused. `digest()` and the machine's own state cover the C64
+- With a drive attached, `run(limit)` stops at the first decode with `cycle >= limit`, the
+  CPU at an instruction boundary, so `run(m.cycle)` changes nothing; `clone()` is refused. `digest()` and the machine's own state cover the C64
   only. Native backend only: the Python `Machine` raises `NotImplementedError`.
 - CIA 2 port A drives ATN (PA3), CLK (PA4) and DATA (PA5) through inverters and reads
   CLK (PA6) and DATA (PA7). Without a drive the C64 reads its own lines back, as VICE does,
-  on both backends. CIA 1's FLAG takes SRQ's falling edges, sampled at reads of its ICR
-  and, while FLAG's interrupt is enabled, at each instruction start.
+  on both backends. CIA 1's FLAG takes SRQ's falling edges: at reads of its ICR and, while
+  FLAG's interrupt is enabled, at each instruction start it takes every fall the wires hold
+  since it last looked (`Wire::edge`), so pulses between looks are not lost.
+- `set_bus(rise_us=0.0)` makes released CLK, DATA and SRQ read low `rise_us` longer, for
+  every source, on the bus now and on drives attached later (`bus_rise_us` reads it).
 - `run_until_lines(lines, limit)` (`lines` a mask or line names) runs until the wired
   level of one of those lines changes, or the first instruction start at or after cycle
   `limit`: `(reason, cycle, low)`, `reason` `"changed"` or `"limit"`, `cycle` the C64's,
-  `low` the lines held low. The C64 stops at its first instruction start after the change
-  (an instruction in flight finishes, and the drives catch up to its reads); with one
-  drive the drive stops at its first instruction start from the change on, with more they
-  run to the C64's time. It lives in `Bus::run_until`, one function to swap for jennings'
-  `System::run_until`. `drive_wd(unit)` gives a 1581's WD1772 counters.
+  `low` the lines held low. It is jennings' `System::run_until`: the C64 stops at its
+  first instruction start at or after the change, and every drive before its first
+  instruction starting there. `drive_wd(unit)` gives a 1581's WD1772 counters.
 
 ## Standalone
 
@@ -47,15 +49,20 @@ from vagrant_moses.drive import Disk, Drive, Track
 
 d = Drive("1541", unit=8, disk=Disk({(0, 36): cells}))  # rom=None: the DOS ROM
 d.run(1_000_000)                  # drive cycles, to the next instruction boundary
-d.set_lines(atn=True)             # True: the host pulls the line low
-d.lines                           # {"atn": False, ...}: True while a line is high
+d.set_lines(atn=True)             # True: the host pulls the line low, now
+d.set_lines(at_us=d.now_us + 3.25, clk=True)            # or at a time, to the nanosecond
+d.schedule_lines([(t0, "srq"), (t0 + 0.7, ())])         # the host's changes from now on
+d.lines, d.lines_at(t_us)         # {"atn": False, ...}: True while a line is high
 d.host_lines, d.drive_lines       # what each side holds low
 state = d.save(); d.load(state)
 d.disk()                          # Disk: the tracks given and every track written
+
+bus = Drives([Drive("1541"), Drive("1571", unit=9)])   # one bus, in lockstep
+bus.run_until("data")             # until any drive changes a line it drives
 ```
 
 - `Drive(model="1541" | "1571" | "1581", unit=8..11, disk=None, rom=None, expansion=(),
-  trace=False, wd=None)`. `rom=None` fetches the DOS ROM through `roms.drive_rom(model)`
+  trace=False, wd=None, rise_us=0.0, jitter_us=0.0, seed=0)`. `rom=None` fetches the DOS ROM through `roms.drive_rom(model)`
   (VICE's `dos1541-325302-01+901229-05.bin`, `dos1571-310654-05.bin` or
   `dos1581-318045-02.bin`, SHA-256 checked, cached, never in the repository). `expansion` adds RAM at `[lo, hi)` spans (`hi` 0 for
   `$10000`); a span in ROM space covers whole 4 KiB pages.
@@ -74,12 +81,12 @@ d.disk()                          # Disk: the tracks given and every track writt
   `t0 == t1` and `MECH_SYNC` with its start, end and run of ones; times in media
   microseconds as nybulah logs them).
 - `run_until(lines_change=WATCHED, limit=1 << 62)` runs until the drive changes a line it
-  drives among `lines_change` (a mask or names; ATN, CLK, DATA and SRQ by default),
-  compared after each instruction, and stops at the instruction boundary after it; or
-  until a `call` returns, or `limit` drive cycles pass. Host changes never stop it. It
-  runs at least one instruction unless halted or `limit` is 0, and returns `(reason,
-  cycle, lines)`: `"changed"`, `"halted"` or `"limit"`, the drive's cycle count and
-  `lines`.
+  drives among `lines_change` (a mask or names; ATN, CLK, DATA and SRQ by default), its
+  acknowledge included, and stops at the instruction boundary after it; or until a `call`
+  returns, or `limit` drive cycles pass. Host changes never stop it, but an acknowledge
+  following an ATN edge the host scheduled into the run is the drive's own change. It runs at least
+  one instruction unless halted or `limit` is 0, and returns `(reason, cycle, lines)`:
+  `"changed"`, `"halted"` or `"limit"`, the drive's cycle count and `lines`.
 - `hz` is the CPU clock (the 1571's follows VIA1 PA5, the 1581 runs at 2 MHz).
 - `bumps`, `inner_stops`, `underruns` and `writing` count the 1541/1571 mechanism's steps
   against the outer and inner stops and write-mode byte boundaries with no VIA2 port A
@@ -91,9 +98,48 @@ d.disk()                          # Disk: the tracks given and every track writt
   its pending events run first. `insert(disk_or_None, changed=True)` swaps the disk,
   latching /DISK CHNG.
 
-The 2-core system behind it has a host core 0 that only advances time and holds the lines
-`set_lines` asserts, clocked at the drive's fastest clock, and the drive as core 1;
-`run`/`run_until` run the drive alone, the host's time following.
+### Timing
+
+The drive leads a jennings system on timed wires ([jennings
+multicpu.md](https://github.com/anarkiwi/jennings/blob/main/docs/multicpu.md#timed-lines)):
+the drives are its cores, the host a source that is not a core, and a last core clocked at
+1 GHz that never runs makes the ticks nanoseconds (a core's own clocks must all keep its
+access point on a tick). Times are microseconds from the drive's cycle 0 (`now_us`).
+
+- Every drive's port accesses, its 6526/8520's output edges and its SRQ samples land mid
+  cycle, at `(n + 0.5)` cycles (`set_access(core, 1, 2)`): 0.5 us at 1 MHz, 0.25 us at
+  2 MHz. `lines` and `host_lines` are the bus as the drive's current cycle samples it.
+- `set_lines(at_us=None, **lines)` changes the host's lines now (the drive's next
+  instruction start) or at `at_us`; `schedule_lines(changes, after_us=None)` replaces the
+  host's changes after `after_us` (now) with `(time_us, lines held low)`, each the whole
+  set the host holds from then. A change before the host's last change of a line lands on
+  it. `lines_at(t_us)` is the bus at a time as the wires know it now.
+- `rise_us` (settable): released DATA, CLK and SRQ read low that much longer, for every
+  source, host, drive and acknowledge alike; ATN has none. Off (0) by default.
+- `jitter_us`, `seed` (`set_jitter`): VIA1 port B's bus reads (the 1581's 8520 port B)
+  sample at a uniform offset in `±jitter_us`, drawn per line read from the seeded
+  generator kept in the state. Off by default.
+- The ATN acknowledge is a jennings gate, so DATA follows the host's ATN at its edge, the
+  CPU halted or busy: on the 1541/1571 DATA is held while ATN and ATNA (PB4) differ. The
+  1581 holds DATA while ATNA and ATN are both set; the gate follows the slot's `ACK` line,
+  which the host holds while ATN is released and the 1581 while ATNA is clear.
+- The 6526/8520 serial port, as an input, shifts DATA in at each SRQ rise its per-cycle
+  samples see, walked edge by edge since its last look (`Wire::edge`): a pulse between CPU
+  accesses shifts in if a sample point falls inside it. ATN's edges into CA1 or the 1581's
+  FLAG are walked the same way.
+- `run_until` is jennings' `System::run_until` on private lines: each drive also holds
+  copies of the CLK, DATA and SRQ it drives (its acknowledge included) and a halt line
+  while a `call` has returned, lines only it drives and nothing reads.
+- `save()` covers every drive, the host's lines and schedule, the gates, the rise time
+  and each drive's jitter setting and generator.
+
+`Drives(drives, rise_us=None)` joins drives, each alone on its bus, onto one bus from
+their cycle 0, the first leading, the others caught up before each of its instructions;
+they keep their jitter and share the first's rise time unless `rise_us` is given. `run`,
+`run_until` (stopping on any drive's change or halt; `limit` and the cycle the leader's),
+`set_lines`, `schedule_lines`, `lines`, `host_lines`, `now_us`, `rise_us` and
+`save/load` act on the bus; each `Drive` still runs alone (`run` in its own cycles, the
+others to the same time; `run_until` watching only it).
 
 ## Rust
 
@@ -101,7 +147,11 @@ The 2-core system behind it has a host core 0 that only advances time and holds 
 `bus::Peer`: `clocks()` (`[1 MHz]`; the 1571 `[1 MHz, 2 MHz]`; the 1581 `[2 MHz]`),
 `connect(wires, index)`, `core(index)` and `watch` (for `Bus::run_until`).
 `Drive::with_media` adds a 1581's `MfmDisk` and `WdConfig`. `save/load`, `reset`, `peek/poke`, `call`, `disk()`, `cpu/cpu_mut`
-work on it directly; `drive::standalone::Standalone` is the runner the Python class wraps.
+work on it directly; `drive::standalone::Standalone` is the runner the Python class wraps:
+`Standalone::join(drives, rise_us)`, `run_drive`, `run_until_of(watch, mask, limit)`,
+`set_line(line, low, at)`, `schedule(after, changes)`, `bus_low/host_low(tick)`,
+`set_rise`, `set_jitter`, in nanosecond ticks. `Bus::with_rise` and `Bus::set_rise` set an
+attached bus's rise time.
 
 ## Tracks
 
@@ -137,6 +187,10 @@ DATA (PB0), CLK (PB2) and ATN (PB7); ATN drives CA1 inverted. The acknowledge ga
 DATA while ATN and ATNA (PB4) differ. PB5-6 read the unit jumpers (`unit - 8`). On the 1571
 VIA1 PA1 (FSDIR) set lets the 6526's CNT and SP drive SRQ and DATA; with it clear SRQ's
 rising edges shift DATA into the 6526.
+
+Lines 8-23 are each drive slot's private copies of its CLK, DATA and SRQ and its halt
+line, 24-27 each slot's `ACK` line and 28-30 a standalone host's copies of the CLK, DATA
+and SRQ it holds (`moses_core::iec`); nothing on the bus reads them.
 
 On the 1581 the 8520's port B drives DATA (PB1) and CLK (PB3) and reads DATA (PB0), CLK
 (PB2), ATN (PB7) and /WPRT (PB6); the acknowledge gate holds DATA while PB4 and ATN are
@@ -179,8 +233,7 @@ cleared by a step pulse with a disk in.
 
 ## Not modelled
 
-- Several drives on one standalone bus (one drive per `Drive`); on a C64 bus several
-  drives stop at the C64's time, not at the change, in `run_until_lines`.
+- Port B's jitter draws an offset per line read, where nybulah draws one per port read.
 - The 8520's TOD counting, and MFM on the 1571's WD1770.
 - The 1571's BYTE READY on VIA1 PA7, the 6522 shift registers, MFM under the WD1770, the
   bus RESET line.

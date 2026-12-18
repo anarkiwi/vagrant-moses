@@ -126,3 +126,35 @@ def test_run_until_lines_stops_at_the_first_bus_change(c64, real):
     assert why == "limit" and end >= cycle
     with pytest.raises(ValueError, match="no drive"):
         Machine(roms=real, backend="native").run_until_lines("atn", 1_000)
+
+
+def test_a_load_works_with_a_slow_bus_and_two_drives(real, dos):
+    m = kernal.boot(Machine(roms=real, backend="native"))
+    m.set_bus(rise_us=1.0)
+    assert m.bus_rise_us == 1.0
+    disk = Disk(gcr.disk_1541({"HELLO": PRG}, "TEST", "01"))
+    m.attach_drive(8, "1541", disk, rom=dos)
+    m.attach_drive(9, "1541", None, rom=dos)
+    kernal.type(m, 'LOAD"$",8\r')
+    why, cycle, _ = m.run_until_lines("atn", m.cycle + 40_000_000)
+    assert why == "changed"
+    for unit in (8, 9):
+        assert abs(m.drive_cpu(unit)[-1] - cycle * 1e6 / 985_248) < 16
+    _command(m, "")
+    _command(m, 'LOAD"HELLO",8,1\r')
+    assert bytes(m.ram[0xC000 : 0xC000 + len(PRG) - 2]) == PRG[2:]
+    m.set_bus(rise_us=0.0)
+    assert m.bus_rise_us == 0.0
+    with pytest.raises(ValueError):
+        m.set_bus(rise_us=-1.0)
+    with pytest.raises(NotImplementedError):
+        Machine(roms=real, backend="python").set_bus(rise_us=1.0)
+
+
+def test_running_to_the_cycle_it_stands_on_is_a_no_op(c64):
+    c64.run(c64.cycle + 1_000)
+    at = c64.cycle
+    c64.run(at)
+    assert c64.cycle == at
+    c64.run(at + 1)
+    assert c64.cycle >= at + 1

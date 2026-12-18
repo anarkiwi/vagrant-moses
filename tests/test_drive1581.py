@@ -231,11 +231,15 @@ ACK = """
   STA $1800
 w: LDA $1800
   BPL w
-  LDA #$02
+  LDA #$12
   STA $1800
   LDY #$40
 d: DEY
   BNE d
+  LDA #$10
+  STA $1800
+v: LDA $1800
+  BMI v
   LDA #$00
   STA $1800
   RTS
@@ -250,11 +254,13 @@ def test_run_until_stops_after_the_drive_changes_a_watched_line():
     why, cycle, lines = d.run_until("data", 1_000)
     assert why == "limit" and lines["data"] and cycle >= 1_000
     d.set_lines(atn=True)
+    assert not d.lines["data"]
     why, at, lines = d.run_until(["data"], 10_000)
-    assert why == "changed" and not lines["data"] and at - cycle < 50
+    assert why == "changed" and lines["data"] and 300 < at - cycle < 400
     why, _, _ = d.run_until(1 << ATN, 50)
     assert why == "limit"
     d.set_lines(atn=False)
+    assert not d.lines["data"]
     why, end, lines = d.run_until()
     assert why == "changed" and lines["data"]
     why, end2, _ = d.run_until(limit=100_000)

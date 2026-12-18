@@ -49,7 +49,7 @@ dev = [
     "numba>=0.60",
     # tools/mtrace.py's instruction text; dejennings depends on vagrant-moses, so dev only.
     "dejennings>=0.1.2",
-    "jennings>=0.43.1",
+    "jennings>=0.45.0",
     "awhbitahl>=0.7.0",
     "cloudchaymber>=0.13.0",
     "numpy>=1.23",

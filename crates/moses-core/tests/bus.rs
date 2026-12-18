@@ -180,7 +180,7 @@ fn run(quantum: u64, steps: &[i64]) -> (Vec<u8>, i64, u64) {
     for &n in steps {
         limit += n;
         bus.run(&mut core, &mut h, limit);
-        assert!(core.start() >= limit && core.boundary());
+        assert!(core.t >= limit && core.boundary());
     }
     let samples = core.s.ram[0x2000..0x2030].to_vec();
     let mirror = bus.peers.len() as u64;

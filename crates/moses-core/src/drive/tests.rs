@@ -140,18 +140,18 @@ fn atn_raises_the_ca1_irq_and_the_acknowledge_holds_data() {
     code.extend([0x16, 0xC0]);
     let irq = [0xE6, 0x10, 0xAD, 0x01, 0x18, 0x40];
     let mut s = Standalone::new(drive(DriveModel::D1541, &code, &irq, None));
-    s.set_trace(true);
+    s.set_trace(0, true);
     s.run(200);
-    assert_eq!(s.bus_low(), 0);
-    s.set_line(ATN, true);
+    assert_eq!(s.bus_low(s.now()), 0);
+    s.set_line(ATN, true, None);
     s.run(200);
-    assert_eq!(s.drive.peek(0x10), 1);
-    assert_eq!(s.bus_low(), 1 << ATN | 1 << DATA);
-    s.set_line(ATN, false);
+    assert_eq!(s.drives[0].peek(0x10), 1);
+    assert_eq!(s.bus_low(s.now()), 1 << ATN | 1 << DATA);
+    s.set_line(ATN, false, None);
     s.run(200);
-    assert_eq!(s.bus_low(), 0);
-    assert_eq!(s.drive.peek(0x10), 1);
-    let t = s.take_trace();
+    assert_eq!(s.bus_low(s.now()), 0);
+    assert_eq!(s.drives[0].peek(0x10), 1);
+    let t = s.take_trace(0);
     assert!(t.inst.len() > 100 * INST_BYTES);
     let masks: Vec<u8> = t.lines.chunks(LINE_BYTES).map(|r| r[8]).collect();
     assert!(masks.contains(&(1 << ATN | 1 << DATA)));
@@ -216,38 +216,42 @@ fn the_1581_map_ports_and_disk_change() {
 #[test]
 fn host_srq_rises_clock_data_into_the_1581_cia() {
     let mut s = Standalone::new(mfm_drive(&SERIAL_IN));
-    assert_eq!(s.hz(), HZ2);
+    assert_eq!(s.drives[0].hz(), HZ2);
     s.run(100);
     for i in (0..8).rev() {
-        s.set_line(DATA, 0xA5 >> i & 1 == 0);
-        s.set_line(SRQ, true);
+        s.set_line(DATA, 0xA5 >> i & 1 == 0, None);
+        s.set_line(SRQ, true, None);
         s.run(20);
-        s.set_line(SRQ, false);
+        s.set_line(SRQ, false, None);
         s.run(20);
     }
-    s.set_line(DATA, false);
+    s.set_line(DATA, false, None);
     s.run(100);
-    assert_eq!(s.drive.peek(0x10), 0xA5);
+    assert_eq!(s.drives[0].peek(0x10), 0xA5);
 }
 
 #[test]
 fn run_until_stops_after_the_change_or_at_the_limit() {
     let mut code = ATN_SETUP.to_vec();
     code.extend([0x16, 0xC0]);
-    let irq = [0xE6, 0x10, 0xAD, 0x01, 0x18, 0x40];
+    let irq = [
+        0xE6, 0x10, 0xAD, 0x01, 0x18, 0xA9, 0x08, 0x8D, 0x00, 0x18, 0x40,
+    ];
     let mut s = Standalone::new(drive(DriveModel::D1541, &code, &irq, None));
     s.run(100);
     let (why, at) = s.run_until(1 << DATA, 300);
     assert_eq!((why, at >= 400), (Stop::Limit, true));
-    s.set_line(ATN, true);
-    let (why, at) = s.run_until(1 << DATA, 10_000);
+    s.set_line(ATN, true, None);
+    assert_eq!(s.bus_low(s.now()), 1 << ATN | 1 << DATA);
+    let (why, at) = s.run_until(1 << DATA | 1 << CLK, 10_000);
     assert_eq!(why, Stop::Changed);
     assert!(at < 800);
-    assert_eq!(s.bus_low() & 1 << DATA, 1 << DATA);
+    assert_eq!(s.drives[0].cpu().pc, 0xC10A);
+    assert_eq!(s.bus_low(s.now()), 1 << ATN | 1 << CLK | 1 << DATA);
     let (why, _) = s.run_until(1 << CLK, 500);
     assert_eq!(why, Stop::Limit);
     let (why, at2) = s.run_until(1 << CLK, 0);
-    assert_eq!((why, at2 - s.drive.cpu().cycles), (Stop::Limit, 0));
+    assert_eq!((why, at2 - s.drives[0].cpu().cycles), (Stop::Limit, 0));
 }
 
 /// VIA1 PA5 out and high, a 2 MHz loop, then back to 1 MHz.
@@ -259,17 +263,16 @@ const FAST: [u8; 20] = [
 #[test]
 fn the_1571_switches_to_2_mhz_and_back() {
     let mut s = Standalone::new(drive(DriveModel::D1571, &FAST, &[], Some(gcr_disk())));
-    assert_eq!(s.hz(), HZ2);
     s.run(20);
-    assert_eq!(s.drive.hz(), HZ2);
-    let turns = s.drive.mech().turns(s.drive.cpu().cycles);
+    assert_eq!(s.drives[0].hz(), HZ2);
+    let turns = s.drives[0].mech().turns(s.drives[0].cpu().cycles);
     s.run(1000);
-    let fast = s.drive.mech().turns(s.drive.cpu().cycles) - turns;
+    let fast = s.drives[0].mech().turns(s.drives[0].cpu().cycles) - turns;
     s.run(5000);
-    assert_eq!(s.drive.hz(), HZ);
-    let turns = s.drive.mech().turns(s.drive.cpu().cycles);
+    assert_eq!(s.drives[0].hz(), HZ);
+    let turns = s.drives[0].mech().turns(s.drives[0].cpu().cycles);
     s.run(1000);
-    let slow = s.drive.mech().turns(s.drive.cpu().cycles) - turns;
+    let slow = s.drives[0].mech().turns(s.drives[0].cpu().cycles) - turns;
     assert!((slow / fast - 2.0).abs() < 0.02, "{slow} {fast}");
     let mid = s.save();
     s.load(&mid).expect("load");

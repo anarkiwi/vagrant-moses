@@ -1,15 +1,16 @@
 """Native 1541, 1571 and 1581 drives on their own serial bus, for running drive code alone.
 
-:class:`Drive` is a drive core (``moses_core::drive``) and the host end of its IEC lines on a
-two-core jennings system; :class:`Disk` holds GCR media as plain numpy cell arrays by
-``(side, halftrack)`` and :class:`MfmDisk` a 1581's MFM tracks by ``(cylinder, head)``.
+:class:`Drive` is a drive core (``moses_core::drive``) and the host end of its IEC lines on
+jennings' timed wires; :class:`Drives` puts several on one bus. :class:`Disk` holds GCR media
+as plain numpy cell arrays by ``(side, halftrack)`` and :class:`MfmDisk` a 1581's MFM tracks
+by ``(cylinder, head)``.
 ``docs/drives.md`` has the model, the trace records and the limits.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -264,9 +265,9 @@ class Drive:  # pylint: disable=too-many-public-methods
     """A 1541, 1571 or 1581 running its DOS ROM (or ``rom``) as ``unit``, ``disk`` in (an
     :class:`MfmDisk` for the 1581).
 
-    ``expansion`` adds RAM at ``[lo, hi)`` (``hi`` 0: ``$10000``); ``trace`` records for
-    :meth:`take_trace`; ``wd`` takes nybulah's ``simwd.Wd`` keywords, ``outer_stop``,
-    ``inner_stop``, ``busy_min`` and ``ra_tail`` (``docs/drives.md``).
+    ``expansion`` adds RAM at ``[lo, hi)``; ``trace`` records; ``wd`` takes nybulah's
+    ``simwd.Wd`` keywords; ``rise_us`` and ``jitter_us``/``seed`` set the bus's rise time and
+    the drive's port B read jitter (``docs/drives.md``).
     """
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -278,6 +279,9 @@ class Drive:  # pylint: disable=too-many-public-methods
         expansion: Iterable[Tuple[int, int]] = (),
         trace: bool = False,
         wd: Optional[Dict[str, int]] = None,
+        rise_us: float = 0.0,
+        jitter_us: float = 0.0,
+        seed: int = 0,
     ):
         if _core is None:  # pragma: no cover
             raise ImportError("vagrant_moses._core is not built")
@@ -286,12 +290,55 @@ class Drive:  # pylint: disable=too-many-public-methods
             *_drive_args(model, unit, disk, rom, wd),
             [(int(lo), int(hi)) for lo, hi in expansion],
             trace,
+            float(rise_us),
+            float(jitter_us),
+            int(seed),
         )
 
-    def set_lines(self, **lines: bool) -> None:
-        """Assert (True: pull low) or release the named host lines now."""
+    def set_lines(self, at_us: Optional[float] = None, **lines: bool) -> None:
+        """Assert (True: pull low) or release the named host lines now, or at ``at_us``
+        microseconds from cycle 0 (nanosecond resolution)."""
+        at = None if at_us is None else float(at_us)
         for name, low in lines.items():
-            self._core.set_line(LINES[name], bool(low))
+            self._core.set_line(LINES[name], bool(low), at)
+
+    def schedule_lines(
+        self, changes: Iterable[Tuple[float, object]], after_us: Optional[float] = None
+    ) -> None:
+        """Replace the host's changes after ``after_us`` (None: now) with ``changes``,
+        ``(time_us, lines held low)``, lines a mask or names."""
+        self._core.schedule_lines(
+            [(float(t), line_mask(low)) for t, low in changes],
+            None if after_us is None else float(after_us),
+        )
+
+    @property
+    def now_us(self) -> float:
+        """The time the drive's next instruction starts, microseconds from its cycle 0."""
+        return self._core.now_us
+
+    def lines_at(self, at_us: float) -> Dict[str, bool]:
+        """The bus levels at ``at_us``, rise included, as the wires know them now."""
+        low = self._core.bus_low_at(float(at_us))
+        return {name: not v for name, v in _named(low).items()}
+
+    @property
+    def rise_us(self) -> float:
+        """Microseconds released CLK, DATA and SRQ read low on this drive's bus."""
+        return self._core.rise_us
+
+    @rise_us.setter
+    def rise_us(self, value: float) -> None:
+        self._core.rise_us = float(value)
+
+    @property
+    def jitter_us(self) -> float:
+        """The port B bus read jitter, uniform over plus or minus this many microseconds."""
+        return self._core.jitter[0]
+
+    def set_jitter(self, jitter_us: float, seed: int = 0) -> None:
+        """Jitter port B's bus reads over plus or minus ``jitter_us``, from ``seed``."""
+        self._core.set_jitter(float(jitter_us), int(seed))
 
     @property
     def lines(self) -> Dict[str, bool]:
@@ -326,10 +373,9 @@ class Drive:  # pylint: disable=too-many-public-methods
         """Run until the drive changes a line it drives in ``lines_change`` (a mask or
         names), a :meth:`call` returns, or ``limit`` drive cycles pass.
 
-        Stops at the instruction boundary after the change and runs at least one
-        instruction unless halted or ``limit`` is 0. The host's own changes never stop it.
-        ``(reason, cycle, lines)``: ``"changed"``, ``"halted"`` or ``"limit"``, the drive's
-        cycle count, and :attr:`lines`.
+        Stops at the instruction boundary after the change (other drives on the bus before
+        their first instruction from then); the host's changes never stop it. ``(reason,
+        cycle, lines)``: ``"changed"``, ``"halted"`` or ``"limit"``, the cycle count, lines.
         """
         why, cycle = self._core.run_until(line_mask(lines_change), int(limit))
         return why, cycle, self.lines
@@ -417,7 +463,8 @@ class Drive:  # pylint: disable=too-many-public-methods
         self._core.reset()
 
     def save(self) -> bytes:
-        """The whole state: CPU, RAM, chips, media, host lines and the wires."""
+        """The whole bus's state: rise and jitter, each drive's CPU, RAM, chips and media,
+        the host's lines and the wires."""
         return self._core.save()
 
     def load(self, state: bytes) -> None:
@@ -444,6 +491,79 @@ class Drive:  # pylint: disable=too-many-public-methods
         if self.model == "1581":
             return _disk_out(self._core.mfm_disk(), MfmDisk, MfmTrack)
         return _disk_out(self._core.disk())
+
+
+class Drives:
+    """Several :class:`Drive` objects on one standalone bus in lockstep, the first leading.
+
+    Each drive must be alone on its bus; they join from their cycle 0, keep their read
+    jitter and share ``rise_us`` (the first drive's by default) and the host's lines.
+    """
+
+    def __init__(self, drives: Sequence[Drive], rise_us: Optional[float] = None):
+        self.drives: List[Drive] = list(drives)
+        rise = self.drives[0].rise_us if rise_us is None else float(rise_us)
+        _core.Drive.join([d._core for d in self.drives], rise)
+
+    def __getitem__(self, i: int) -> Drive:
+        return self.drives[i]
+
+    def __len__(self) -> int:
+        return len(self.drives)
+
+    def run(self, cycles: int) -> int:
+        """Run ``cycles`` of the leader's cycles, every drive to the same time."""
+        return self.drives[0].run(cycles)
+
+    def run_until(
+        self, lines_change=WATCHED, limit: int = 1 << 62
+    ) -> Tuple[str, int, Dict[str, bool]]:
+        """:meth:`Drive.run_until` stopping on any drive's own change or halt; ``limit``
+        and the cycle are the leader's."""
+        why, cycle = self.drives[0]._core.run_until_any(
+            line_mask(lines_change), int(limit)
+        )
+        return why, cycle, self.lines
+
+    def set_lines(self, at_us: Optional[float] = None, **lines: bool) -> None:
+        """:meth:`Drive.set_lines` on the shared bus."""
+        self.drives[0].set_lines(at_us, **lines)
+
+    def schedule_lines(self, changes, after_us: Optional[float] = None) -> None:
+        """:meth:`Drive.schedule_lines` on the shared bus."""
+        self.drives[0].schedule_lines(changes, after_us)
+
+    @property
+    def lines(self) -> Dict[str, bool]:
+        """The bus levels at the leader's time: True while a line is high."""
+        return self.drives[0].lines
+
+    @property
+    def host_lines(self) -> Dict[str, bool]:
+        """The lines the host asserts."""
+        return self.drives[0].host_lines
+
+    @property
+    def now_us(self) -> float:
+        """The leader's next instruction start, microseconds from cycle 0."""
+        return self.drives[0].now_us
+
+    @property
+    def rise_us(self) -> float:
+        """Microseconds released CLK, DATA and SRQ read low."""
+        return self.drives[0].rise_us
+
+    @rise_us.setter
+    def rise_us(self, value: float) -> None:
+        self.drives[0].rise_us = value
+
+    def save(self) -> bytes:
+        """The whole bus's state (:meth:`Drive.save`)."""
+        return self.drives[0].save()
+
+    def load(self, state: bytes) -> None:
+        """Restore a :meth:`save` of a bus built the same way."""
+        self.drives[0].load(state)
 
 
 def _disk_out(raw, disk=Disk, track=Track):
@@ -508,6 +628,7 @@ __all__ = [
     "ACCESS_DTYPE",
     "Disk",
     "Drive",
+    "Drives",
     "INST_DTYPE",
     "LINE_DTYPE",
     "MODELS",

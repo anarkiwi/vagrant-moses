@@ -1,194 +1,345 @@
-//! A drive on its own wires with the host side of the bus: a two-core system whose leader
-//! only advances time and holds the lines the host asserts, the drive as core 1.
+//! Drives on their own wires with the host end of the bus: the drives as the cores of one
+//! system, the first leading, and the host as a source that is not a core.
 //!
-//! The host is idle while the drive runs, so the drive runs on the wires directly and the
-//! host's time then follows it; the system catches up only to forget wire history.
+//! The wires keep nanosecond ticks, so host changes land between drive cycles: a last core
+//! clocked at [`HOST_HZ`] that never runs sets them, as a core's own clocks must all keep
+//! its mid-cycle access point on a tick. Each drive reaches the wires mid-cycle, released CLK,
+//! DATA and SRQ may rise slowly, and port B's bus reads may jitter. A run that stops on a
+//! drive's own lines watches the private copies it holds (`iec::own`).
 
 use jennings_core::{Core, System, Wires};
 
 use super::{Drive, Stop, IEC_LINES, LINE_BYTES};
-use crate::bus::Peer;
-use crate::wire::Wire;
+use crate::bus::{set_rise, ticks, Peer};
+use crate::iec::{self, ACK_MASK, ATN, CLK, DATA, RESET, SRQ};
 
 /// Leader cycles between catch-ups.
 pub const QUANTUM: u64 = 20_000;
+/// The host's clock: the wires' ticks are nanoseconds.
+pub const HOST_HZ: u64 = 1_000_000_000;
+/// Ticks per microsecond.
+pub const TICKS_US: f64 = (HOST_HZ / 1_000_000) as f64;
+const IEC_MASK: u32 = (1 << IEC_LINES) - 1;
+/// Ticks of drives kept behind the slowest drive: a drive samples the bus from its last
+/// sample, at most a cycle and a half back.
+const HISTORY: u64 = 4_000;
+/// Drive cycles past which a limit is no limit: their ticks stay in range.
+const FOREVER: u64 = 1 << 50;
+/// The lines only the host drives, as they stand.
+const HOST_ONLY: u32 = 1 << ATN | 1 << RESET;
+const COPIED: [u32; 3] = [CLK, DATA, SRQ];
 
-/// The host core: time, and the lines the host holds low.
-struct Host<'a> {
-    cycles: &'a mut u64,
-    low: &'a mut u32,
-    hz: u64,
+/// The private lines the host holds with its lines `low` held: CLK, DATA and SRQ's copies,
+/// and every acknowledge line while ATN is released.
+fn host_extra(low: u32) -> u32 {
+    let copies = COPIED
+        .iter()
+        .filter(|&&l| low >> l & 1 != 0)
+        .fold(0, |m, &l| m | 1 << iec::host(l));
+    copies | if low >> ATN & 1 == 0 { ACK_MASK } else { 0 }
 }
 
-impl Core for Host<'_> {
+/// Every line the host drives.
+const HOST_MASK: u32 = IEC_MASK | ACK_MASK | 0b111 << iec::HOST;
+const CONFIG_MAGIC: &[u8; 4] = b"VMS1";
+
+/// A core that only sets the wires' tick: parked past any time the drives reach.
+struct Clock;
+
+impl Core for Clock {
     fn hz(&self) -> u64 {
-        self.hz
+        HOST_HZ
     }
 
     fn cycles(&self) -> u64 {
-        *self.cycles
+        u64::MAX / 4
     }
 
-    fn run(&mut self, until: u64, _wires: &Wires) -> u64 {
-        *self.cycles = (*self.cycles).max(until);
-        *self.cycles
+    fn run(&mut self, _until: u64, _wires: &Wires) -> u64 {
+        self.cycles()
     }
 
-    fn save(&mut self, out: &mut Vec<u8>) {
-        self.cycles.put(out);
-        self.low.put(out);
-    }
+    fn save(&mut self, _out: &mut Vec<u8>) {}
 
     fn load(&mut self, state: &[u8]) -> Result<(), &'static str> {
-        if state.len() != 12 {
-            return Err("a host state of another length");
+        if state.is_empty() {
+            Ok(())
+        } else {
+            Err("a clock core holds no state")
         }
-        let mut r = state;
-        *self.cycles = u64::take(&mut r);
-        *self.low = u32::take(&mut r);
-        Ok(())
     }
 }
 
-/// A drive and the host end of its bus.
+/// Drives and the host end of their bus.
 pub struct Standalone {
-    pub drive: Drive,
-    host: u64,
-    low: u32,
-    host_trace: Vec<u8>,
-    tracing: bool,
-    hz: u64,
+    pub drives: Vec<Drive>,
+    host: u32,
+    /// Each drive's trace rows of the host's changes.
+    host_trace: Vec<Vec<u8>>,
+    rise_us: f64,
+    /// Each drive's read jitter (µs) and seed.
+    jitter: Vec<(f64, u64)>,
     wires: Box<Wires>,
 }
 
 impl Standalone {
-    /// The drive and a host clocked at the drive's fastest clock.
-    pub fn new(mut drive: Drive) -> Self {
-        let clocks = drive.clocks();
-        let hz = clocks.iter().copied().max().expect("a clock");
-        let wires = Wires::with_clocks(&[&[hz], &clocks]).expect("the drive's clocks");
-        drive.connect(&wires, 1);
-        let mut s = Standalone {
-            host: 0,
-            drive,
-            low: 0,
-            host_trace: Vec::new(),
-            tracing: false,
-            hz,
+    /// One drive and the host.
+    pub fn new(drive: Drive) -> Self {
+        Self::join(vec![drive], 0.0).expect("one drive")
+    }
+
+    /// `drives` on one bus from their cycle 0, the first leading, released lines rising for
+    /// `rise_us`.
+    pub fn join(mut drives: Vec<Drive>, rise_us: f64) -> Result<Self, String> {
+        if drives.is_empty() || drives.len() > iec::SLOTS as usize {
+            return Err(format!("{} drives on one bus", drives.len()));
+        }
+        let clocks: Vec<Vec<u64>> = drives
+            .iter()
+            .map(|d| d.model().clocks())
+            .chain(std::iter::once(vec![HOST_HZ]))
+            .collect();
+        let slices: Vec<&[u64]> = clocks.iter().map(Vec::as_slice).collect();
+        let wires = Wires::with_clocks(&slices).map_err(str::to_string)?;
+        set_rise(&wires, rise_us);
+        wires.set_history(HISTORY);
+        let host = wires.add_source();
+        wires.schedule(host, None, &[(0, host_extra(0))], HOST_MASK)?;
+        for (i, d) in drives.iter_mut().enumerate() {
+            wires.set_access(i as u32, 1, 2)?;
+            d.connect_slot(&wires, i as u32, i as u32, true);
+        }
+        let n = drives.len();
+        Ok(Standalone {
+            drives,
+            host,
+            host_trace: vec![Vec::new(); n],
+            rise_us,
+            jitter: vec![(0.0, 0); n],
             wires,
-        };
-        s.host = s.host_time();
-        s
+        })
+    }
+
+    /// The drives, back off the wires.
+    pub fn split(self) -> Vec<Drive> {
+        let mut drives = self.drives;
+        for d in &mut drives {
+            d.disconnect();
+        }
+        drives
     }
 
     fn system(&mut self) -> System<'_> {
-        let cores: Vec<Box<dyn Core + '_>> = vec![
-            Box::new(Host {
-                cycles: &mut self.host,
-                low: &mut self.low,
-                hz: self.hz,
-            }),
-            self.drive.core(1),
-        ];
+        let cores: Vec<Box<dyn Core + '_>> = self
+            .drives
+            .iter_mut()
+            .enumerate()
+            .map(|(i, d)| d.core(i as u32))
+            .chain(std::iter::once(Box::new(Clock) as Box<dyn Core>))
+            .collect();
         System::new(&self.wires, cores, QUANTUM).expect("cores on their wires")
     }
 
-    /// The host cycle the drive's next instruction starts on.
-    fn host_time(&self) -> u64 {
-        let tick = self.wires.tick_of(1, self.drive.cpu().cycles);
-        tick.div_ceil(self.wires.ticks_per_cycle(0))
+    /// The tick drive `i`'s next instruction starts on.
+    pub fn tick(&self, i: usize) -> u64 {
+        self.wires.tick_of(i, self.drives[i].cpu().cycles)
     }
 
-    /// Run the drive to its first instruction boundary at or past cycle `until`, or (with
-    /// `watch`) to the instruction after one that changes the lines it drives in the mask,
-    /// or after a `call` returns; the host's time is then the drive's.
-    fn run_drive(&mut self, until: u64, watch: Option<u32>) {
-        self.drive.set_watch(watch);
-        self.drive.core(1).run(until, &self.wires);
-        self.drive.set_watch(None);
-        let to = self.host_time();
-        if to > self.host {
-            self.host = to - 1;
-            self.system().run(1);
+    /// The tick drive `i`'s cycle `cycles` starts on, as far as ticks reach.
+    fn tick_at(&self, i: usize, cycles: u64) -> u64 {
+        self.wires.tick_of(i, cycles.min(FOREVER))
+    }
+
+    /// The tick drive `i` reaches the wires on in its current cycle: when it sees the bus now.
+    pub fn seen(&self, i: usize) -> u64 {
+        self.wires.access_tick(i, self.drives[i].cpu().cycles)
+    }
+
+    /// The tick the leader's next instruction starts on: the host's now.
+    pub fn now(&self) -> u64 {
+        self.tick(0)
+    }
+
+    /// Run every drive to its first instruction boundary at or after tick `limit`, or until
+    /// a line in `mask` changes: the tick of the change.
+    fn run_ticks(&mut self, mask: u32, limit: u64) -> Option<u64> {
+        if self.now() >= limit && mask == 0 {
+            return None;
         }
-        self.host = self.host.max(to);
+        self.system().run_until(mask, limit)
     }
 
-    /// Run `cycles` drive cycles, to the drive's first instruction boundary past them; the
-    /// host's time is then the drive's.
+    /// Run `cycles` of drive `i`'s cycles, every drive to its first instruction boundary at
+    /// or after that time.
+    pub fn run_drive(&mut self, i: usize, cycles: u64) {
+        if i == 0 {
+            self.system().run(cycles.min(FOREVER));
+            return;
+        }
+        let limit = self.tick_at(i, self.drives[i].cpu().cycles.saturating_add(cycles));
+        self.run_ticks(0, limit);
+    }
+
+    /// Run `cycles` of the leader's cycles.
     pub fn run(&mut self, cycles: u64) {
-        let until = self.drive.cpu().cycles + cycles;
-        self.run_drive(until, None);
+        self.run_drive(0, cycles);
     }
 
-    /// Run until the drive changes a line in `mask` that it drives (as `iec` numbers them),
-    /// stopping at the instruction boundary after the change; or until a `call` returns, or
-    /// `limit` drive cycles have passed. Runs at least one instruction unless the drive is
-    /// halted or `limit` is 0. Why it stopped and the drive's cycle count.
-    pub fn run_until(&mut self, mask: u32, limit: u64) -> (Stop, u64) {
-        let start = self.drive.cpu().cycles;
-        if !self.drive.halted() && limit > 0 {
-            let before = self.drive.driven() & mask;
-            self.run_drive(start + limit, Some(mask));
-            if self.drive.driven() & mask != before {
-                return (Stop::Changed, self.drive.cpu().cycles);
-            }
+    /// Run until one of the drives `watch` changes a line in `mask` that it drives (as `iec`
+    /// numbers them), every drive stopping at its first instruction boundary at or after the
+    /// change; or until one of them halts from a `call`, or `limit` cycles of the first of
+    /// them pass. Runs at least one instruction unless every one watched is halted or
+    /// `limit` is 0. Why it stopped and the first one's cycle count.
+    pub fn run_until_of(&mut self, watch: &[usize], mask: u32, limit: u64) -> (Stop, u64) {
+        let first = watch[0];
+        let start = self.drives[first].cpu().cycles;
+        if watch.iter().all(|&i| self.drives[i].halted()) {
+            return (Stop::Halted, start);
         }
-        let why = if self.drive.halted() {
+        if limit == 0 {
+            return (Stop::Limit, start);
+        }
+        let halted: Vec<bool> = watch.iter().map(|&i| self.drives[i].halted()).collect();
+        let bits = watch
+            .iter()
+            .fold(0, |m, &i| m | iec::own_mask(i as u32, mask));
+        let end = self.tick_at(first, start.saturating_add(limit));
+        let changed = self.run_ticks(bits, end).is_some();
+        let cycles = self.drives[first].cpu().cycles;
+        let newly = watch
+            .iter()
+            .zip(halted)
+            .any(|(&i, h)| !h && self.drives[i].halted());
+        let why = if newly {
             Stop::Halted
+        } else if changed {
+            Stop::Changed
         } else {
             Stop::Limit
         };
-        (why, self.drive.cpu().cycles)
+        (why, cycles)
     }
 
-    /// The host's cycle count, at the drive's fastest clock.
-    pub fn now(&self) -> u64 {
-        self.host
+    /// [`Standalone::run_until_of`] watching every drive.
+    pub fn run_until(&mut self, mask: u32, limit: u64) -> (Stop, u64) {
+        let all: Vec<usize> = (0..self.drives.len()).collect();
+        self.run_until_of(&all, mask, limit)
     }
 
-    /// The host's clock.
-    pub fn hz(&self) -> u64 {
-        self.hz
-    }
-
-    /// The host pulls `line` low (`true`) or releases it, now.
-    pub fn set_line(&mut self, line: u32, low: bool) {
-        let bit = 1 << line;
-        let held = if low { self.low | bit } else { self.low & !bit };
-        if held == self.low {
+    /// The host pulls `line` low (`true`) or releases it from tick `at` (None: now); a
+    /// change before its last change of the line lands on that one.
+    pub fn set_line(&mut self, line: u32, low: bool, at: Option<u64>) {
+        let at = at.unwrap_or_else(|| self.now());
+        let was = self.host_low(at);
+        let held = if low {
+            was | 1 << line
+        } else {
+            was & !(1 << line)
+        };
+        if held == was {
             return;
         }
-        self.low = held;
-        self.wires.drive(0, line, low, self.host);
-        if self.tracing {
-            self.host_trace
-                .extend(self.drive.cpu().cycles.to_le_bytes());
-            self.host_trace.push(self.bus_low() as u8);
+        let w = &self.wires;
+        let lines = 1 << line | host_extra(held) ^ host_extra(was);
+        let mut m = lines;
+        while m != 0 {
+            let l = m.trailing_zeros();
+            let now_low = (held | host_extra(held)) >> l & 1 != 0;
+            w.drive_source(self.host, l, now_low, at).expect("a line");
+            m &= m - 1;
+        }
+        self.trace_host(at);
+    }
+
+    /// Replace the host's changes after tick `after` (None: every change) with `changes`,
+    /// `(tick, lines held low)`, each no earlier than the last change of its line.
+    pub fn schedule(&mut self, after: Option<u64>, changes: &[(u64, u32)]) -> Result<(), String> {
+        let full: Vec<(u64, u32)> = changes
+            .iter()
+            .map(|&(t, low)| (t, low & IEC_MASK | host_extra(low & IEC_MASK)))
+            .collect();
+        self.wires
+            .schedule(self.host, after, &full, HOST_MASK)
+            .map_err(str::to_string)?;
+        for &(t, _) in changes {
+            self.trace_host(t);
+        }
+        Ok(())
+    }
+
+    /// A host change at tick `at` in each tracing drive's line trace.
+    fn trace_host(&mut self, at: u64) {
+        let low = self.bus_low(at) as u8;
+        for (i, d) in self.drives.iter().enumerate() {
+            if !d.tracing() {
+                continue;
+            }
+            let (c, now) = (d.cpu().cycles, self.tick(i));
+            let k = self.wires.ticks_per_cycle(i);
+            let cycle = if at >= now {
+                c + (at - now).div_ceil(k)
+            } else {
+                c.saturating_sub((now - at) / k)
+            };
+            self.host_trace[i].extend(cycle.to_le_bytes());
+            self.host_trace[i].push(low);
         }
     }
 
-    /// The lines the host holds low.
-    pub fn host_low(&self) -> u32 {
-        self.low
+    /// The lines the host holds low as of tick `at`.
+    pub fn host_low(&self, at: u64) -> u32 {
+        let low = self.wires.low_at(at);
+        COPIED
+            .iter()
+            .fold(low & HOST_ONLY, |m, &l| m | (low >> iec::host(l) & 1) << l)
     }
 
-    /// The lines low on the bus now.
-    pub fn bus_low(&self) -> u32 {
-        let at = self.host * self.wires.ticks_per_cycle(0);
-        self.wires.low_at(at) & ((1 << IEC_LINES) - 1)
+    /// The lines low on the bus as of tick `at`, rise included.
+    pub fn bus_low(&self, at: u64) -> u32 {
+        self.wires.low_at(at) & IEC_MASK
     }
 
-    pub fn set_trace(&mut self, on: bool) {
-        self.tracing = on;
-        self.drive.set_trace(on);
+    /// Released CLK, DATA and SRQ read low `rise_us` more.
+    pub fn set_rise(&mut self, rise_us: f64) {
+        self.rise_us = rise_us;
+        set_rise(&self.wires, rise_us);
     }
 
-    /// The drive's instruction and access traces, and the line trace with the host's
-    /// changes merged in cycle order.
-    pub fn take_trace(&mut self) -> super::Trace {
-        let mut t = self.drive.take_trace();
-        let host = std::mem::take(&mut self.host_trace);
+    pub fn rise_us(&self) -> f64 {
+        self.rise_us
+    }
+
+    /// Drive `i`'s port B bus reads jitter uniformly over `±jitter_us`, from `seed`.
+    pub fn set_jitter(&mut self, i: usize, jitter_us: f64, seed: u64) -> Result<(), String> {
+        let t = (jitter_us * TICKS_US).round().max(0.0) as u64;
+        self.wires
+            .set_jitter(i as u32, t, seed)
+            .map_err(str::to_string)?;
+        self.jitter[i] = (jitter_us, seed);
+        Ok(())
+    }
+
+    pub fn jitter(&self, i: usize) -> (f64, u64) {
+        self.jitter[i]
+    }
+
+    /// `us` microseconds in ticks.
+    pub fn ticks(&self, us: f64) -> u64 {
+        ticks(&self.wires, us)
+    }
+
+    pub fn set_trace(&mut self, i: usize, on: bool) {
+        self.drives[i].set_trace(on);
+        if !on {
+            self.host_trace[i].clear();
+        }
+    }
+
+    /// Drive `i`'s instruction and access traces, and the line trace with the host's changes
+    /// merged in cycle order.
+    pub fn take_trace(&mut self, i: usize) -> super::Trace {
+        let mut t = self.drives[i].take_trace();
+        let host = std::mem::take(&mut self.host_trace[i]);
         let mut rows: Vec<&[u8]> = t
             .lines
             .chunks(LINE_BYTES)
@@ -199,12 +350,30 @@ impl Standalone {
         t
     }
 
-    /// The whole state: both cores and the wires.
+    /// The whole state: the rise and jitter settings, every drive and the wires.
     pub fn save(&mut self) -> Vec<u8> {
-        self.system().save()
+        let mut out = CONFIG_MAGIC.to_vec();
+        out.extend(self.rise_us.to_le_bytes());
+        for &(j, seed) in &self.jitter {
+            out.extend(j.to_le_bytes());
+            out.extend(seed.to_le_bytes());
+        }
+        out.extend(self.system().save());
+        out
     }
 
     pub fn load(&mut self, state: &[u8]) -> Result<(), String> {
-        self.system().load(state).map_err(str::to_string)
+        let head = 4 + 8 + 16 * self.drives.len();
+        if state.len() < head || &state[..4] != CONFIG_MAGIC {
+            return Err("not a drive bus state".into());
+        }
+        let f = |at: usize| f64::from_le_bytes(state[at..at + 8].try_into().expect("8"));
+        let u = |at: usize| u64::from_le_bytes(state[at..at + 8].try_into().expect("8"));
+        self.system().load(&state[head..]).map_err(str::to_string)?;
+        self.rise_us = f(4);
+        for i in 0..self.jitter.len() {
+            self.jitter[i] = (f(12 + 16 * i), u(20 + 16 * i));
+        }
+        Ok(())
     }
 }
