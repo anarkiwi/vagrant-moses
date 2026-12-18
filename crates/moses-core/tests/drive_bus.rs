@@ -139,3 +139,31 @@ fn the_1571_lists_its_two_clocks() {
     let d = Drive::new(DriveModel::D1571, &[0xEA; 0x8000], 8, None).unwrap();
     assert_eq!(d.clocks(), vec![1_000_000, 2_000_000]);
 }
+
+/// C64 and drive cycles per second with a 1541 running the DOS ROM at `$MOSES_DOS1541`
+/// (`cargo test --release --test drive_bus -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn c64_and_1541_dos_speed() {
+    let Ok(path) = std::env::var("MOSES_DOS1541") else {
+        return;
+    };
+    let rom = std::fs::read(path).unwrap();
+    let mut core = c64(48);
+    let drive = Drive::new(DriveModel::D1541, &rom, 8, None).unwrap();
+    let mut bus = Bus::new(985_248, vec![Box::new(drive)], 19_656).unwrap();
+    let mut h = Quiet;
+    let (start, t0) = (core.t, std::time::Instant::now());
+    for frame in 1..=200 {
+        bus.run(&mut core, &mut h, start + frame * 19_656);
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    let c64 = (core.t - start) as f64;
+    let drive = bus.peers[0].core(1).cycles() as f64;
+    println!(
+        "C64 {:.0} cycles/s, drive {:.0} cycles/s, combined {:.0} cycles/s",
+        c64 / secs,
+        drive / secs,
+        (c64 + drive) / secs
+    );
+}

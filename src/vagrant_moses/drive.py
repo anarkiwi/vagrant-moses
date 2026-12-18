@@ -86,6 +86,11 @@ def _disk_args(disk: Disk) -> list:
     ]
 
 
+def _named(low: int) -> Dict[str, bool]:
+    """``{line: held low}`` of a mask with one bit per line number."""
+    return {name: bool(low >> n & 1) for name, n in LINES.items()}
+
+
 class Drive:  # pylint: disable=too-many-public-methods
     """A 1541 or 1571 running its DOS ROM (or ``rom``) as ``unit``, ``disk`` inserted.
 
@@ -130,20 +135,17 @@ class Drive:  # pylint: disable=too-many-public-methods
     @property
     def lines(self) -> Dict[str, bool]:
         """The bus levels: True while a line is high."""
-        low = self._core.bus_low
-        return {name: not low >> n & 1 for name, n in LINES.items()}
+        return {name: not low for name, low in _named(self._core.bus_low).items()}
 
     @property
     def host_lines(self) -> Dict[str, bool]:
         """The lines the host asserts (holds low)."""
-        low = self._core.host_low
-        return {name: bool(low >> n & 1) for name, n in LINES.items()}
+        return _named(self._core.host_low)
 
     @property
     def drive_lines(self) -> Dict[str, bool]:
         """The lines the drive asserts."""
-        low = self._core.drive_low
-        return {name: bool(low >> n & 1) for name, n in LINES.items()}
+        return _named(self._core.drive_low)
 
     def run(self, cycles: int) -> int:
         """Run ``cycles`` drive cycles (to the next instruction boundary); the cycle count."""

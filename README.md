@@ -74,6 +74,7 @@ vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $lo
 - [SID write order and hard restart: event patterns, the order cover, the settled hard restart](docs/sidorder.md)
 - [C64 programs as C: the I/O model and host over deity-informant's 6502 → C translator](docs/cgen.md)
 - [The C64 host of deity-informant's lifter: devices, machine description, oracle, checks, SMC scenarios](docs/lift.md)
+- [1541 and 1571 drives: Python and Rust API, tracks, bus lines, what is modelled, differences from nybulah](docs/drives.md)
 - [Hardware register names: SID, VIC-II, CIA1, CIA2 and the 1541/1571/1581 drives' chips and job queue](docs/regnames.md)
 - [Release media: nested containers, disk geometries, tapes, charsets, and the CLI](docs/media.md)
 

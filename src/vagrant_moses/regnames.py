@@ -125,19 +125,28 @@ DOS = Device(
     (Mirror(0, 0x11, 0, 0x12), Mirror(0x300, 0x7FF, 0x300, 0x500)),
 )
 
+
+def _windows(device: Device, *bases: int) -> Device:
+    """``device`` also decoded at each of ``bases``, its first window repeated there."""
+    m = device.mirrors[0]
+    extra = tuple(Mirror(b, b + m.hi - m.lo, m.base, m.stride) for b in bases)
+    return device._replace(mirrors=device.mirrors + extra)
+
+
 #: ``{model: devices}`` of each Commodore disk drive: the 1541's VIAs (repeating every
-#: 16 bytes through their 1 KiB windows), the 1571's VIAs, WD1770 and CIA, the 1581's CIA
+#: 16 bytes through 1 KiB windows at ``$1800``/``$1C00`` and again every ``$2000`` below
+#: ``$8000``), the 1571's VIAs, WD1770 (every 4 bytes to ``$3FFF``) and CIA, the 1581's CIA
 #: and WD1770, and the DOS job queue of the 1541 and 1571.
 DRIVES = {
     "1541": (
-        _chip("VIA1", 0x1800, VIA_NAMES, 0x1BFF),
-        _chip("VIA2", 0x1C00, VIA_NAMES, 0x1FFF),
+        _windows(_chip("VIA1", 0x1800, VIA_NAMES, 0x1BFF), 0x3800, 0x5800, 0x7800),
+        _windows(_chip("VIA2", 0x1C00, VIA_NAMES, 0x1FFF), 0x3C00, 0x5C00, 0x7C00),
         DOS,
     ),
     "1571": (
         _chip("VIA1", 0x1800, VIA_NAMES, 0x1BFF),
         _chip("VIA2", 0x1C00, VIA_NAMES, 0x1FFF),
-        _chip("WD", 0x2000, WD1770_NAMES),
+        _chip("WD", 0x2000, WD1770_NAMES, 0x3FFF),
         _chip("CIA", 0x4000, CIA_NAMES),
         DOS,
     ),
