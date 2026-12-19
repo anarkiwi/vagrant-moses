@@ -4,9 +4,11 @@
 ``(zp),Y`` copy, illegal opcodes and a ``$D012`` spin, with all sprites enabled.
 ``heavy``: an ``STA $D400,X`` loop over every register. The SID is absent (``none``), a
 Python device (``device``) or a NativeSid whose chip is never asked (``logged``).
-Only ``Machine.run`` is timed; the NativeSid log is drained between slices.
+Only ``Machine.run`` is timed; the NativeSid log is drained between slices. ``--drives``
+attaches 1541s spinning on ``INC``/``JMP`` (native only), ``--unmet`` arms a breakpoint
+and a watchpoint on each that never stop it.
 
-    python tools/bench_machine.py --seconds 20 --backend native
+    python tools/bench_machine.py --seconds 20 --backend native --drives 1 --unmet
 """
 
 from __future__ import annotations
@@ -108,7 +110,24 @@ class Counted:
         self.count += len(self.dev.drain_writes())
 
 
-def bench(backend, workload, kind, seconds):
+def drive_rom() -> bytes:
+    """A 1541 ROM whose reset loops ``INC $0400``, ``JMP $C000``."""
+    rom = bytearray([0xEA] * 0x4000)
+    rom[:6] = bytes([0xEE, 0x00, 0x04, 0x4C, 0x00, 0xC0])
+    rom[-4:] = bytes([0x00, 0xC0, 0x00, 0xC0])
+    return bytes(rom)
+
+
+def attach(machine, drives, unmet):
+    """Attach ``drives`` 1541s from unit 8, each with stops that never stop it if ``unmet``."""
+    for unit in range(8, 8 + drives):
+        machine.attach_drive(unit, "1541", None, rom=drive_rom())
+        if unmet:
+            machine.drive_breakpoint(unit, 0x1234)
+            machine.drive_watchpoint(unit, 0x0700, 0x07FF)
+
+
+def bench(backend, workload, kind, seconds, drives=0, unmet=False):
     """``(Mcycles/s, best slice Mcycles/s, x realtime, SID writes)`` for ``seconds`` PAL
     seconds; the best slice is the least disturbed by other load on the host."""
     sid = {"none": None, "device": Sid(), "logged": Counted()}[kind]
@@ -121,6 +140,7 @@ def bench(backend, workload, kind, seconds):
         place(machine.ram, src, org)
     machine.ram[TABLE : TABLE + 256] = bytes(range(256))
     start = machine.reset(ORG, boot_cycle(False))
+    attach(machine, drives, unmet)
     clock = mm.PAL.clock_hz
     slices, wall, best = int(seconds * SLICES), 0.0, float("inf")
     for n in tqdm(
@@ -150,13 +170,17 @@ def main():
     parser.add_argument("--backend", choices=("python", "native"), action="append")
     parser.add_argument("--workload", choices=("play", "heavy"), action="append")
     parser.add_argument("--sid", choices=("none", "device", "logged"), action="append")
+    parser.add_argument("--drives", type=int, default=0)
+    parser.add_argument("--unmet", action="store_true")
     args = parser.parse_args()
     print("| backend | workload | SID | Mcycles/s | best | x realtime | SID writes |")
     print("|---|---|---|---:|---:|---:|---:|")
     for backend in args.backend or BACKENDS:
         for workload in args.workload or ("play", "heavy"):
             for kind in args.sid or ("none", "device", "logged"):
-                mcps, best, ratio, writes = bench(backend, workload, kind, args.seconds)
+                mcps, best, ratio, writes = bench(
+                    backend, workload, kind, args.seconds, args.drives, args.unmet
+                )
                 print(
                     f"| {backend} | {workload} | {kind} | {mcps:.2f} | {best:.2f} "
                     f"| {ratio:.1f} | {writes} |"

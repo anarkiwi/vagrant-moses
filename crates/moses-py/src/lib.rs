@@ -27,7 +27,7 @@ use moses_core::reu::{geometry, REGS, SIZES};
 use moses_core::seg::{Segs, EARLY, ENDS, MAX_CAP};
 use moses_core::smc::{Budget, STOPS, STOP_JAM, STOP_NONE};
 use moses_core::trace::{Facts, Scan, Tracer};
-use moses_core::wp::{Stop, Watchpoint, CHIPS};
+use moses_core::wp::{Stop, Watchpoint, Watchpoints, CHIPS};
 use moses_core::{
     device, smc, Config, Core, Host, Layout, Recorder, SidDev, SidShared, SidState, Watch,
 };
@@ -306,6 +306,129 @@ fn byte(v: i64) -> PyResult<u8> {
     u8::try_from(v).map_err(|_| PyValueError::new_err("byte must be in range(0, 256)"))
 }
 
+/// A watchpoint as `Machine.watchpoint` takes it.
+#[allow(clippy::too_many_arguments)]
+fn watchpoint_of(
+    lo: i64,
+    hi: i64,
+    kind: &str,
+    value: Option<i64>,
+    mask: i64,
+    changed: bool,
+    dummy: bool,
+) -> PyResult<Watchpoint> {
+    let (lo, hi) = (address(lo)?, address(hi)?);
+    if lo > hi {
+        return Err(PyValueError::new_err("the watched range is empty"));
+    }
+    let (read, write) = match kind {
+        "r" => (true, false),
+        "w" => (false, true),
+        "rw" => (true, true),
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "kind must be 'r', 'w' or 'rw', got {kind:?}"
+            )))
+        }
+    };
+    Ok(Watchpoint {
+        id: 0,
+        lo,
+        hi,
+        read,
+        write,
+        value: value.map(byte).transpose()?,
+        mask: byte(mask)?,
+        changed,
+        dummy,
+    })
+}
+
+/// `wps`' watchpoints, oldest first, as `vagrant_moses.machine.Watchpoint`.
+fn watchpoints_out<'py>(
+    py: Python<'py>,
+    wps: Option<&Watchpoints>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let cls = machine_tuple(py, "Watchpoint")?;
+    let Some(wps) = wps else {
+        return Ok(Vec::new());
+    };
+    wps.list()
+        .iter()
+        .map(|w| {
+            let kind = match (w.read, w.write) {
+                (true, true) => "rw",
+                (true, false) => "r",
+                _ => "w",
+            };
+            cls.call1((w.id, w.lo, w.hi, kind, w.value, w.mask, w.changed, w.dummy))
+        })
+        .collect()
+}
+
+/// `wps`' breakpoints, oldest first, as `vagrant_moses.machine.Breakpoint`.
+fn breakpoints_out<'py>(
+    py: Python<'py>,
+    wps: Option<&Watchpoints>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let cls = machine_tuple(py, "Breakpoint")?;
+    let Some(wps) = wps else {
+        return Ok(Vec::new());
+    };
+    wps.breaks()
+        .iter()
+        .map(|b| cls.call1((b.id, b.addr)))
+        .collect()
+}
+
+/// `stop` as a `vagrant_moses.machine.Stop`: the C64's (`unit` None) or drive `unit`'s,
+/// its chip named from that CPU's chips.
+fn stop_out<'py>(py: Python<'py>, stop: Stop, unit: Option<u8>) -> PyResult<Bound<'py, PyAny>> {
+    let cls = machine_tuple(py, "Stop")?;
+    match stop {
+        Stop::Watch(h) => {
+            let targets = PyTuple::new(py, &h.targets)?;
+            let chips: &[&str] = match unit {
+                None => &CHIPS,
+                Some(_) => &moses_core::drive::CHIPS,
+            };
+            let args = (
+                "watch",
+                h.pc,
+                h.addr,
+                h.value,
+                h.old,
+                h.target(),
+                h.cycle,
+                h.dummy,
+                targets,
+                h.write(),
+                chips[h.chip as usize],
+                unit,
+            );
+            cls.call1(args)
+        }
+        Stop::Break { pc, cycle } => {
+            let none = || None::<u8>;
+            let args = (
+                "break",
+                pc,
+                None::<u16>,
+                none(),
+                none(),
+                None::<u32>,
+                cycle,
+                false,
+                PyTuple::empty(py),
+                false,
+                None::<&str>,
+                unit,
+            );
+            cls.call1(args)
+        }
+    }
+}
+
 fn octets(obj: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
     if let Ok(buf) = PyBuffer::<u8>::get(obj) {
         return buf.to_vec(obj.py());
@@ -578,6 +701,15 @@ impl Machine {
             .ok_or_else(|| PyValueError::new_err(format!("no drive {unit}")))?;
         let peer = bus.as_mut().expect("units are on the bus").peers[i].as_any();
         Ok(peer.downcast_mut().expect("a drive"))
+    }
+
+    /// The drive attached as `unit`, for setting its stops: refused from a hook, as the
+    /// run holding the bus fences on the stops set when it started.
+    fn stopping(&self, unit: u8) -> PyResult<&mut moses_core::drive::Drive> {
+        if self.owner.here() {
+            return Err(PyRuntimeError::new_err("the machine is running"));
+        }
+        self.attached(unit)
     }
 
     /// The hook a port write dispatches to, once the write is made.
@@ -1080,31 +1212,7 @@ impl Machine {
         changed: bool,
         dummy: bool,
     ) -> PyResult<u32> {
-        let (lo, hi) = (address(lo)?, address(hi)?);
-        if lo > hi {
-            return Err(PyValueError::new_err("the watched range is empty"));
-        }
-        let (read, write) = match kind {
-            "r" => (true, false),
-            "w" => (false, true),
-            "rw" => (true, true),
-            _ => {
-                return Err(PyValueError::new_err(format!(
-                    "kind must be 'r', 'w' or 'rw', got {kind:?}"
-                )))
-            }
-        };
-        let w = Watchpoint {
-            id: 0,
-            lo,
-            hi,
-            read,
-            write,
-            value: value.map(byte).transpose()?,
-            mask: byte(mask)?,
-            changed,
-            dummy,
-        };
+        let w = watchpoint_of(lo, hi, kind, value, mask, changed, dummy)?;
         let core = self.core()?;
         Ok(core.s.wp.get_or_insert_with(Box::default).add(w))
     }
@@ -1128,32 +1236,41 @@ impl Machine {
 
     /// The breakpoints set, oldest first: `Breakpoint(id, addr)`.
     fn breakpoints<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        let cls = machine_tuple(py, "Breakpoint")?;
-        let core = self.core()?;
-        let Some(wps) = core.s.wp.as_deref() else {
-            return Ok(Vec::new());
+        breakpoints_out(py, self.core()?.s.wp.as_deref())
+    }
+
+    /// The watchpoint hits waiting for a decode to stop at: the C64's, or with `unit` that
+    /// drive's, waiting for an instruction start.
+    #[pyo3(signature = (unit=None))]
+    fn pending_hits(&self, unit: Option<u8>) -> PyResult<usize> {
+        let wps = match unit {
+            None => self.core()?.s.wp.as_deref(),
+            Some(u) => self.attached(u)?.wp(),
         };
-        wps.breaks()
-            .iter()
-            .map(|b| cls.call1((b.id, b.addr)))
-            .collect()
+        Ok(wps.map_or(0, |w| w.hits.len()))
     }
 
-    /// The watchpoint hits waiting for a decode to stop at.
-    fn pending_hits(&self) -> PyResult<usize> {
-        Ok(self.core()?.s.wp.as_deref().map_or(0, |w| w.hits.len()))
+    /// The id of the breakpoint owed at this decode (with `unit`, that drive's instruction
+    /// start), delivered by a run after the hits waiting; `None` when none is owed.
+    #[pyo3(signature = (unit=None))]
+    fn pending_break(&self, unit: Option<u8>) -> PyResult<Option<u32>> {
+        match unit {
+            None => Ok(self.core()?.pending_break()),
+            Some(u) => Ok(self.attached(u)?.pending_break()),
+        }
     }
 
-    /// The id of the breakpoint owed at this decode, delivered by a run after the hits
-    /// waiting; `None` when none is owed.
-    fn pending_break(&self) -> PyResult<Option<u32>> {
-        Ok(self.core()?.pending_break())
-    }
-
-    /// Discard the watchpoint hits waiting, and a breakpoint stop owed behind them.
-    fn drop_hits(&self) -> PyResult<()> {
-        if let Some(w) = self.core()?.s.wp.as_deref_mut() {
-            w.drop_hits();
+    /// Discard the watchpoint hits waiting, and a breakpoint stop owed behind them: the
+    /// C64's, or with `unit` that drive's.
+    #[pyo3(signature = (unit=None))]
+    fn drop_hits(&self, unit: Option<u8>) -> PyResult<()> {
+        match unit {
+            None => {
+                if let Some(w) = self.core()?.s.wp.as_deref_mut() {
+                    w.drop_hits();
+                }
+            }
+            Some(u) => self.attached(u)?.wp_mut().drop_hits(),
         }
         Ok(())
     }
@@ -1170,69 +1287,99 @@ impl Machine {
     /// The watchpoints set, oldest first: `Watchpoint(id, lo, hi, kind, value, mask, changed,
     /// dummy)`.
     fn watchpoints<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        let cls = machine_tuple(py, "Watchpoint")?;
-        let core = self.core()?;
-        let Some(wps) = core.s.wp.as_deref() else {
-            return Ok(Vec::new());
-        };
-        wps.list()
-            .iter()
-            .map(|w| {
-                let kind = match (w.read, w.write) {
-                    (true, true) => "rw",
-                    (true, false) => "r",
-                    _ => "w",
-                };
-                cls.call1((w.id, w.lo, w.hi, kind, w.value, w.mask, w.changed, w.dummy))
-            })
-            .collect()
+        watchpoints_out(py, self.core()?.s.wp.as_deref())
     }
 
     /// The watchpoint hit or breakpoint the last run stopped at, `Stop(reason, pc, addr,
-    /// value, old, target, cycle, dummy, targets, write, chip)` with `reason` `"watch"` or
-    /// `"break"`; `None` when it ended otherwise.
+    /// value, old, target, cycle, dummy, targets, write, chip, unit)` with `reason`
+    /// `"watch"` or `"break"` and `unit` the drive's that stopped (None: the C64's); `None`
+    /// when it ended otherwise.
     #[getter]
     fn last_stop<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let Some(stop) = self.core()?.last_stop.clone() else {
+        let core = self.core()?;
+        if let Some(stop) = core.last_stop.clone() {
+            return stop_out(py, stop, None).map(Some);
+        }
+        if self.owner.here() {
+            return Ok(None);
+        }
+        // SAFETY: idle machine (not from a hook), GIL held.
+        let (bus, units) = unsafe { (&mut *self.bus.get(), &*self.units.get()) };
+        let Some(bus) = bus.as_mut() else {
             return Ok(None);
         };
-        let cls = machine_tuple(py, "Stop")?;
-        match stop {
-            Stop::Watch(h) => {
-                let targets = PyTuple::new(py, &h.targets)?;
-                let args = (
-                    "watch",
-                    h.pc,
-                    h.addr,
-                    h.value,
-                    h.old,
-                    h.target(),
-                    h.cycle,
-                    h.dummy,
-                    targets,
-                    h.write(),
-                    CHIPS[h.chip as usize],
-                );
-                cls.call1(args).map(Some)
-            }
-            Stop::Break { pc, cycle } => {
-                let none = || None::<u8>;
-                let args = (
-                    "break",
-                    pc,
-                    None::<u16>,
-                    none(),
-                    none(),
-                    None::<u32>,
-                    cycle,
-                    false,
-                    PyTuple::empty(py),
-                    false,
-                    None::<&str>,
-                );
-                cls.call1(args).map(Some)
+        for (p, &unit) in bus.peers.iter_mut().zip(units) {
+            let d: &mut moses_core::drive::Drive = p.as_any().downcast_mut().expect("a drive");
+            if let Some(stop) = d.last_stop.clone() {
+                return stop_out(py, stop, Some(unit)).map(Some);
             }
         }
+        Ok(None)
+    }
+
+    /// Watch drive `unit`'s CPU's data accesses as `watchpoint` does the C64's
+    /// (docs/drives.md, Stops): a hit stops the run at the drive's next instruction start.
+    /// Returns the watchpoint's id, counted per unit.
+    #[pyo3(signature = (unit, lo, hi, kind="rw", value=None, mask=0xFF, changed=false, dummy=true))]
+    #[allow(clippy::too_many_arguments)]
+    fn drive_watchpoint(
+        &self,
+        unit: u8,
+        lo: i64,
+        hi: i64,
+        kind: &str,
+        value: Option<i64>,
+        mask: i64,
+        changed: bool,
+        dummy: bool,
+    ) -> PyResult<u32> {
+        let w = watchpoint_of(lo, hi, kind, value, mask, changed, dummy)?;
+        Ok(self.stopping(unit)?.wp_mut().add(w))
+    }
+
+    /// Stop runs where drive `unit`'s CPU starts the instruction at `addr`, before it runs
+    /// (docs/drives.md, Stops). Returns the breakpoint's id, counted per unit.
+    fn drive_breakpoint(&self, unit: u8, addr: i64) -> PyResult<u32> {
+        let addr = address(addr)?;
+        Ok(self.stopping(unit)?.wp_mut().add_break(addr))
+    }
+
+    /// Clear drive `unit`'s watchpoint `id`, and a hit of it the run has yet to stop at.
+    fn drive_clear_watchpoint(&self, unit: u8, id: u32) -> PyResult<()> {
+        if !self.stopping(unit)?.wp_mut().remove(id) {
+            return Err(PyValueError::new_err(format!(
+                "no watchpoint {id} on drive {unit}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Clear drive `unit`'s breakpoint `id`.
+    fn drive_clear_breakpoint(&self, unit: u8, id: u32) -> PyResult<()> {
+        if !self.stopping(unit)?.wp_mut().remove_break(id) {
+            return Err(PyValueError::new_err(format!(
+                "no breakpoint {id} on drive {unit}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Drive `unit`'s watchpoints, oldest first, as `watchpoints`.
+    fn drive_watchpoints<'py>(
+        &self,
+        py: Python<'py>,
+        unit: u8,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        watchpoints_out(py, self.attached(unit)?.wp())
+    }
+
+    /// Drive `unit`'s breakpoints, oldest first, as `breakpoints`.
+    fn drive_breakpoints<'py>(
+        &self,
+        py: Python<'py>,
+        unit: u8,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        breakpoints_out(py, self.attached(unit)?.wp())
     }
 
     fn __getitem__(&self, addr: i64) -> PyResult<u8> {

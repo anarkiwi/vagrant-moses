@@ -396,17 +396,21 @@ impl Core {
     /// the cycle its opcode was fetched on.
     fn decode<H: Host>(&mut self, h: &mut H) {
         let fetch = self.t - self.redecode as i64;
+        let mut fenced = false;
+        if let Some(iec) = &self.s.iec {
+            if iec.started(fetch) {
+                self.stop = true;
+                fenced = H::WATCH && iec.fenced(fetch);
+            }
+            if self.s.cia[0].icr_mask() & 0x10 != 0 {
+                self.s.srq_poll();
+            }
+        }
         if H::WATCH {
             if let Some(c) = self.s.cp.as_deref_mut() {
                 c.fetch = fetch;
             }
-            self.watch_decode(fetch);
-        }
-        if let Some(iec) = &self.s.iec {
-            self.stop |= iec.started(fetch);
-            if self.s.cia[0].icr_mask() & 0x10 != 0 {
-                self.s.srq_poll();
-            }
+            self.watch_decode(fetch, fenced);
         }
         let mut regs = None;
         if H::SEG {
@@ -458,7 +462,7 @@ impl Core {
             }
         }
         if H::WATCH && !self.redecode {
-            self.watch_break();
+            self.watch_break(fenced);
         }
         let pc = self.cpu.pc;
         if let Some(r) = self.s.rec.as_deref_mut() {
@@ -826,11 +830,15 @@ impl Core {
         }
     }
 
-    /// A decode of the opcode fetched on cycle `fetch`, and a stop at the oldest hit waiting.
+    /// A decode of the opcode fetched on cycle `fetch`, and a stop at the oldest hit waiting
+    /// unless a drive's stop `fenced` the run first, which leaves it for the next run.
     #[inline(always)]
-    fn watch_decode(&mut self, fetch: i64) {
+    fn watch_decode(&mut self, fetch: i64, fenced: bool) {
         if let Some(w) = self.s.wp.as_deref_mut() {
             w.fetch(fetch);
+            if fenced {
+                return;
+            }
             if let Some(hit) = w.hits.pop_front() {
                 self.last_stop = Some(wp::Stop::Watch(hit));
                 self.stop = true;
@@ -839,9 +847,10 @@ impl Core {
     }
 
     /// A decode, its decode hook and trap run, at a breakpoint: a stop there, or, behind the
-    /// hit popped at that decode, a stop owed to the next run starting there.
+    /// hit popped at that decode or a drive's stop (`fenced`), a stop owed to the next run
+    /// starting there.
     #[inline(always)]
-    fn watch_break(&mut self) {
+    fn watch_break(&mut self, fenced: bool) {
         let pc = self.cpu.pc;
         let Some(w) = self.s.wp.as_deref_mut() else {
             return;
@@ -849,7 +858,7 @@ impl Core {
         if !w.breaks_at(pc) {
             return;
         }
-        if matches!(self.last_stop, Some(wp::Stop::Watch(_))) {
+        if fenced || matches!(self.last_stop, Some(wp::Stop::Watch(_))) {
             w.owed = Some((self.t, pc));
         } else {
             self.last_stop = Some(wp::Stop::Break { pc, cycle: self.t });

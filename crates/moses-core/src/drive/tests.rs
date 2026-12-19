@@ -1,5 +1,6 @@
 use super::standalone::Standalone;
 use super::*;
+use crate::wp::{Hit, Watchpoint};
 
 /// A ROM of NOPs with `code` at its start (`$C000`), `irq` at `$C100` and the vectors.
 fn rom(model: DriveModel, code: &[u8], irq: &[u8]) -> Vec<u8> {
@@ -569,4 +570,146 @@ fn an_smc_trace_sees_irq_entries_and_starts_off_in_a_fork() {
     let mut g = d.fork().expect("a fork");
     assert!(g.smc_facts().is_none());
     assert_eq!(g.save(), d.save());
+}
+
+/// At `$0300` in RAM: `LDX #$01`, `INC $0400`, `LDA $17FF,X` (a dummy read of `$1700`, then
+/// VIA1 port B), `JMP $0302`.
+const STOPPING: [u8; 11] = [
+    0xA2, 0x01, 0xEE, 0x00, 0x04, 0xBD, 0xFF, 0x17, 0x4C, 0x02, 0x03,
+];
+
+/// A 1541 whose reset jumps to [`STOPPING`] in its RAM.
+fn stopping() -> Drive {
+    let mut d = drive(DriveModel::D1541, &[0x4C, 0x00, 0x03], &[], None);
+    for (i, &b) in STOPPING.iter().enumerate() {
+        d.poke(0x0300 + i as u16, b);
+    }
+    d
+}
+
+/// Run `d` alone to cycle `until` or its next stop: the stop, the CPU's pc and cycle.
+fn stop(d: &mut Drive, until: u64) -> (Option<WpStop>, u16, u64) {
+    d.last_stop = None;
+    let c = d.run_to(until);
+    (d.last_stop.clone(), d.cpu().pc, c)
+}
+
+#[test]
+fn a_breakpoint_stops_before_its_instruction_and_resuming_runs_it() {
+    let mut d = stopping();
+    assert!(!d.stops() && d.wp().is_none());
+    let b = d.wp_mut().add_break(0x0305);
+    assert!(d.stops());
+    let (s, pc, c) = stop(&mut d, 1000);
+    assert_eq!(
+        s,
+        Some(WpStop::Break {
+            pc: 0x0305,
+            cycle: 11
+        })
+    );
+    assert_eq!((pc, c), (0x0305, 11));
+    let (s, pc, c) = stop(&mut d, 1000);
+    assert_eq!(
+        s,
+        Some(WpStop::Break {
+            pc: 0x0305,
+            cycle: 25
+        })
+    );
+    assert_eq!((pc, c), (0x0305, 25));
+    assert!(d.wp_mut().remove_break(b) && !d.stops());
+    assert_eq!(stop(&mut d, 1000).0, None);
+}
+
+fn watch(lo: u16, hi: u16, read: bool, write: bool, dummy: bool) -> Watchpoint {
+    Watchpoint {
+        id: 0,
+        lo,
+        hi,
+        read,
+        write,
+        value: None,
+        mask: 0xFF,
+        changed: false,
+        dummy,
+    }
+}
+
+#[test]
+fn hits_stop_at_the_next_instruction_in_order_with_a_breakpoint_owed_behind() {
+    let mut d = stopping();
+    d.poke(0x0400, 0x41);
+    let w = d.wp_mut().add(watch(0x0400, 0x0400, true, true, true));
+    let b = d.wp_mut().add_break(0x0305);
+    let hit = |cycle, value, old| {
+        Some(WpStop::Watch(Hit {
+            pc: 0x0302,
+            addr: 0x0400,
+            value,
+            old,
+            targets: vec![w],
+            cycle,
+            dummy: false,
+            chip: 0,
+        }))
+    };
+    assert_eq!(stop(&mut d, 1000), (hit(8, 0x41, None), 0x0305, 11));
+    assert_eq!(
+        (d.wp().map(|w| w.hits.len()), d.pending_break()),
+        (Some(1), Some(b))
+    );
+    assert_eq!(stop(&mut d, 1000), (hit(10, 0x42, Some(0x41)), 0x0305, 11));
+    let brk = Some(WpStop::Break {
+        pc: 0x0305,
+        cycle: 11,
+    });
+    assert_eq!(stop(&mut d, 1000), (brk, 0x0305, 11));
+    assert_eq!(d.pending_break(), None);
+    assert_eq!(stop(&mut d, 1000), (hit(22, 0x42, None), 0x0305, 25));
+    d.wp_mut().drop_hits();
+    assert_eq!(d.pending_break(), None);
+    assert_eq!(stop(&mut d, 1000), (hit(36, 0x43, None), 0x0305, 39));
+}
+
+#[test]
+fn a_dummy_read_of_the_chips_hits_as_the_device_sees_it() {
+    let mut d = stopping();
+    let w = d.wp_mut().add(watch(0x1700, 0x1800, true, false, true));
+    let Some(WpStop::Watch(a)) = stop(&mut d, 1000).0 else {
+        panic!("no hit");
+    };
+    let Some(WpStop::Watch(b)) = stop(&mut d, 1000).0 else {
+        panic!("no hit");
+    };
+    let chip = |h: &Hit| CHIPS[h.chip as usize];
+    assert_eq!(
+        (a.addr, a.dummy, chip(&a), a.cycle),
+        (0x1700, true, "open", 14)
+    );
+    assert_eq!(
+        (b.addr, b.dummy, chip(&b), b.cycle),
+        (0x1800, false, "via1", 15)
+    );
+    assert_eq!((a.pc, b.pc, a.targets), (0x0305, 0x0305, vec![w]));
+    let mut quiet = stopping();
+    quiet
+        .wp_mut()
+        .add(watch(0x1700, 0x1800, true, false, false));
+    let Some(WpStop::Watch(only)) = stop(&mut quiet, 1000).0 else {
+        panic!("no hit");
+    };
+    assert_eq!((only.addr, only.cycle), (0x1800, 15));
+}
+
+#[test]
+fn a_fork_resumes_past_the_stop_as_its_original() {
+    let mut d = stopping();
+    d.wp_mut().add_break(0x0305);
+    stop(&mut d, 1000);
+    let mut f = d.fork().expect("a fork");
+    assert!(f.wp().is_none() && f.last_stop.is_none());
+    f.wp_mut().add_break(0x0305);
+    assert_eq!(stop(&mut f, 1000), stop(&mut d, 1000));
+    assert_eq!(canon(&mut f), canon(&mut d));
 }

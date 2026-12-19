@@ -3,6 +3,7 @@
 use moses_core::bus::{Bus, Peer, Until};
 use moses_core::drive::{Drive, DriveModel};
 use moses_core::machine::{BRK_LAYOUT, F, R, W};
+use moses_core::wp::Stop;
 use moses_core::{Config, Core, Host, Layout, SidDev};
 
 struct Quiet;
@@ -404,4 +405,104 @@ fn runs_split_apart_digest_equal_though_their_wires_kept_other_history() {
     }
     assert_ne!(ends[0].0, ends[1].0);
     assert_eq!(ends[0].1, ends[1].1);
+}
+
+/// The drive's stop of the run just ended, the cycle its CPU stands at, and the C64's next
+/// instruction start and the 1571's cycle.
+fn stopped(core: &Core, bus: &mut Bus) -> Option<(Stop, u64, i64, u64)> {
+    let idle = drive(bus, 1).cpu().cycles;
+    let d = drive(bus, 0);
+    let s = d.last_stop.clone()?;
+    Some((s, d.cpu().cycles, core.start(), idle))
+}
+
+#[test]
+fn a_drive_stop_ends_the_run_at_one_moment_of_the_bus() {
+    let (mut core, mut bus) = pair();
+    let breaks = [0xC00A, 0xC00F, 0xC014, 0xC01E];
+    let reset = core.start() as i128 * 1_000_000;
+    for pc in breaks {
+        drive(&mut bus, 0).wp_mut().add_break(pc);
+    }
+    let mut seen = Vec::new();
+    while seen.len() < 200 {
+        let limit = core.t + 40_000;
+        bus.run(&mut core, &mut Quiet, limit);
+        let (s, at, c64, idle) = stopped(&core, &mut bus).expect("a stop");
+        let Stop::Break { pc, cycle } = s else {
+            panic!("{s:?}");
+        };
+        assert!(breaks.contains(&pc) && drive(&mut bus, 0).cpu().pc == pc);
+        assert_eq!(cycle as u64, at);
+        let (tau, s) = (at as i128 * 985_248, c64 as i128 * 1_000_000);
+        if tau < reset {
+            assert_eq!(
+                c64, 100,
+                "a drive catching up stops with the C64 where it stands"
+            );
+        } else {
+            assert!(s - 4 * 1_000_000 <= tau && tau < s, "{at} {c64}");
+        }
+        assert!(at <= idle && idle < at + 4, "{at} {idle}");
+        assert!(core.start() < limit);
+        seen.push(pc);
+    }
+    assert!(breaks.iter().all(|pc| seen.contains(pc)), "{seen:x?}");
+}
+
+#[test]
+fn stops_set_and_never_met_change_nothing_and_a_fork_replays_them() {
+    let (mut core, mut bus) = pair();
+    let t0 = core.t;
+    bus.run(&mut core, &mut Quiet, t0 + 30_000);
+    let reference = ends(&core, &mut bus);
+    let (mut core, mut bus) = pair();
+    drive(&mut bus, 1).wp_mut().add_break(0x1234);
+    let b = drive(&mut bus, 0).wp_mut().add_break(0xC01E);
+    let mut stops = Vec::new();
+    while core.start() < t0 + 20_000 - 1 {
+        bus.run(&mut core, &mut Quiet, t0 + 20_000);
+        if let Some(s) = stopped(&core, &mut bus) {
+            stops.push(s);
+        }
+        if stops.len() == 10 {
+            let (mut fc, mut fb) = (core.fork().unwrap(), bus.fork().unwrap());
+            assert!(drive(&mut fb, 0).wp().is_none());
+            drive(&mut fb, 0).wp_mut().add_break(0xC01E);
+            let mut theirs = Vec::new();
+            for _ in 0..20 {
+                fb.run(&mut fc, &mut Quiet, t0 + 30_000);
+                theirs.extend(stopped(&fc, &mut fb));
+            }
+            let mut ours = Vec::new();
+            let (mut oc, mut ob) = (core.fork().unwrap(), bus.fork().unwrap());
+            drive(&mut ob, 0).wp_mut().add_break(0xC01E);
+            for _ in 0..20 {
+                ob.run(&mut oc, &mut Quiet, t0 + 30_000);
+                ours.extend(stopped(&oc, &mut ob));
+            }
+            assert_eq!(theirs, ours);
+            assert_eq!(digest(&fc, &mut fb), digest(&oc, &mut ob));
+        }
+    }
+    assert!(stops.len() > 100);
+    assert!(drive(&mut bus, 0).wp_mut().remove_break(b));
+    bus.run(&mut core, &mut Quiet, t0 + 30_000);
+    assert_eq!(ends(&core, &mut bus), reference);
+}
+
+#[test]
+fn run_until_reports_a_drive_stop() {
+    let (mut core, mut bus) = pair();
+    drive(&mut bus, 1).wp_mut().add_break(0xC00A);
+    let limit = core.t + 40_000;
+    let mask = 1 << moses_core::iec::DATA;
+    assert_eq!(
+        bus.run_until(&mut core, &mut Quiet, mask, limit),
+        Until::Stopped
+    );
+    let d = drive(&mut bus, 1);
+    assert_eq!(d.cpu().pc, 0xC00A);
+    assert!(matches!(d.last_stop, Some(Stop::Break { pc: 0xC00A, .. })));
+    assert!(drive(&mut bus, 0).last_stop.is_none());
 }

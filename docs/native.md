@@ -396,7 +396,7 @@ m.watchpoint(0xC000, 0xC1FF, dummy=False)           # no dummy accesses
 b = m.breakpoint(0xFF48)                            # before the instruction at $FF48 runs
 m.run(limit)
 m.last_stop     # Stop(reason, pc, addr, value, old, target, cycle, dummy, targets, write,
-                #      chip) or None
+                #      chip, unit) or None
 m.pending_hits()  # hits waiting for a decode to stop at
 m.pending_break() # id of the breakpoint owed at this decode, or None
 m.drop_hits()
@@ -455,7 +455,8 @@ m.clear_breakpoint(b)
   `breakpoints()` lists those set, oldest first, as `vagrant_moses.machine.Breakpoint`. Several
   at one address stop as one. Breakpoints do not use the `set_trap` slot.
 - A breakpoint stops the run at a decode of its address, before the instruction there runs:
-  `last_stop` is `Stop("break", pc, None, None, None, None, cycle, False, (), False, None)`,
+  `last_stop` is `Stop("break", pc, None, None, None, None, cycle, False, (), False, None)`
+  (`unit` `None`),
   `cycle` the opcode fetch's (`m.cycle - 1`), `m.mpu.pc` the address. An interrupt taken
   instead of the decode defers it to the decode after the handler returns. A run never stops
   at a breakpoint on the decode it starts at, including the re-decode of a pc the host moved
@@ -498,6 +499,12 @@ m.clear_breakpoint(b)
   set from a hook, while none was, takes effect from the next `run` at the latest. Drive runs
   (`Bus::run`) stop at a hit or breakpoint as for any hook stop ([drives.md](drives.md)). A
   clone carries no watchpoints or breakpoints, and driver programs set them aside.
+- Drives attached to the machine take breakpoints and watchpoints of their own
+  (`drive_breakpoint(unit, addr)`, `drive_watchpoint(unit, lo, hi, ...)`,
+  [drives.md](drives.md#drive-stops)): their stops have `Stop.unit` the drive's unit, and
+  `pending_hits(unit)`, `pending_break(unit)` and `drop_hits(unit)` give and drop that
+  drive's (`unit=None`, the default, the C64's). C64 and drive stops come in time order.
+  `last_stop` is the C64's stop, else the stop of the drive that ended the run.
 
 ## Copy provenance
 
