@@ -69,6 +69,7 @@ class HostResult:
     h_us: float
     mark_us: float
     stamps: Optional[np.ndarray]
+    marks_us: Optional[np.ndarray]
     state: object
 
     @property
@@ -77,8 +78,19 @@ class HostResult:
         return len(self.data)
 
 
-def table(ops) -> list:
+class Program(tuple):
+    """A table already in rows of five ints: :func:`run` passes it on as it is."""
+
+
+def prepare(ops) -> Program:
+    """``ops`` normalised once, for a table run many times."""
+    return Program(table(ops))
+
+
+def table(ops):
     """``ops`` (an :data:`OP_DTYPE` array or rows of 1 to 5 ints, missing ones 0) as rows."""
+    if isinstance(ops, Program):
+        return ops
     if isinstance(ops, np.ndarray):
         ops = ops.astype(OP_DTYPE, copy=False)
         return list(zip(*(ops[f].tolist() for f in OP_DTYPE.names)))
@@ -131,5 +143,6 @@ def run(
         h_us=state.h_us,
         mark_us=state.mark_us,
         stamps=np.array(state.stamps, dtype=np.uint64) if stamps else None,
+        marks_us=np.array(state.marks_us) if stamps else None,
         state=state,
     )

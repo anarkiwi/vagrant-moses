@@ -269,7 +269,8 @@ impl Standalone {
     /// more than [`LAG_TICKS`] past it. Whether a watched line changed, and whether
     /// `until` stopped it.
     fn run_fenced(&mut self, bits: u32, end: u64, until: u64) -> (bool, bool) {
-        self.run_fenced_lag(bits, end, until, true)
+        let (changed, fenced) = self.run_fenced_lag(bits, end, until, true);
+        (changed.is_some(), fenced)
     }
 
     /// Run every drive to tick `end` or, the leader exactly, to its last instruction
@@ -280,14 +281,28 @@ impl Standalone {
         self.run_fenced_lag(0, end, until, false).1
     }
 
-    fn run_fenced_lag(&mut self, bits: u32, end: u64, until: u64, lag: bool) -> (bool, bool) {
+    /// [`Standalone::fence_leader`], also stopping as [`Standalone::run_ticks`] does when a
+    /// line of `mask` changes: the tick of the change, and whether `until` stopped it.
+    pub(crate) fn change_before(&mut self, mask: u32, end: u64, until: u64) -> (Option<u64>, bool) {
+        self.run_fenced_lag(mask, end, until, false)
+    }
+
+    fn run_fenced_lag(
+        &mut self,
+        bits: u32,
+        end: u64,
+        until: u64,
+        lag: bool,
+    ) -> (Option<u64>, bool) {
         let early = until.saturating_sub(UNTIL_MARGIN).min(end);
-        if self.now() < early && self.run_ticks(bits, early).is_some() {
-            return (true, false);
+        if self.now() < early {
+            if let Some(t) = self.run_ticks(bits, early) {
+                return (Some(t), false);
+            }
         }
         loop {
             if self.now() >= end {
-                return (false, false);
+                return (None, false);
             }
             let c = self.drives[0].cpu().cycles;
             let span = self.drives[0].next_span();
@@ -296,11 +311,11 @@ impl Standalone {
             if self.wires.access_tick(0, c + span - 1) >= until
                 || lag && lagging && next + LAG_TICKS > until
             {
-                return (false, true);
+                return (None, true);
             }
             let step = self.tick_at(0, c + 1);
-            if self.run_ticks(bits, step).is_some() {
-                return (true, false);
+            if let Some(t) = self.run_ticks(bits, step) {
+                return (Some(t), false);
             }
         }
     }
