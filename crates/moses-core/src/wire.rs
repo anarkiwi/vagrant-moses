@@ -23,7 +23,7 @@ macro_rules! int_wire {
     )*};
 }
 
-int_wire!(u8, u16, u32, i32, u64, i64);
+int_wire!(u8, u16, u32, i32, u64, i64, u128);
 
 impl Wire for bool {
     const LEN: usize = 1;

@@ -28,8 +28,19 @@ m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise fo
 - With a drive attached, `run(limit)` stops at the first decode with `cycle >= limit`, the
   CPU at an instruction boundary, whatever `boundary=` says, so `run(m.cycle)` changes
   nothing. A stop (a trap setting `m.stop`, a call's return, a recorder deadline) ends the
-  run at that decode, as without drives, the drives at the same time. `clone()` is refused. `digest()` and the machine's own state cover the C64
-  only. Native backend only: the Python `Machine` raises `NotImplementedError`.
+  run at that decode, as without drives, the drives at the same time. Native backend only:
+  the Python `Machine` raises `NotImplementedError`.
+- `clone()` copies the bus too (`Bus::fork`): each drive (`Drive::fork`: ROM, memory map,
+  mirrors, CPU, RAM, chips, mechanism, its disk with the head, motor and any byte in
+  flight, faults) on new wires loaded with the old wires' state (`Wires::save/load`: every
+  source's drives with their history, the gates, clocks and rise times), and the C64's
+  side of the lines (the lines it holds, SRQ as it last looked). The clone and the
+  original then run cycle-identically and apart. A drive's trace and read log start off
+  in the clone. Refused while the machine runs or the SMC recorder is armed, as without
+  drives.
+- `digest()` and `canonical_state()` cover the bus after the C64's memories
+  ([native.md](native.md#digest)); with a drive attached they are refused while the
+  machine runs, a hook's call included.
 - CIA 2 port A drives ATN (PA3), CLK (PA4) and DATA (PA5) through inverters and reads
   CLK (PA6) and DATA (PA7). Without a drive the C64 reads its own lines back, as VICE does,
   on both backends. CIA 1's FLAG takes SRQ's falling edges: at reads of its ICR and, while
@@ -243,7 +254,10 @@ work on it directly, as do `add_fault(Fault)`, `add_mirror`, `clear_faults`, `fa
 `run_until_at(watch, mask, limit, until)` (`Stop::Until`),
 `set_line(line, low, at)`, `schedule(after, changes)`, `bus_low/host_low(tick)`,
 `set_rise`, `set_jitter`, in nanosecond ticks. `Bus::with_rise` and `Bus::set_rise` set an
-attached bus's rise time.
+attached bus's rise time. `Bus::fork` copies a bus between runs, each peer by `Peer::fork`
+and `Peer::rejoin` (a `Drive` by `Drive::fork`); `Bus::canon(core, out)` and `Drive::canon`
+are their canonical bytes for a digest, `bus::trim_state` a `Wires::save` cut to what a read
+can still reach.
 
 ## Tracks
 

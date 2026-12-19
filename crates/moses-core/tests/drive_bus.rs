@@ -1,6 +1,6 @@
 //! A 1541 as a peer of the C64 on the serial bus.
 
-use moses_core::bus::{Bus, Peer, Until};
+use moses_core::bus::{trim_state, Bus, Peer, Until};
 use moses_core::drive::{Drive, DriveModel};
 use moses_core::machine::{BRK_LAYOUT, F, R, W};
 use moses_core::{Config, Core, Host, Layout, SidDev};
@@ -244,13 +244,7 @@ fn srq_pulses_between_icr_reads_set_flag() {
 #[test]
 fn run_until_stops_every_drive_at_the_change() {
     let mut core = c64(48);
-    let mut idle = vec![0xEAu8; 0x8000];
-    let code = [
-        0xA9, 0x1A, 0x8D, 0x02, 0x18, 0xA9, 0x00, 0x8D, 0x00, 0x18, 0x4C, 0x0A, 0xC0,
-    ];
-    idle[0x4000..0x4000 + code.len()].copy_from_slice(&code);
-    idle[0x7FFC..].copy_from_slice(&[0x00, 0xC0, 0x00, 0xC0]);
-    let idle = Drive::new(DriveModel::D1571, &idle, 9, None).unwrap();
+    let idle = Drive::new(DriveModel::D1571, &idler(), 9, None).unwrap();
     let drive = Drive::new(DriveModel::D1541, &rom(), 8, None).unwrap();
     let peers: Vec<Box<dyn Peer>> = vec![Box::new(drive), Box::new(idle)];
     let mut bus = Bus::with_rise(985_248, peers, 19_656, 0.5).unwrap();
@@ -269,6 +263,145 @@ fn run_until_stops_every_drive_at_the_change() {
     assert!(Bus::new(985_248, (0..5).map(|_| idle_peer()).collect(), 1).is_err());
 }
 
+/// A 1571 ROM that releases the bus and idles.
+fn idler() -> Vec<u8> {
+    let mut idle = vec![0xEAu8; 0x8000];
+    let code = [
+        0xA9, 0x1A, 0x8D, 0x02, 0x18, 0xA9, 0x00, 0x8D, 0x00, 0x18, 0x4C, 0x0A, 0xC0,
+    ];
+    idle[0x4000..0x4000 + code.len()].copy_from_slice(&code);
+    idle[0x7FFC..].copy_from_slice(&[0x00, 0xC0, 0x00, 0xC0]);
+    idle
+}
+
 fn idle_peer() -> Box<dyn Peer> {
     Box::new(Drive::new(DriveModel::D1541, &rom(), 8, None).unwrap())
+}
+
+/// A C64 that samples the bus into `$2000+` as [`c64`] does, then toggles ATN forever.
+fn toggler() -> Core {
+    let mut core = c64(16);
+    let mut p = Vec::new();
+    for i in 0..16u8 {
+        p.extend([
+            0xA9,
+            0x08,
+            0x8D,
+            0x00,
+            0xDD,
+            0xAD,
+            0x00,
+            0xDD,
+            0x8D,
+            0x10 + i,
+            0x20,
+        ]);
+        p.extend([0xA9, 0x00, 0x8D, 0x00, 0xDD]);
+    }
+    p.extend([0x4C, 0x00, 0x30]);
+    core.s.ram[0x3000..0x3000 + p.len()].copy_from_slice(&p);
+    let tail = core.s.ram[0x1000..0x2000]
+        .windows(3)
+        .rposition(|w| w[0] == 0x4C)
+        .unwrap();
+    core.s.ram[0x1000 + tail + 1..0x1000 + tail + 3].copy_from_slice(&[0x00, 0x30]);
+    core
+}
+
+/// The C64 toggling ATN with a 1541 answering it and an idle 1571 beside them.
+fn pair() -> (Core, Bus) {
+    let answers = Drive::new(DriveModel::D1541, &rom(), 8, None).unwrap();
+    let idle = Drive::new(DriveModel::D1571, &idler(), 9, None).unwrap();
+    let peers: Vec<Box<dyn Peer>> = vec![Box::new(answers), Box::new(idle)];
+    (
+        toggler(),
+        Bus::with_rise(985_248, peers, 19_656, 0.25).unwrap(),
+    )
+}
+
+fn digest(core: &Core, bus: &mut Bus) -> u128 {
+    moses_core::digest::digest(core, Some(bus))
+}
+
+/// What a run leaves: the C64's samples, its cycle, the digest and each drive's state.
+fn ends(core: &Core, bus: &mut Bus) -> (Vec<u8>, i64, u128, Vec<Vec<u8>>) {
+    let drives = (0..bus.peers.len())
+        .map(|i| {
+            let mut state = Vec::new();
+            bus.peers[i].core(i as u32 + 1).save(&mut state);
+            state
+        })
+        .collect();
+    let samples = core.s.ram[0x2000..0x2030].to_vec();
+    (samples, core.start(), digest(core, bus), drives)
+}
+
+fn drive(bus: &mut Bus, i: usize) -> &mut Drive {
+    bus.peers[i].as_any().downcast_mut().unwrap()
+}
+
+#[test]
+fn a_forked_bus_runs_as_one_never_forked_and_apart_from_its_original() {
+    let (mut core, mut bus) = pair();
+    let t0 = core.t;
+    for n in [700, 2_000, 42_000] {
+        bus.run(&mut core, &mut Quiet, t0 + n);
+    }
+    let reference = ends(&core, &mut bus);
+    let (mut core, mut bus) = pair();
+    bus.run(&mut core, &mut Quiet, t0 + 700);
+    let at = digest(&core, &mut bus);
+    let (mut fc, mut fb) = (core.fork().unwrap(), bus.fork().unwrap());
+    assert_eq!(digest(&fc, &mut fb), at);
+    for n in [701, 1_500, 9_000, 25_000, 41_000, 42_000] {
+        fb.run(&mut fc, &mut Quiet, t0 + n);
+    }
+    assert_eq!(digest(&core, &mut bus), at);
+    assert_eq!(ends(&fc, &mut fb), reference);
+    let (mut gc, mut gb) = (fc.fork().unwrap(), fb.fork().unwrap());
+    gb.run(&mut gc, &mut Quiet, t0 + 43_000);
+    assert_eq!(ends(&fc, &mut fb), reference);
+    for n in [2_000, 42_000] {
+        bus.run(&mut core, &mut Quiet, t0 + n);
+    }
+    assert_eq!(ends(&core, &mut bus), reference);
+}
+
+#[test]
+fn the_digest_sees_each_drive_and_a_pending_line_change() {
+    let (mut core, mut bus) = pair();
+    let limit = core.t + 1_000;
+    bus.run(&mut core, &mut Quiet, limit);
+    let base = digest(&core, &mut bus);
+    assert_ne!(base, moses_core::digest::digest(&core, None));
+    let mut f = bus.fork().unwrap();
+    assert_eq!(digest(&core, &mut f), base);
+    drive(&mut f, 0).cpu_mut().x ^= 1;
+    assert_ne!(digest(&core, &mut f), base);
+    let mut f = bus.fork().unwrap();
+    let d = drive(&mut f, 1);
+    d.poke(0x0400, d.peek(0x0400) ^ 1);
+    assert_ne!(digest(&core, &mut f), base);
+    let mut f = bus.fork().unwrap();
+    f.wires()
+        .drive(0, moses_core::iec::CLK, true, core.t as u64 + 50);
+    assert_ne!(digest(&core, &mut f), base);
+    let mut f = bus.fork().unwrap();
+    f.set_rise(1.0);
+    assert_ne!(digest(&core, &mut f), base);
+}
+
+#[test]
+fn trimming_wires_state_is_idempotent_loads_and_refuses_other_bytes() {
+    let (mut core, mut bus) = pair();
+    let limit = core.t + 1_000;
+    bus.run(&mut core, &mut Quiet, limit);
+    let saved = bus.wires().save();
+    let (cut, at) = trim_state(&saved, u64::MAX).unwrap();
+    assert!(cut.len() < saved.len() && at > 0);
+    assert_eq!(trim_state(&cut, u64::MAX), Some((cut.clone(), at)));
+    bus.wires().load(&cut).unwrap();
+    assert_eq!(bus.wires().save(), cut);
+    assert!(trim_state(&saved[..saved.len() - 1], 0).is_none());
+    assert!(trim_state(&[0; 12], 0).is_none());
 }

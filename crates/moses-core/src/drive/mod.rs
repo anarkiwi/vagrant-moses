@@ -1054,6 +1054,10 @@ pub struct Drive {
     ram: Vec<(u16, u32)>,
     halted: bool,
     calling: bool,
+    rom: Box<[u8]>,
+    rom_hash: u128,
+    /// The media versions (the mechanism's, the WD1772's) and the hash of the tracks at them.
+    media_hash: Option<((u64, u64), u128)>,
 }
 
 // SAFETY: the memory and state the raw pointers own move with the drive and are reached
@@ -1206,6 +1210,9 @@ impl Drive {
             ram,
             halted: false,
             calling: false,
+            rom: rom.into(),
+            rom_hash: crate::digest::hash(rom),
+            media_hash: None,
         })
     }
 
@@ -1282,7 +1289,9 @@ impl Drive {
     }
 
     pub fn mech_mut(&mut self) -> &mut Mech {
-        &mut self.st_mut().mech
+        let m = &mut self.st_mut().mech;
+        m.media += 1;
+        m
     }
 
     /// The 1581's WD1772 and mechanism.
@@ -1294,6 +1303,7 @@ impl Drive {
         let t = self.cpu.cycles as i64;
         let s = self.st_mut();
         s.fdc.sync(t);
+        s.fdc.media += 1;
         &mut s.fdc
     }
 
@@ -1656,18 +1666,31 @@ impl Drive {
 
     /// The drive's whole state: CPU, RAM, chips, mechanism and the tracks given or written.
     pub fn save(&mut self) -> Vec<u8> {
-        let mut out = STATE_MAGIC.to_vec();
+        let mut out = Vec::new();
+        self.save_head(&mut out);
+        self.save_media(&mut out);
+        self.st().faults.save(&mut out);
+        out
+    }
+
+    /// The part of [`Drive::save`] before the tracks.
+    fn save_head(&mut self, out: &mut Vec<u8>) {
+        out.extend(STATE_MAGIC);
         out.push(self.model as u8);
         out.push(self.unit);
-        [self.halted, self.calling].put(&mut out);
+        [self.halted, self.calling].put(out);
         out.extend(self.cpu.save_state());
         out.extend(self.cpu.save_lines());
         for &(lo, hi) in &self.ram {
             out.extend((lo as u32..hi).map(|a| self.mem().ram(a as u16)));
         }
         let dev = self.machine.save();
-        (dev.len() as u64).put(&mut out);
+        (dev.len() as u64).put(out);
         out.extend(dev);
+    }
+
+    /// The tracks of [`Drive::save`]: those given or written, then the WD1772's.
+    fn save_media(&self, out: &mut Vec<u8>) {
         let tracks: Vec<_> = self
             .st()
             .mech
@@ -1675,20 +1698,79 @@ impl Drive {
             .iter()
             .filter(|(_, s)| s.real)
             .collect();
-        (tracks.len() as u32).put(&mut out);
+        (tracks.len() as u32).put(out);
         for (&(side, ht), s) in tracks {
-            [side, ht].put(&mut out);
+            [side, ht].put(out);
             for v in [&s.cells, &s.weak] {
-                (v.len() as u32).put(&mut out);
+                (v.len() as u32).put(out);
                 out.extend(
                     v.chunks(8)
                         .map(|c| c.iter().rev().fold(0u8, |b, &x| b << 1 | x)),
                 );
             }
         }
-        self.st().fdc.save_tracks(&mut out);
-        self.st().faults.save(&mut out);
-        out
+        self.st().fdc.save_tracks(out);
+    }
+
+    /// The media versions: the mechanism's and the WD1772's.
+    fn media_version(&self) -> (u64, u64) {
+        let s = self.st();
+        (s.mech.media, s.fdc.media)
+    }
+
+    /// The hash of the tracks [`Drive::save`] keeps, made again only once they change.
+    fn media_hash(&mut self) -> u128 {
+        let v = self.media_version();
+        match self.media_hash {
+            Some((at, h)) if at == v => h,
+            _ => {
+                let mut out = Vec::new();
+                self.save_media(&mut out);
+                let h = crate::digest::hash(&out);
+                self.media_hash = Some((v, h));
+                h
+            }
+        }
+    }
+
+    /// The drive's canonical bytes for a digest: [`Drive::save`] with its tracks as their
+    /// hash, then the ROM's hash and the mirrors.
+    pub fn canon(&mut self, out: &mut Vec<u8>) {
+        self.save_head(out);
+        self.media_hash().put(out);
+        self.st().faults.save(out);
+        self.rom_hash.put(out);
+        let mirrors = Faults {
+            list: self.st().faults.mirrors.clone(),
+            mirrors: Vec::new(),
+        };
+        mirrors.save(out);
+    }
+
+    /// An independent copy of the drive in its state now, on no wires: ROM, memory map,
+    /// mirrors, CPU, RAM, chips, mechanism and media. Its trace and read log start off.
+    pub fn fork(&mut self) -> Result<Drive, String> {
+        let expansion: Vec<(u16, u16)> = self.ram[1..]
+            .iter()
+            .map(|&(lo, hi)| (lo, hi as u16))
+            .collect();
+        let mut d = Drive::with_media(
+            self.model,
+            &self.rom,
+            self.unit,
+            None,
+            None,
+            WdConfig::default(),
+            &expansion,
+        )?;
+        let mirrors = self.st().faults.mirrors.clone();
+        d.set_faults(|fs| fs.mirrors = mirrors);
+        d.load(&self.save())?;
+        let v = self.media_version();
+        if let Some((_, h)) = self.media_hash.filter(|&(at, _)| at == v) {
+            d.media_hash = Some((d.media_version(), h));
+        }
+        Ok(d)
     }
 
     /// Restore a [`Drive::save`] of a drive of the same model, unit and memory.
@@ -1777,6 +1859,8 @@ impl Drive {
         let s = self.st_mut();
         s.mech.tracks = tracks;
         s.fdc.tracks = mfm;
+        s.mech.media += 1;
+        s.fdc.media += 1;
         self.set_faults(|fs| fs.list = faults);
         self.cpu = cpu;
         (self.halted, self.calling) = (halted, calling);
@@ -1801,6 +1885,21 @@ impl Peer for Drive {
 
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    fn fork(&mut self) -> Result<Box<dyn Peer>, String> {
+        Ok(Box::new(Drive::fork(self)?))
+    }
+
+    /// Attach as [`Peer::connect`] does, then put the device's state back as it stood.
+    fn rejoin(&mut self, wires: &Wires, index: u32) {
+        let dev = self.machine.save();
+        self.connect(wires, index);
+        self.machine.load(&dev);
+    }
+
+    fn canon(&mut self, out: &mut Vec<u8>) {
+        Drive::canon(self, out);
     }
 }
 

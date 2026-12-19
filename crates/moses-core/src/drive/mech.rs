@@ -253,6 +253,8 @@ pub struct Mech {
     sync_start: f64,
     /// Byte and SYNC records ([`LOG_BYTES`] each) while logging.
     pub log: Option<Vec<u8>>,
+    /// Changes to the tracks so far: a write, a resample and a swap each move it on.
+    pub media: u64,
 }
 
 impl Mech {
@@ -294,6 +296,7 @@ impl Mech {
             written: false,
             sync_start: f64::NAN,
             log: None,
+            media: 0,
         }
     }
 
@@ -457,6 +460,7 @@ impl Mech {
         let key = self.key;
         let mut sync_start = self.sync_start;
         let (armed, mut written, mut under) = (self.armed, self.written, 0);
+        self.media += writing as u64;
         let surf = self.surface(key);
         surf.real |= writing;
         let weak = !surf.weak.is_empty();
@@ -542,6 +546,7 @@ impl Mech {
     fn resample(&mut self, t: u64) {
         let n = (60.0 * bit_rate(self.zone()) / self.rpm).round_ties_even() as usize;
         let key = self.key;
+        self.media += 1;
         let surf = self.surface(key);
         let old = surf.cells.len();
         if n != old && old > 0 {
@@ -630,6 +635,7 @@ impl Mech {
     pub fn swap(&mut self, t: u64, mut on_byte: impl FnMut(Byte), change: impl FnOnce(&mut Self)) {
         self.update(t, &mut on_byte);
         change(self);
+        self.media += 1;
         self.active = false;
         self.update(t, on_byte);
     }

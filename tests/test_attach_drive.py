@@ -81,8 +81,6 @@ def test_attaching_refuses_a_unit_twice_and_the_python_backend(c64, real):
         c64.attach_drive(8)
     with pytest.raises(NotImplementedError):
         Machine(roms=real, backend="python").attach_drive(8)
-    with pytest.raises(RuntimeError):
-        c64.clone()
 
 
 def test_speed_is_reported(c64):

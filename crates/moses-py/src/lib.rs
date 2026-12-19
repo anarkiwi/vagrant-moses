@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use jennings_core::AddrSet;
-use moses_core::bus::Until;
+use moses_core::bus::{Bus, Until};
 use moses_core::calls::{Calls, Records, HALT_CYCLES, HALT_JAM};
 use moses_core::frames::{Frames, EVENT_BYTES, ROW_BYTES, SOURCES};
 use moses_core::inputs::Input;
@@ -548,6 +548,19 @@ impl Machine {
         }
     }
 
+    /// `f` of the core and the serial bus, if any: without one, as `core` allows; with one,
+    /// only while the machine is idle, as no run then holds the bus.
+    fn with_bus<T>(&self, f: impl FnOnce(&Core, Option<&mut Bus>) -> T) -> PyResult<T> {
+        // SAFETY: read under the GIL; only an attach, under its claim, changes it.
+        if unsafe { &*self.bus.get() }.is_none() {
+            return Ok(f(self.core()?, None));
+        }
+        let _claims = self.claim()?;
+        // SAFETY: claimed above, so no run or hook holds the core or the bus.
+        let (core, bus) = unsafe { (&**self.core.get(), &mut *self.bus.get()) };
+        Ok(f(core, bus.as_mut()))
+    }
+
     /// The drive attached as `unit`, while no run holds the bus.
     #[allow(clippy::mut_from_ref)]
     fn attached(&self, unit: u8) -> PyResult<&mut moses_core::drive::Drive> {
@@ -716,16 +729,17 @@ impl Machine {
         Ok(self.core()?.moved())
     }
 
-    /// A 16-byte digest of the machine's whole state, the cycle aside (docs/native.md, Digest).
+    /// A 16-byte digest of the machine's whole state, the cycle aside, its drives and bus
+    /// included (docs/native.md, Digest).
     fn digest<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let d = moses_core::digest::digest(self.core()?);
+        let d = self.with_bus(moses_core::digest::digest)?;
         Ok(PyBytes::new(py, &d.to_le_bytes()))
     }
 
     /// The canonical bytes `digest` hashes (docs/native.md, Digest).
     fn canonical_state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let mut out = Vec::new();
-        moses_core::digest::canonical(self.core()?, &mut out);
+        self.with_bus(|core, bus| moses_core::digest::canonical(core, bus, &mut out))?;
         Ok(PyBytes::new(py, &out))
     }
 
@@ -1203,16 +1217,26 @@ impl Machine {
     fn clone(slf: &Bound<'_, Self>) -> PyResult<Py<Machine>> {
         let me = slf.get();
         let _claims = me.claim()?;
-        // SAFETY: claimed above.
-        if unsafe { &*me.bus.get() }.is_some() {
-            return Err(PyRuntimeError::new_err("a machine with drives attached"));
-        }
         // SAFETY: claimed above, so no run or hook holds the core.
         let mut core = unsafe { &*me.core.get() }
             .fork()
             .ok_or_else(|| PyRuntimeError::new_err("the SMC recorder is armed"))?;
         core.bare();
-        Self::adopt(slf, core)
+        // SAFETY: claimed above, so no run holds the bus.
+        let bus = match unsafe { &mut *me.bus.get() } {
+            Some(b) => Some(b.fork().map_err(PyRuntimeError::new_err)?),
+            None => None,
+        };
+        let m = Self::adopt(slf, core)?;
+        let c = m.get();
+        // SAFETY: the clone is new; nothing else reaches it yet.
+        unsafe {
+            *c.bus.get() = bus;
+            *c.units.get() = (*me.units.get()).clone();
+        }
+        c.bus_rise
+            .store(me.bus_rise.load(Ordering::Relaxed), Ordering::Relaxed);
+        Ok(m)
     }
 
     /// The I/O chips as a `jennings.device.v1` capsule for jennings' proofs (docs/devices.md).
