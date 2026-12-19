@@ -276,6 +276,7 @@ byte is the byte received. Masks are `LINES` bits; a line held low reads 1.
 | `IDLE` | cycles | | | | run the drives `a` of the leader's cycles; nothing when all are halted |
 | `STOP` | mask | value | value | value | if the accumulator masked is a value, the byte ends here, complete, and the call stops with `"match"` |
 
+`hostprog.prepare(ops)` normalises a table once, for a table run many times.
 `hostprog.wait(mask, low, first, period, polls, cont)`, `hostprog.expect(mask, low)` and
 `hostprog.stop(mask, *values)` build the rows that pack operands. The accumulator keeps 16
 bits: `data` holds each byte's low 8, `words` (uint16) all 16, for a flag sampled beside
@@ -292,13 +293,17 @@ every drive halted); `"budget"` (one wait ran more than `budget` of the leader's
 in this call: pass the result as `resume` to go on). It also has `data` (the bytes
 completed, `done` their count), `host_low` (the lines the host holds at the end),
 `releases` (per line, times the host released it), `cycle` (the leader's), `h_us` and
-`mark_us`, and `stamps` (the leader's cycle as each byte completed, with `stamps=True`).
-`state` has `pc` (the op a stop was at), `mark`, `h` and `polls` in clocks.
+`mark_us`, and with `stamps=True` `stamps` (the leader's cycle as each byte completed) and
+`marks_us` (each byte's `mark` then: its detection).
+`state` has `pc` (the op a stop was at), `mark`, `h`, `polls` and `last_poll` in clocks, and
+`last_poll_us`. A wait that runs out of polls leaves the drives before any instruction that
+would reach the wires at or after its last poll's read, as before an output.
 
 - `after=result` starts this table at that result's time, mark and held lines: a header
   call (go, the SYNC wait, found) then the burst's body, or SYNC slices looped from Python.
   `resume` and `after` exclude each other. Without either, `at_us` (default: now) is the
-  origin; one behind now returns `"late"` at once.
+  origin, and the host starts with the lines it holds then; one behind now returns
+  `"late"` at once.
 - `cut=(byte, outputs)`: from the start of that byte of the transfer (0: armed from the first
   op), `outputs` more outputs are made and the next is not; `cut_ops` counts those made.
 - `follow=[(when, then), ...]`: whenever the host holds a line of `when`, it also holds

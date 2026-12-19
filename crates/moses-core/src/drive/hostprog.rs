@@ -116,6 +116,8 @@ pub struct HostRun {
     pub data: Vec<u16>,
     /// The leader's cycle count at each byte's completion, when stamped.
     pub stamps: Vec<u64>,
+    /// Each byte's `mark` as it completed, when stamped.
+    pub marks: Vec<i64>,
     /// The op of the unfinished byte to run next.
     pub pc: usize,
     pub acc: u32,
@@ -137,6 +139,8 @@ pub struct HostRun {
     pub poll: i64,
     /// The current wait's polls made.
     pub polls: u32,
+    /// The last poll made, in clocks.
+    pub last_poll: i64,
     /// The unfinished op is a wait already begun.
     pub waiting: bool,
     /// The leader's cycle count when the current wait began.
@@ -256,12 +260,16 @@ fn wait(
             return HostStop::Limit;
         }
         run.polls += 1;
+        run.last_poll = p;
         run.poll = p + period;
         if bus.bus_low(r) & mask == low {
             run.mark = p;
             run.h = p;
             run.waiting = false;
             return HostStop::Done;
+        }
+        if bound != 0 && run.polls >= bound {
+            return HostStop::Timeout;
         }
         if halted || r <= bus.now() {
             if halted && r >= bus.settled() {
@@ -282,16 +290,22 @@ fn wait(
                 HostStop::Budget
             };
         }
-        let mut limit = bus.tick_at(first, stop);
+        let limit = bus.tick_at(first, stop);
         let last = (bound != 0).then(|| run.poll + (bound - run.polls) as i64 * period - period);
-        if let Some(l) = last {
-            limit = limit.min(run.tick(l - sync, opts.clock_hz));
-        }
-        let Some(t) = bus.run_ticks(mask, limit) else {
-            if let Some(l) = last.filter(|&l| run.tick(l - sync, opts.clock_hz) <= limit) {
-                run.polls = bound - 1;
-                run.poll = l;
-            }
+        let last_read = last.map(|l| run.tick(l - sync, opts.clock_hz));
+        let changed = match last_read.filter(|&r| r <= limit) {
+            Some(r) => match bus.change_before(mask, limit, r) {
+                (Some(t), _) => Some(t),
+                (None, true) => {
+                    run.polls = bound - 1;
+                    run.poll = last.expect("a bound");
+                    None
+                }
+                (None, false) => None,
+            },
+            None => bus.run_ticks(mask, limit),
+        };
+        let Some(t) = changed else {
             continue;
         };
         let c = run.clock_from(t, opts.clock_hz) + sync;
@@ -421,6 +435,7 @@ pub fn run(
         run.data.push(run.acc as u16);
         if opts.stamps {
             run.stamps.push(bus.drives[first].cpu().cycles);
+            run.marks.push(run.mark);
         }
         run.begun = false;
         if std::mem::take(&mut run.matched) {

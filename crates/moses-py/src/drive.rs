@@ -115,6 +115,26 @@ impl HostState {
     }
 
     #[getter]
+    fn marks_us(&self) -> Vec<f64> {
+        let hz = self.clock_hz;
+        self.run
+            .marks
+            .iter()
+            .map(|&m| self.run.tick(m, hz) as f64 / TICKS_US)
+            .collect()
+    }
+
+    #[getter]
+    fn last_poll(&self) -> i64 {
+        self.run.last_poll
+    }
+
+    #[getter]
+    fn last_poll_us(&self) -> f64 {
+        self.run.tick(self.run.last_poll, self.clock_hz) as f64 / TICKS_US
+    }
+
+    #[getter]
     fn mark_us(&self) -> f64 {
         self.run.tick(self.run.mark, self.clock_hz) as f64 / TICKS_US
     }
@@ -543,7 +563,8 @@ impl Drive {
             (None, Some(r)) => r.run.after(),
             (None, None) => {
                 let now = bus.now();
-                let run = HostRun::new(at.unwrap_or(now), bus.host_low(now) & lines);
+                let origin = at.unwrap_or(now);
+                let run = HostRun::new(origin, bus.host_low(origin.max(now)) & lines);
                 if at.is_some_and(|t| t < now) {
                     let cycle = bus.drives[self.i].cpu().cycles;
                     let low = bus.host_low(now) & lines;

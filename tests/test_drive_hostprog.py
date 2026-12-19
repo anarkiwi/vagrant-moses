@@ -117,11 +117,41 @@ def test_a_continued_wait_keeps_its_grid_and_its_count():
     )
 
 
-def test_a_wait_runs_out_of_polls_as_a_timeout():
+@pytest.mark.parametrize("sync", [0, 1])
+def test_a_wait_runs_out_of_polls_with_the_drives_short_of_the_last(sync):
+    d, ref = drive(), drive()
+    start = d.now_us
+    ops = [hp.wait(ATN, ATN, 4, 6, 50), (hp.AT, 0), (hp.OUT, DATA, 0)]
+    r = d.run_host(ops, 1, sync=sync)
+    last = 4 + 49 * 6
+    assert (r.why, r.state.polls, r.state.pc, r.state.last_poll) == (
+        "timeout",
+        50,
+        0,
+        last,
+    )
+    assert r.state.last_poll_us == pytest.approx(start + last / 16, abs=1e-3)
+    assert start + (last - sync - 16) / 16 < d.now_us <= start + (last - sync) / 16
+    why, *_ = reference(ref, ops, 1, sync=sync)
+    assert why == "timeout" and ref.cycles == d.cycles
+
+
+def test_a_first_call_takes_the_lines_held_at_its_origin():
     d = drive()
-    r = d.run_host([hp.wait(ATN, ATN, 4, 6, 50)], 1)
-    assert (r.why, r.state.polls, r.state.pc) == ("timeout", 50, 0)
-    assert d.now_us >= (4 + 49 * 6) / 16
+    start = d.now_us
+    d.set_host_low(ATN, at_us=start + 5)
+    r = d.run_host([(hp.OUT, DATA, 0)], 1, at_us=start + 10)
+    assert r.host_low == ATN | DATA and r.state.held == ATN | DATA
+
+
+def test_stamps_carry_each_bytes_detection():
+    d = xb_sender(PAYLOAD)
+    head, body = xb_read_tables()
+    h = d.run_host(head, 1, sync=1)
+    r = d.run_host(body, len(PAYLOAD), sync=1, after=h, stamps=True)
+    assert np.diff(r.marks_us) == pytest.approx([65.0] * (len(PAYLOAD) - 1), abs=1e-3)
+    assert r.marks_us[0] == pytest.approx(h.mark_us + 65.0, abs=1e-3)
+    assert d.run_host(body, 1, sync=1, after=r).marks_us is None
 
 
 def test_a_long_wait_runs_the_drives_between_changes_not_poll_by_poll():
@@ -336,3 +366,13 @@ def test_bad_programs_are_refused():
         d.run_host([(hp.AT, 0)], 1, resume=r, after=r)
     assert hp.table(np.zeros(2, dtype=hp.OP_DTYPE)) == [(0,) * 5] * 2
     assert hp.table([(hp.AT, 3)]) == [(hp.AT, 3, 0, 0, 0)]
+
+
+def test_a_prepared_table_runs_as_its_rows():
+    head, body = xb_read_tables()
+    prog = hp.prepare(body)
+    assert hp.table(prog) is prog and list(prog) == hp.table(body)
+    a, b = xb_sender(PAYLOAD), xb_sender(PAYLOAD)
+    ra = a.run_host(body, 4, sync=1, after=a.run_host(head, 1, sync=1))
+    rb = b.run_host(prog, 4, sync=1, after=b.run_host(head, 1, sync=1))
+    assert (ra.data, ra.cycle, ra.h_us) == (rb.data, rb.cycle, rb.h_us)
