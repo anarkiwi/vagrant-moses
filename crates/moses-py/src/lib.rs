@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use jennings_core::AddrSet;
 use moses_core::bus::{Bus, Until};
 use moses_core::calls::{Calls, Records, HALT_CYCLES, HALT_JAM};
+use moses_core::copies::Copies;
 use moses_core::frames::{Frames, EVENT_BYTES, ROW_BYTES, SOURCES};
 use moses_core::inputs::Input;
 use moses_core::lines::NAMES;
@@ -1856,6 +1857,53 @@ impl Machine {
         Ok(())
     }
 
+    /// Arm the copy provenance recorder (docs/native.md, Copy provenance): from now the
+    /// origins of A, X, Y and the stack bytes are tracked and the latest `limit` stores of a
+    /// byte with an origin logged. A re-arm starts afresh.
+    #[pyo3(signature = (limit=65536))]
+    fn copies_arm(&self, limit: usize) -> PyResult<()> {
+        self.core()?.s.cp = Some(Box::new(Copies::new(limit)));
+        Ok(())
+    }
+
+    /// Disarm the copy provenance recorder, dropping its log.
+    fn copies_disarm(&self) -> PyResult<()> {
+        self.core()?.s.cp = None;
+        Ok(())
+    }
+
+    #[getter]
+    fn copies_armed(&self) -> PyResult<bool> {
+        Ok(self.core()?.s.cp.is_some())
+    }
+
+    /// The copies logged, oldest first, as `Copy(cycle, pc, dst, src, chip, src_chip,
+    /// under_io)`; `take` empties the log. Empty while disarmed.
+    #[pyo3(signature = (take=false))]
+    fn copies<'py>(&self, py: Python<'py>, take: bool) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let cls = machine_tuple(py, "Copy")?;
+        let Some(c) = self.core()?.s.cp.as_deref_mut() else {
+            return Ok(Vec::new());
+        };
+        let out = c
+            .log
+            .iter()
+            .map(|e| {
+                let (chip, src_chip) = (CHIPS[e.chip as usize], CHIPS[e.src_chip as usize]);
+                cls.call1((e.cycle, e.pc, e.dst, e.src, chip, src_chip, e.under_io()))
+            })
+            .collect();
+        if take {
+            c.log.clear();
+        }
+        out
+    }
+
+    /// The copies the log dropped, oldest first, for want of room since it was armed.
+    fn copies_dropped(&self) -> PyResult<u64> {
+        Ok(self.core()?.s.cp.as_deref().map_or(0, |c| c.dropped))
+    }
+
     /// Arm the SMC recorder over the lift-time whole-address-space `image` with the per-opcode `table`
     /// (256 bytes, `vagrant_moses.smc.opcode_table`); a re-arm starts afresh.
     #[pyo3(signature = (image, table, banked=true))]
@@ -2958,7 +3006,7 @@ pub struct Registers {
 }
 
 macro_rules! registers {
-    ($(($get:ident, $set:ident, $field:ident, $ty:ty, $mask:expr)),*) => {
+    ($(($get:ident, $set:ident, $field:ident, $ty:ty, $mask:expr, $origin:expr)),*) => {
         #[pymethods]
         impl Registers {
             fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
@@ -2973,7 +3021,12 @@ macro_rules! registers {
 
                 #[setter]
                 fn $set(&self, v: i64) -> PyResult<()> {
-                    self.machine.get().core()?.cpu.$field = (v & $mask) as $ty;
+                    let core = self.machine.get().core()?;
+                    core.cpu.$field = (v & $mask) as $ty;
+                    let origin: Option<usize> = $origin;
+                    if let (Some(i), Some(c)) = (origin, core.s.cp.as_deref_mut()) {
+                        c.regs[i] = None;
+                    }
                     Ok(())
                 }
             )*
@@ -3007,11 +3060,11 @@ macro_rules! registers {
 }
 
 registers!(
-    (pc, set_pc, pc, u16, 0xFFFF),
-    (a, set_a, a, u8, 0xFF),
-    (x, set_x, x, u8, 0xFF),
-    (y, set_y, y, u8, 0xFF),
-    (sp, set_sp, sp, u8, 0xFF)
+    (pc, set_pc, pc, u16, 0xFFFF, None),
+    (a, set_a, a, u8, 0xFF, Some(0)),
+    (x, set_x, x, u8, 0xFF, Some(1)),
+    (y, set_y, y, u8, 0xFF, Some(2)),
+    (sp, set_sp, sp, u8, 0xFF, None)
 );
 
 /// View of a chip's registers and beam/timer state (`machine.vic`, `cia1`, `cia2`), with

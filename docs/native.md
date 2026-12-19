@@ -106,6 +106,7 @@ them, so a write through a view the caller holds never reaches another machine. 
 - The clone has no `on_event` sink (its events collect in `events`, which starts as a copy
   of the original's), no `on_io`, no trap, decode or port hook, no
   [watchpoints](#watchpoints), and fresh views.
+- An armed [copy provenance](#copy-provenance) recorder is copied with its origins and log.
 - A [segment profiler](#segment-profile) is armed on the clone afresh, with the same
   boundaries and nothing recorded.
 - Drives on the serial bus are copied with it, each with its disk, and run apart from the
@@ -497,6 +498,55 @@ m.clear_breakpoint(b)
   set from a hook, while none was, takes effect from the next `run` at the latest. Drive runs
   (`Bus::run`) stop at a hit or breakpoint as for any hook stop ([drives.md](drives.md)). A
   clone carries no watchpoints or breakpoints, and driver programs set them aside.
+
+## Copy provenance
+
+The copy provenance recorder logs the C64 CPU's stores of a byte it loaded from memory
+unchanged, with the address it was loaded from (no pure-Python equivalent: the Python
+`Machine` raises `NotImplementedError` from `copies_arm`).
+
+```python
+m.copies_arm(limit=65536)   # track from now, the latest `limit` copies kept; re-arm: afresh
+m.run(limit)
+m.copies()            # [Copy(cycle, pc, dst, src, chip, src_chip, under_io), ...]
+m.copies(take=True)   # the same, the log emptied
+m.copies_dropped()    # copies the log dropped, oldest first, since it was armed
+m.copies_armed        # True
+m.copies_disarm()     # stop, dropping the log
+```
+
+- Each of A, X, Y and each stack byte (`$0100-$01FF`) has an origin: the address the byte
+  was loaded from, or none. A data load (`LDA`, `LDX`, `LDY` and the undocumented `LAX`, in
+  every addressing mode but immediate) sets the register's to its effective address. `TAX`,
+  `TAY`, `TXA` and `TYA` carry the source's. `PHA`, and any store of a register with an
+  origin into page 1, give the stack byte the register's; `PLA` takes the pulled byte's.
+  Every other change of a register clears its origin: immediate loads, `ADC`, `SBC`, `AND`,
+  `ORA`, `EOR`, the accumulator shifts and rotates, `INX`/`DEX`/`INY`/`DEY`, `TSX`, and the
+  undocumented ALU, read-modify-write and `LAS`/`LXA`/`ANE`/`SBX` forms, even where the
+  value comes out the same. `TXS` moves SP, not a byte, and keeps every origin. Any other
+  CPU write to page 1 (`PHP`, `JSR`, a read-modify-write, `BRK` and interrupt pushes) clears
+  the byte's. Arming, `reset`, `resume` and the host setting a register (`m.mpu.a = ...`)
+  clear the registers'; the host's own writes to memory and REU DMA leave the stack bytes'.
+- A store logs a copy when the byte it writes is a register with an origin: `STA`, `STX`
+  and `STY` in every addressing mode, and `SAX` when A and X hold the same byte with the
+  same origin. `PHA` carries the origin to the stack without logging; the other undocumented
+  stores (`SHA`, `SHX`, `SHY`, `TAS`) write a combination and never log.
+- A `vagrant_moses.machine.Copy` has `cycle` the storing instruction's opcode fetch, `pc` its
+  address, `dst` the address stored to, `src` the origin, `chip` what the store reached and
+  `src_chip` what the load reached, named as a [watchpoint](#watchpoints) hit's `chip` under
+  the banking then: `"ram"` for any RAM (a store under a ROM, or to `$D000-$DFFF` with the I/O
+  area banked out, reaches RAM), an I/O chip for a store to the I/O area banked in, `"port"`
+  for `$00`/`$01`; a load can also reach `"basic"`, `"chargen"` or `"kernal"`. `under_io`
+  is true for a store that reached the RAM under the I/O area (`chip` `"ram"`, `dst` in
+  `$D000-$DFFF`).
+- The log is bounded as an [SMC](#smc-recorder) watch's: the latest `limit` copies are kept,
+  an older one dropped for each new one past that and counted by `copies_dropped()`; with
+  `limit=0` nothing is kept and every copy counted.
+- Only the C64's CPU is tracked; drives on the serial bus run as before, and runs with drives
+  attached log as without. `clone()` copies the recorder, origins and log included: the clone
+  logs as the original would. While armed, runs take the run loop instance watchpoints use
+  (`wp::Watched`); disarmed, a run pays the one branch that picks it. Armed from a hook, the
+  recorder tracks from the next `run` at the latest.
 
 ## SMC recorder
 
