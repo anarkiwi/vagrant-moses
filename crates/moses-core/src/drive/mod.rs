@@ -26,7 +26,9 @@ use jennings_core::{
 };
 
 use crate::bus::Peer;
+use crate::frames::K_BRK;
 use crate::iec::{self, ATN, CLK, DATA, SRQ};
+use crate::trace::{Facts, Space, Tracer, PH_CALL};
 use crate::wire::{take_bytes, Wire};
 
 use cia6526::Cia;
@@ -53,6 +55,9 @@ pub const ACCESS_BYTES: usize = 13;
 pub const LINE_BYTES: usize = 9;
 /// The longest 6526/8520 serial port start delay, in cycles.
 pub const CIA_DELAY_MAX: u64 = 0xFFFF;
+/// The kind a drive's IRQ (its VIAs' and CIA's) enters its handler as in an smc trace's
+/// entries: `frames::SOURCES`' `cia_irq`.
+pub const SMC_IRQ: u8 = 2;
 const STATE_MAGIC: &[u8; 4] = b"VMD2";
 const PB_DATA_OUT: u8 = 0x02;
 const PB_CLK_OUT: u8 = 0x08;
@@ -993,6 +998,63 @@ impl State {
     }
 }
 
+/// A drive's smc trace: the [`Tracer`] fed at each instruction its CPU starts, and the
+/// `[lo, hi)` spans its device answers.
+struct Smc {
+    tracer: Tracer,
+    spans: Vec<(u32, u32)>,
+}
+
+/// A drive's memory as its smc trace reads it on cycle `t`: no bank bits, the device's
+/// registers I/O and its RAM mirrors RAM.
+struct View<'a> {
+    mem: &'a FlatMemory,
+    st: &'a State,
+    spans: &'a [(u32, u32)],
+    t: u64,
+}
+
+impl View<'_> {
+    fn ranged(&self, addr: u16) -> bool {
+        let a = addr as u32;
+        self.spans.iter().any(|&(lo, hi)| lo <= a && a < hi)
+    }
+
+    /// The RAM cell the device answers `addr` with, if it answers with RAM.
+    fn cell(&self, addr: u16) -> Option<u16> {
+        match self.st.decode(addr) {
+            Region::Ram(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+impl Space for View<'_> {
+    fn peek(&self, addr: u16) -> u8 {
+        if self.ranged(addr) {
+            self.st.peek(addr, self.t)
+        } else {
+            self.mem.peek(&mut FaultHooks(&self.st.faults), addr)
+        }
+    }
+
+    fn ram(&self, addr: u16) -> u8 {
+        if !self.ranged(addr) {
+            self.mem.ram(addr)
+        } else {
+            self.cell(addr).map_or(0, |a| self.mem.ram(a))
+        }
+    }
+
+    fn bits(&self) -> i32 {
+        0
+    }
+
+    fn io(&self, _bits: i32, addr: u16) -> bool {
+        self.ranged(addr) && self.cell(addr).is_none()
+    }
+}
+
 /// The exported device: a handle on its drive's [`State`]; `SO` whether the model's CPU
 /// has its SO pin wired (the 1541's and 1571's byte ready), so a 1581's CPU never polls it.
 #[derive(Clone)]
@@ -1059,6 +1121,7 @@ pub struct Drive {
     rom_hash: u128,
     /// The media versions (the mechanism's, the WD1772's) and the hash of the tracks at them.
     media_hash: Option<((u64, u64), u128)>,
+    smc: Option<Box<Smc>>,
 }
 
 // SAFETY: the memory and state the raw pointers own move with the drive and are reached
@@ -1214,6 +1277,7 @@ impl Drive {
             rom: rom.into(),
             rom_hash: crate::digest::hash(rom),
             media_hash: None,
+            smc: None,
         })
     }
 
@@ -1639,6 +1703,42 @@ impl Drive {
         t
     }
 
+    /// Trace the CPU's lift facts from its next instruction (`docs/drives.md`): a
+    /// [`Tracer`] by opcode `table` in its call phase entered at the stack pointer now, the
+    /// `sentinel` not traced; a re-arm starts afresh.
+    pub fn smc_trace(&mut self, table: [u16; 256], sentinel: u16) -> &mut Tracer {
+        let spans = device_ranges(self.model.ram_top(), &self.ram[1..]);
+        let mut tracer = Tracer::new(table, sentinel, 0, 0, &[0; 0x10000]);
+        (tracer.phase, tracer.sp0) = (PH_CALL, self.cpu.sp);
+        &mut self.smc.insert(Box::new(Smc { tracer, spans })).tracer
+    }
+
+    /// The smc trace, when armed.
+    pub fn smc_tracer(&mut self) -> Option<&mut Tracer> {
+        self.smc.as_deref_mut().map(|s| &mut s.tracer)
+    }
+
+    /// Stop the smc trace and drop what it gathered.
+    pub fn smc_disarm(&mut self) {
+        self.smc = None;
+    }
+
+    /// The smc trace's facts so far, its last instruction's stores valued from memory now.
+    pub fn smc_facts(&mut self) -> Option<Facts> {
+        let t = self.cpu.cycles;
+        // SAFETY: owned by the drive, which no run borrows now.
+        let (mem, st) = unsafe { (&*self.mem, &*self.st) };
+        let s = self.smc.as_deref_mut()?;
+        let view = View {
+            mem,
+            st,
+            spans: &s.spans,
+            t,
+        };
+        s.tracer.finish(&view);
+        Some(s.tracer.facts())
+    }
+
     /// The disk as it now is: the tracks given and those written.
     pub fn disk(&self) -> Disk {
         let m = &self.st().mech;
@@ -1749,7 +1849,8 @@ impl Drive {
     }
 
     /// An independent copy of the drive in its state now, on no wires: ROM, memory map,
-    /// mirrors, CPU, RAM, chips, mechanism and media. Its trace and read log start off.
+    /// mirrors, CPU, RAM, chips, mechanism and media. Its trace, smc trace and read log
+    /// start off.
     pub fn fork(&mut self) -> Result<Drive, String> {
         let expansion: Vec<(u16, u16)> = self.ram[1..]
             .iter()
@@ -1923,6 +2024,7 @@ impl DriveCore<'_> {
         let mut bus = mem.bus(&mut hooks);
         let mut dev = DevBus::new(&mut bus, &mut d.machine);
         let cpu = &mut d.cpu;
+        let mut smc = d.smc.as_deref_mut();
         while cpu.cycles < until {
             if let Some(w) = wires {
                 // SAFETY: between instructions nothing else holds the state.
@@ -1942,9 +2044,16 @@ impl DriveCore<'_> {
                 tr.inst.extend(cpu.pc.to_le_bytes());
                 tr.inst.extend([cpu.a, cpu.x, cpu.y, cpu.sp, cpu.p()]);
             }
+            let op = smc
+                .as_deref_mut()
+                // SAFETY: between instructions nothing else holds the state.
+                .map(|s| smc_decode(s, mem, unsafe { &*st }, cpu));
             // SAFETY: between instructions nothing else holds the state.
             unsafe { (*st).pc = cpu.pc as i64 };
             cpu.step(&mut dev);
+            if let (Some(op), Some(s)) = (op, smc.as_deref_mut()) {
+                smc_entered(s, op, cpu);
+            }
             if d.calling && cpu.pc == RETURN_TRAP {
                 d.halted = true;
                 d.calling = false;
@@ -1958,6 +2067,28 @@ impl DriveCore<'_> {
             (*st).flush(cpu.cycles.saturating_sub(1));
         }
         cpu.cycles
+    }
+}
+
+/// Feed the instruction `cpu` is about to start to the smc trace; its opcode.
+fn smc_decode(s: &mut Smc, mem: &FlatMemory, st: &State, cpu: &Cpu) -> u8 {
+    let view = View {
+        mem,
+        st,
+        spans: &s.spans,
+        t: cpu.cycles,
+    };
+    s.tracer
+        .decode(&view, cpu.pc, cpu.a, cpu.x, cpu.y, cpu.sp, false);
+    view.peek(cpu.pc)
+}
+
+/// After the instruction of opcode `op`: a BRK, or an interrupt the step took after it,
+/// enters its handler at `cpu`'s pc.
+fn smc_entered(s: &mut Smc, op: u8, cpu: &Cpu) {
+    if cpu.op == 0 && !cpu.jammed {
+        s.tracer
+            .enter(cpu.pc, if op == 0 { K_BRK } else { SMC_IRQ });
     }
 }
 
