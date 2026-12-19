@@ -1,10 +1,13 @@
 //! The machine's whole state as canonical bytes and their digest (`docs/native.md`, Digest).
 //!
 //! The layout is `vagrant_moses.digest`'s, which builds the same bytes from the Python
-//! machine. Times are relative to the CPU's cycle; the cycle itself is left out.
+//! machine. Times are relative to the CPU's cycle; the cycle itself is left out. A
+//! machine with a serial bus adds the bus's canonical bytes ([`Bus::canon`]) after its
+//! memories, their times absolute.
 
 use jennings_core::flat::Digest;
 
+use crate::bus::Bus;
 use crate::inputs::Input;
 use crate::machine::Core;
 use crate::sched::PHI1;
@@ -98,21 +101,35 @@ fn bodies(core: &Core) -> [&[u8]; 3] {
     [reu, &s.colour[..], &s.ram[..]]
 }
 
-/// The canonical bytes of `core` (see the module docs): [`head`], then the memories.
-pub fn canonical(core: &Core, out: &mut Vec<u8>) {
+/// `bus`'s canonical bytes, zero-padded to a 16-byte boundary; none without a bus.
+fn tail(core: &Core, bus: Option<&mut Bus>) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some(b) = bus {
+        b.canon(core, &mut out);
+        out.resize(out.len().next_multiple_of(16), 0);
+    }
+    out
+}
+
+/// The canonical bytes of `core` and its serial bus, if any (see the module docs):
+/// [`head`], the memories, then the bus's.
+pub fn canonical(core: &Core, bus: Option<&mut Bus>, out: &mut Vec<u8>) {
     head(core, out);
     for body in bodies(core) {
         out.extend_from_slice(body);
     }
+    out.extend(tail(core, bus));
 }
 
-/// [`hash`] of [`canonical`]`(core)`, the memories hashed where they lie.
-pub fn digest(core: &Core) -> u128 {
+/// [`hash`] of [`canonical`]`(core, bus)`, the memories hashed where they lie.
+pub fn digest(core: &Core, bus: Option<&mut Bus>) -> u128 {
     let mut first = Vec::with_capacity(1024);
     head(core, &mut first);
+    let last = tail(core, bus);
     let mut h = Digest::new();
     let mut n = 0u64;
-    for part in std::iter::once(&first[..]).chain(bodies(core)) {
+    let parts = std::iter::once(&first[..]).chain(bodies(core));
+    for part in parts.chain(std::iter::once(&last[..])) {
         let (blocks, rest) = part.as_chunks::<16>();
         debug_assert!(rest.is_empty());
         for b in blocks {

@@ -12,6 +12,7 @@ use jennings_core::{Core as Lagger, System, Wires};
 
 use crate::iec::{ACK_MASK, ATN, CLK, DATA, SRQ, STOP};
 use crate::sys::Host;
+use crate::wire::Wire;
 use crate::Core;
 
 /// The C64's view of the wires while a [`Bus`] runs it.
@@ -107,6 +108,19 @@ pub trait Peer: Send {
     fn core(&mut self, index: u32) -> Box<dyn Lagger + '_>;
     /// The peer itself, for its owner to reach its own type.
     fn as_any(&mut self) -> &mut dyn std::any::Any;
+    /// An independent copy in its state now, on no wires, for [`Peer::rejoin`]; refused
+    /// for a peer that cannot be copied.
+    fn fork(&mut self) -> Result<Box<dyn Peer>, String> {
+        Err("a peer that cannot be copied".into())
+    }
+    /// Attach to `wires` as core `index` with its state kept as it stands, for wires whose
+    /// state is loaded next.
+    fn rejoin(&mut self, wires: &Wires, index: u32) {
+        self.connect(wires, index);
+    }
+    /// Its canonical bytes for a digest: its whole state, the same for the same state;
+    /// none for a peer that keeps no state of its own.
+    fn canon(&mut self, _out: &mut Vec<u8>) {}
 }
 
 /// The C64 as the system's leading core.
@@ -205,14 +219,7 @@ impl Bus {
         quantum: u64,
         rise_us: f64,
     ) -> Result<Self, String> {
-        if peers.len() > crate::iec::SLOTS as usize {
-            return Err(format!("{} drives on one bus", peers.len()));
-        }
-        let clocks: Vec<Vec<u64>> = std::iter::once(vec![hz])
-            .chain(peers.iter().map(|p| p.clocks()))
-            .collect();
-        let slices: Vec<&[u64]> = clocks.iter().map(Vec::as_slice).collect();
-        let wires = Wires::with_clocks(&slices).map_err(str::to_string)?;
+        let wires = Self::new_wires(hz, &peers)?;
         set_rise(&wires, rise_us);
         wires.set_history(quantum * wires.ticks_per_cycle(0));
         let mut m = ACK_MASK;
@@ -235,6 +242,79 @@ impl Bus {
         })
     }
 
+    /// Wires for a C64 clocked at `hz` and `peers`, in their initial state.
+    fn new_wires(hz: u64, peers: &[Box<dyn Peer>]) -> Result<Box<Wires>, String> {
+        if peers.len() > crate::iec::SLOTS as usize {
+            return Err(format!("{} drives on one bus", peers.len()));
+        }
+        let clocks: Vec<Vec<u64>> = std::iter::once(vec![hz])
+            .chain(peers.iter().map(|p| p.clocks()))
+            .collect();
+        let slices: Vec<&[u64]> = clocks.iter().map(Vec::as_slice).collect();
+        Wires::with_clocks(&slices).map_err(str::to_string)
+    }
+
+    /// An independent copy between runs: each peer forked ([`Peer::fork`]) onto new wires
+    /// holding these wires' state, their history included. Run beside a fork of its
+    /// C64, it runs as this bus does.
+    pub fn fork(&mut self) -> Result<Self, String> {
+        let mut peers = self
+            .peers
+            .iter_mut()
+            .map(|p| p.fork())
+            .collect::<Result<Vec<_>, _>>()?;
+        let wires = Self::new_wires(self.hz, &peers)?;
+        for (i, p) in peers.iter_mut().enumerate() {
+            p.rejoin(&wires, i as u32 + 1);
+        }
+        wires.load(&self.wires.save()).map_err(str::to_string)?;
+        Ok(Bus {
+            wires,
+            peers,
+            quantum: self.quantum,
+            hz: self.hz,
+            held: self.held,
+            srq: self.srq,
+            srq_at: self.srq_at,
+            rise_us: self.rise_us,
+        })
+    }
+
+    /// The bus's canonical bytes for a digest, between runs, `core` its C64: its clock,
+    /// quantum and rise, the lines the C64 holds, SRQ as the C64 would next find it (its
+    /// falls up to the wires' horizon taken in), the wires' canonical state
+    /// (`Wires::save_canonical` at the C64's next instruction), and each peer's
+    /// [`Peer::canon`], each length-prefixed. Times in it are absolute.
+    pub fn canon(&mut self, core: &Core, out: &mut Vec<u8>) {
+        [self.hz, self.quantum, self.rise_us.to_bits()].put(out);
+        self.held.put(out);
+        let w = &self.wires;
+        let now = w.tick_of(0, core.start() as u64);
+        let cut = w.horizon(now);
+        let (mut srq, mut fell) = (self.srq, false);
+        let mut at = self.srq_at;
+        if let Some(mut a) = at {
+            while let Some((e, high)) = w.edge(0, SRQ, a).filter(|e| w.tick_of(0, e.0) <= cut) {
+                fell |= srq && !high;
+                srq = high;
+                a = e;
+            }
+            at = (w.tick_of(0, a) > cut).then_some(a);
+        }
+        [srq, fell, self.srq_at.is_some(), at.is_some()].put(out);
+        at.unwrap_or(0).put(out);
+        let state = w.save_canonical(now);
+        (state.len() as u64).put(out);
+        out.extend(state);
+        (self.peers.len() as u32).put(out);
+        for p in &mut self.peers {
+            let mut c = Vec::new();
+            p.canon(&mut c);
+            (c.len() as u64).put(out);
+            out.extend(c);
+        }
+    }
+
     /// The bus with `peer` added as the last core; drives start their lines afresh.
     pub fn with(self, peer: Box<dyn Peer>) -> Result<Self, String> {
         let mut peers = self.peers;
@@ -250,6 +330,11 @@ impl Bus {
 
     pub fn rise_us(&self) -> f64 {
         self.rise_us
+    }
+
+    /// The wires the C64 and its peers share.
+    pub fn wires(&self) -> &Wires {
+        &self.wires
     }
 
     /// The serial lines held low now, one bit per line number.

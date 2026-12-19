@@ -368,6 +368,9 @@ fields!(Regs {
 pub struct Wd {
     pub w: Regs,
     pub tracks: BTreeMap<i64, MfmSurface>,
+    /// Changes to the tracks so far: an insert, a track set and a byte written each move
+    /// it on.
+    pub media: u64,
 }
 
 impl Wd {
@@ -397,6 +400,7 @@ impl Wd {
         let mut wd = Wd {
             w,
             tracks: BTreeMap::new(),
+            media: 0,
         };
         wd.insert(disk, 0, changed)?;
         Ok(wd)
@@ -455,6 +459,7 @@ impl Wd {
             }
         }
         self.tracks = tracks;
+        self.media += 1;
         if self.w.ph >= SPIN {
             let index = self.w.ph <= WTWAIT;
             self.cursor(c, index);
@@ -496,6 +501,7 @@ impl Wd {
         let key = 2 * cyl as i64 + head as i64;
         let was = self.tlen(key);
         self.tracks.insert(key, s);
+        self.media += 1;
         if self.w.ph >= SPIN && self.tkey() == key && self.tlen(key) != was {
             let index = self.w.ph <= WTWAIT;
             self.cursor(c, index);
@@ -640,6 +646,7 @@ impl Wd {
             return;
         }
         let (cap, wlen) = (self.w.cap as usize, self.w.wlen as usize);
+        self.media += 1;
         let s = self.tracks.entry(t).or_insert_with(|| MfmSurface {
             data: vec![0; cap],
             flags: vec![WEAK; cap],
@@ -889,6 +896,7 @@ impl Wd {
             let (key, size) = (self.tkey(), self.w.wlen);
             if key >= 0 {
                 let cap = self.w.cap as usize;
+                self.media += 1;
                 self.tracks
                     .entry(key)
                     .or_insert_with(|| MfmSurface {

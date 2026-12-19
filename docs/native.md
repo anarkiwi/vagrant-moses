@@ -108,6 +108,8 @@ them, so a write through a view the caller holds never reaches another machine. 
   [watchpoints](#watchpoints), and fresh views.
 - A [segment profiler](#segment-profile) is armed on the clone afresh, with the same
   boundaries and nothing recorded.
+- Drives on the serial bus are copied with it, each with its disk, and run apart from the
+  original's ([drives.md](drives.md)).
 - It is refused with `RuntimeError` while the machine runs (also from its own hooks or
   sink) or while the SMC recorder is armed.
 
@@ -155,17 +157,34 @@ The layout, version 1, all little-endian (`bool` one byte):
 | SIDs | count `u8`, then by base: base `u32`, logged `bool`; a `NativeSid` (or any device with `state_bytes`) adds its canonical state's length `u32` and bytes ([devices.md](devices.md)) at the CPU's PHI1 cycle; a Python device adds nothing |
 | padding | zeros to a multiple of 16 bytes |
 | memories | the REU's RAM (if any), the colour RAM (1 KiB), the RAM (64 KiB) |
+| serial bus | only with a drive attached, below; zero-padded to a multiple of 16 bytes |
 
 A chip's events are listed as `(index, trigger - now)` in firing order, padded with `(0xFF, 0)`
 to one slot each (`sched::put_relative`). Event ids: VIC-II 0, badline 1, raster edge 2, IRQ
 clear 3; CIA `n` from `4 + 9n`: timer A, A's skip, timer B, B's skip, interrupt, IDR update,
 IRQ set, IRQ clear, Timer B's cascade tick.
 
+With drives attached the serial bus follows the memories (`Bus::canon`), its times absolute:
+the C64's clock, the quantum and the rise time's bits `u64`, the lines the C64 holds `u32`;
+SRQ as the C64 would next find it, its falls up to the wires' horizon
+(`Wires::horizon`: the C64's next instruction less the history kept, rise times and jitter)
+taken in (its level, whether it fell, whether the C64 has looked and whether its last look
+is after the horizon, `bool` each; that look's cycle `u64`, else 0); the wires' canonical
+state (`Wires::save_canonical` at the C64's next instruction: every clock's segments,
+source's drives and gate's armings cut at the horizon, so it does not depend on how much
+history runs split differently kept), length-prefixed `u64`; then the drive count `u32` and each
+drive's `Drive::canon`, length-prefixed `u64`: its `save` (CPU, lines, RAM, chips,
+mechanism) with its tracks (the GCR tracks given or written and the WD1772's) replaced by
+their hash `u128`, its faults, its ROM's hash and its mirrors. A drive keeps its tracks' hash
+until the mechanism or the WD1772 changes the tracks (a write, a track set, an insert, a
+load), so a digest hashes them once per change. Machines in the same state at different
+cycles digest apart once a drive is attached, as the bus's times are absolute.
+
 The native digest hashes the memories where they lie, so its cost is about that of jennings'
 `mem.digest` of the 64 KiB RAM, plus the REU's RAM when there is one;
 `tests/test_digest.py::test_digest_timing_is_reported` prints it (`pytest -rP`). The Python
 machine's takes milliseconds and, as it works on a clone, is refused while the machine runs;
-the native machine's may also be taken from a hook.
+the native machine's may also be taken from a hook, but for one with a drive attached.
 
 ## Driver programs
 

@@ -396,3 +396,99 @@ fn the_cia_delay_is_bounded_and_kept() {
     d.reset();
     assert_eq!(d.cia_delay(), 5);
 }
+
+fn canon(d: &mut Drive) -> Vec<u8> {
+    let mut out = Vec::new();
+    d.canon(&mut out);
+    out
+}
+
+/// A 1541 spinning the GCR disk under its head at halftrack 36, in read mode.
+fn spinning() -> Drive {
+    let mut d = drive(
+        DriveModel::D1541,
+        &[0x4C, 0x00, 0xC0],
+        &[],
+        Some(gcr_disk()),
+    );
+    d.poke(0x1C02, 0x6F);
+    d.poke(0x1C00, 0x04);
+    d.poke(0x1C0C, 0xEE);
+    d.set_halftrack(36);
+    d
+}
+
+#[test]
+fn a_fork_runs_as_its_original_and_apart_from_it() {
+    let mut d = spinning();
+    d.run_to(30_000);
+    let mut f = d.fork().expect("a fork");
+    assert_eq!(f.save(), d.save());
+    assert_eq!(canon(&mut f), canon(&mut d));
+    f.run_to(90_000);
+    let ahead = f.save();
+    assert_eq!(d.cpu().cycles, 30_000);
+    d.run_to(90_000);
+    assert_eq!(d.save(), ahead);
+    let r = rom(DriveModel::D1541, &[], &[]);
+    let e = Drive::with_expansion(DriveModel::D1541, &r, 9, None, &[(0x8000, 0xA000)]);
+    let mut e = e.expect("expansion");
+    e.add_mirror(0x8000, 0xA000, 0x400).expect("a mirror");
+    e.poke(0x8001, 0x33);
+    let mut g = e.fork().expect("a fork");
+    assert_eq!(g.peek(0x8401), 0x33);
+    assert_eq!(canon(&mut g), canon(&mut e));
+}
+
+#[test]
+fn canon_follows_registers_ram_and_the_media_written() {
+    let mut d = spinning();
+    d.run_to(30_000);
+    let base = canon(&mut d);
+    let mut f = d.fork().expect("a fork");
+    f.cpu_mut().a ^= 1;
+    assert_ne!(canon(&mut f), base);
+    let mut f = d.fork().expect("a fork");
+    f.poke(0x0300, f.peek(0x0300) ^ 1);
+    assert_ne!(canon(&mut f), base);
+    let mut f = d.fork().expect("a fork");
+    assert_eq!(canon(&mut f), base);
+    f.poke(0x1C03, 0xFF);
+    f.poke(0x1C01, 0x00);
+    f.poke(0x1C0C, 0xCE);
+    f.run_to(45_000);
+    let writing = canon(&mut f);
+    f.run_to(60_000);
+    let written = canon(&mut f);
+    assert_ne!(written, writing);
+    assert_ne!(f.disk(), d.disk());
+    let mut g = spinning();
+    g.load(&f.save()).expect("load");
+    assert_eq!(
+        canon(&mut g),
+        written,
+        "the media hash is made again after a write"
+    );
+    let mut f = d.fork().expect("a fork");
+    let mut track = d.disk().tracks[0].1.clone();
+    track.cells[100] ^= 1;
+    f.set_track((0, 36), track).expect("a track");
+    assert_ne!(canon(&mut f), base);
+    assert_eq!(canon(&mut d), base);
+}
+
+#[test]
+fn a_1581_fork_keeps_its_mfm_media_and_canon_follows_it() {
+    let mut d = mfm_drive(&[0x4C, 0x00, 0xC0]);
+    d.run_to(10_000);
+    let base = canon(&mut d);
+    let mut f = d.fork().expect("a fork");
+    assert_eq!(f.mfm_disk(), d.mfm_disk());
+    assert_eq!(canon(&mut f), base);
+    f.set_mfm_track((0, 1), &[0x4E; 6000], &[0; 6000])
+        .expect("a track");
+    assert_ne!(canon(&mut f), base);
+    let mut g = d.fork().expect("a fork");
+    g.fdc_mut().tracks.clear();
+    assert_ne!(canon(&mut g), base);
+}
