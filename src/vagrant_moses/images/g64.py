@@ -70,6 +70,8 @@ def read_g64(buf):
     buf = bytes(buf)
     if buf[:8] not in (G64_SIGNATURE, G71_SIGNATURE):
         raise ValueError("not a G64/G71 image")
+    if len(buf) < _HEADER:
+        raise ValueError("truncated G64 header")
     count = buf[9]
     max_size = int.from_bytes(buf[10:12], "little")
     table = _HEADER + 8 * count

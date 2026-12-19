@@ -81,7 +81,8 @@ Back to images (`Disk.to_image(kind)`, `MfmDisk.to_image("d81")`, `images.from_d
 - `sniff(data_or_path) -> str`, `parse(data_or_path, kind=None) -> (kind, image)`,
   `load(data_or_path, kind=None, **kw) -> Disk | MfmDisk`,
   `to_disk(kind, image, rpm, seed, write_protect, progress)`,
-  `from_disk(disk, kind, progress=False) -> bytes`; `KINDS`, `WRITABLE`.
+  `from_disk(disk, kind, progress=False) -> bytes`; `KINDS`, `WRITABLE`;
+  `DRIVE_MODELS`, each kind's drive model (`d71`/`g71` 1571, `d81` 1581, else 1541).
 - `disks.g64_tracks`, `p64_tracks`, `disk_g64`, `disk_nib`, `disk_p64`, `mfm_d81`,
   `cell_bytes`, `is_nb2`: the steps of those.
 - Each format: `D64 D71 D81 G64 G64Track Nib NibEntry P64 P64Track` and

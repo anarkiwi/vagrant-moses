@@ -1,6 +1,7 @@
 """Native extraction of C64 files from release media.
 
-:func:`iter_prgs` walks zip/gzip nesting down to disk images, ``.t64`` tapes and
+:func:`iter_prgs` walks zip/gzip nesting down to disk images (GCR ones through their
+decoded sectors), ``.t64`` tapes and
 ``.p00`` wrappers. Disk images are recognised by size (35/40/42-track d64, d71, d81,
 each with or without an error-info block) and read by one CBM DOS directory walk.
 :data:`CHARSETS` render bytes as ASCII, PETSCII or screen codes for a hex dump.
@@ -101,6 +102,9 @@ GEOMETRY_BY_SIZE: Dict[int, Geometry] = {
     g.blocks * n: g for g in GEOMETRIES for n in (SECTOR_SIZE, SECTOR_SIZE + 1)
 }
 DISK_EXTS = (".d64", ".d71", ".d81")
+#: Extensions of GCR images, read through a D64 or D71 decode of their tracks.
+GCR_EXTS = (".g64", ".g71", ".nib", ".nbz", ".p64")
+_GCR_SIGNATURES = (b"GCR-1541", b"GCR-1571", b"P64-1541", b"MNIB-1541-RAW")
 
 
 @dataclass(frozen=True)
@@ -205,6 +209,27 @@ def read_p00(data: bytes) -> MediaFile:
     return MediaFile(data[8:24].rstrip(b"\0").decode("latin-1"), data[26:])
 
 
+def gcr_sectors(data: bytes) -> bytes:
+    """The D64 (or, for a two-sided image, D71) of a GCR image's decoded sectors."""
+    from .images import disks  # pylint: disable=import-outside-toplevel
+
+    try:
+        kind, image = disks.parse(data)
+        disk = disks.to_disk(kind, image)
+        sides = {side for side, _ in disk.tracks}
+        return disks.from_disk(disk, "d71" if sides - {0} else "d64")
+    except ValueError as exc:
+        raise MediaError(f"unreadable GCR image: {exc}") from exc
+
+
+def _disk_prgs(name: str, data: bytes, on_error: ErrorHandler):
+    for f in read_disk(data):
+        if f.error and on_error:
+            on_error(f"{name}/{f.name}", MediaError(f.error))
+        if f.ftype == TYPE_PRG and (f.data or not f.error):
+            yield f"{name}/{f.name}", f.data
+
+
 def iter_prgs(
     name: str, data: bytes, on_error: ErrorHandler = None, disks: bool = True
 ) -> Iterator[Tuple[str, bytes]]:
@@ -226,14 +251,16 @@ def iter_prgs(
                     if not info.is_dir():
                         member = f"{name}/{info.filename}"
                         yield from iter_prgs(member, zf.read(info), on_error, disks)
-        elif not disks and (len(data) in GEOMETRY_BY_SIZE or low.endswith(DISK_EXTS)):
+        elif not disks and (
+            len(data) in GEOMETRY_BY_SIZE
+            or low.endswith(DISK_EXTS + GCR_EXTS)
+            or data.startswith(_GCR_SIGNATURES)
+        ):
             yield name, data
+        elif data.startswith(_GCR_SIGNATURES) or low.endswith(GCR_EXTS):
+            yield from _disk_prgs(name, gcr_sectors(data), on_error)
         elif len(data) in GEOMETRY_BY_SIZE or low.endswith(DISK_EXTS):
-            for f in read_disk(data):
-                if f.error and on_error:
-                    on_error(f"{name}/{f.name}", MediaError(f.error))
-                if f.ftype == TYPE_PRG and (f.data or not f.error):
-                    yield f"{name}/{f.name}", f.data
+            yield from _disk_prgs(name, data, on_error)
         elif data.startswith(b"C64File\0"):
             f = read_p00(data)
             yield f"{name}/{f.name}", f.data
