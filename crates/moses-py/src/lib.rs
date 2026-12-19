@@ -1744,6 +1744,47 @@ impl Machine {
         drive::wd_stats(py, self.attached(unit)?)
     }
 
+    /// Arm drive `unit`'s smc trace by per-opcode `table` (256 little-endian `u16`, as
+    /// `smc_trace`'s) from its next instruction, in the call phase entered at `sp0` (None:
+    /// its stack pointer now), `sentinel` not traced; a re-arm starts afresh.
+    #[pyo3(signature = (unit, table, sentinel=moses_core::drive::RETURN_TRAP, sp0=None))]
+    fn drive_smc_trace(
+        &self,
+        unit: u8,
+        table: &Bound<'_, PyAny>,
+        sentinel: u16,
+        sp0: Option<u8>,
+    ) -> PyResult<()> {
+        let t = table16(table)?;
+        let tr = self.attached(unit)?.smc_trace(t, sentinel);
+        tr.sp0 = sp0.unwrap_or(tr.sp0);
+        Ok(())
+    }
+
+    /// Enter `phase` (0 none, 2 call) of drive `unit`'s smc trace, entered at `sp0`.
+    fn drive_smc_phase(&self, unit: u8, phase: u8, sp0: u8) -> PyResult<()> {
+        let t = self.attached(unit)?.smc_tracer().ok_or_else(unarmed)?;
+        (t.phase, t.sp0) = (phase, sp0);
+        Ok(())
+    }
+
+    /// Drive `unit`'s smc trace facts, as `smc_trace_facts`.
+    fn drive_smc_facts(&self, unit: u8) -> PyResult<FactsOut> {
+        let f = self.attached(unit)?.smc_facts().ok_or_else(unarmed)?;
+        Ok(facts_out(f))
+    }
+
+    /// Whether drive `unit`'s smc trace is armed.
+    fn drive_smc_armed(&self, unit: u8) -> PyResult<bool> {
+        Ok(self.attached(unit)?.smc_tracer().is_some())
+    }
+
+    /// Stop drive `unit`'s smc trace and drop what it gathered.
+    fn drive_smc_disarm(&self, unit: u8) -> PyResult<()> {
+        self.attached(unit)?.smc_disarm();
+        Ok(())
+    }
+
     /// Drive `unit`'s MFM disk as `vagrant_moses._core.Drive.mfm_disk` gives it.
     fn _drive_mfm_disk<'py>(
         &self,
@@ -2087,38 +2128,8 @@ impl Machine {
 
     /// `(starts, edges, writes, page1, heights, banks, fetches, accesses, entries)` of the
     /// calls, ascending.
-    #[allow(clippy::type_complexity)]
-    fn smc_trace_facts(
-        &self,
-    ) -> PyResult<(
-        Vec<u16>,
-        Vec<(u16, u16)>,
-        Vec<(u16, Vec<u8>)>,
-        Vec<(u16, u16, u16)>,
-        Vec<(u16, Vec<i16>)>,
-        Vec<(u16, Vec<u8>)>,
-        Vec<(u16, Vec<u8>)>,
-        Vec<(u16, bool, Vec<u16>)>,
-        Vec<(u16, Vec<u8>)>,
-    )> {
-        let Facts {
-            starts,
-            edges,
-            writes,
-            page1,
-            heights,
-            banks,
-            fetches,
-            accesses,
-            entries,
-        } = self.tracer(self.core()?)?.facts();
-        let edges = edges
-            .iter()
-            .map(|&e| ((e >> 16) as u16, e as u16))
-            .collect();
-        Ok((
-            starts, edges, writes, page1, heights, banks, fetches, accesses, entries,
-        ))
+    fn smc_trace_facts(&self) -> PyResult<FactsOut> {
+        Ok(facts_out(self.tracer(self.core()?)?.facts()))
     }
 
     /// Arm the native call queue: `queue` holds 4 bytes per call, `(phase, pc lo, pc hi, a)`
@@ -2491,6 +2502,34 @@ fn chunk_bytes<'py>(py: Python<'py>, f: &mut Frames) -> Vec<Bound<'py, PyBytes>>
     out.push(PyBytes::new(py, &rows));
     out.push(PyBytes::new(py, &event_bytes(&c.records)));
     out
+}
+
+/// [`Facts`] as `smc_trace_facts` returns them, each edge `(pc, next)`.
+type FactsOut = (
+    Vec<u16>,
+    Vec<(u16, u16)>,
+    Vec<(u16, Vec<u8>)>,
+    Vec<(u16, u16, u16)>,
+    Vec<(u16, Vec<i16>)>,
+    Vec<(u16, Vec<u8>)>,
+    Vec<(u16, Vec<u8>)>,
+    Vec<(u16, bool, Vec<u16>)>,
+    Vec<(u16, Vec<u8>)>,
+);
+
+fn facts_out(f: Facts) -> FactsOut {
+    let edges = f
+        .edges
+        .iter()
+        .map(|&e| ((e >> 16) as u16, e as u16))
+        .collect();
+    (
+        f.starts, edges, f.writes, f.page1, f.heights, f.banks, f.fetches, f.accesses, f.entries,
+    )
+}
+
+fn unarmed() -> PyErr {
+    PyRuntimeError::new_err("the trace is not armed")
 }
 
 fn le16(v: &[u16]) -> Vec<u8> {

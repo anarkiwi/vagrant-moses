@@ -492,3 +492,81 @@ fn a_1581_fork_keeps_its_mfm_media_and_canon_follows_it() {
     g.fdc_mut().tracks.clear();
     assert_ne!(canon(&mut g), base);
 }
+
+/// An smc trace table: `STA abs` and `INC abs` store A, `LDA zp` reads.
+fn smc_table() -> [u16; 256] {
+    use crate::trace::{A_ABS, A_ZP, S_A, T_READ, T_WRITE};
+    let mut t = [0u16; 256];
+    t[0x8D] = A_ABS | T_WRITE | S_A << 6;
+    t[0xEE] = A_ABS | T_READ | T_WRITE;
+    t[0xA5] = A_ZP | T_READ;
+    t
+}
+
+/// Stores to RAM, a RAM mirror, VIA1 and (read-modify-write) VIA2, a read, a BRK whose
+/// handler returns, then the call's return.
+const SMC_CODE: [u8; 22] = [
+    0xA9, 0x5A, 0x8D, 0x00, 0x04, 0x8D, 0x10, 0x20, 0x8D, 0x03, 0x18, 0xEE, 0x0F, 0x1C, 0xA5, 0x10,
+    0x00, 0xEA, 0x60, 0x00, 0x00, 0x00,
+];
+
+#[test]
+fn an_smc_trace_gathers_the_lift_facts_of_the_code_run() {
+    let mut d = drive(DriveModel::D1541, &[0x4C, 0x00, 0xC0], &[0x40], None);
+    for (i, &b) in SMC_CODE.iter().enumerate() {
+        d.poke(0x300 + i as u16, b);
+    }
+    assert!(d.smc_facts().is_none());
+    d.call(0x300);
+    d.smc_trace(smc_table(), RETURN_TRAP);
+    d.run_to(200);
+    assert!(d.halted());
+    let f = d.smc_facts().expect("armed");
+    let code = [0x300, 0x302, 0x305, 0x308, 0x30B, 0x30E, 0x310, 0x312];
+    assert_eq!(f.starts, [&code[..], &[0xC100]].concat());
+    assert_eq!(
+        f.writes,
+        [
+            (0x0400, vec![0x5A]),
+            (0x1803, vec![0x5A]),
+            (0x2010, vec![0x5A]),
+        ]
+    );
+    assert_eq!(d.peek(0x0010), 0x5A);
+    assert_eq!(
+        f.accesses,
+        [
+            (0x302, true, vec![0x0400]),
+            (0x305, true, vec![0x2010]),
+            (0x308, true, vec![0x1803]),
+            (0x30B, false, vec![0x1C0F]),
+            (0x30B, true, vec![0x1C0F]),
+            (0x30E, false, vec![0x0010]),
+        ]
+    );
+    assert_eq!(f.entries, [(0xC100, vec![K_BRK])]);
+    assert!(f.edges.contains(&(0x310 << 16 | 0xC100)));
+    assert!(f.edges.contains(&(0xC100 << 16 | 0x312)));
+    assert!(f.banks.iter().all(|(_, b)| b == &[0]));
+    assert_eq!(f.heights.last(), Some(&(0xC100, vec![-3])));
+    assert_eq!(f.fetches[0], (0x300, vec![0xA9]));
+    d.smc_disarm();
+    assert!(d.smc_facts().is_none());
+}
+
+#[test]
+fn an_smc_trace_sees_irq_entries_and_starts_off_in_a_fork() {
+    let code = [
+        0xA9, 0xC0, 0x8D, 0x0E, 0x18, 0xA9, 0x10, 0x8D, 0x04, 0x18, 0xA9, 0x00, 0x8D, 0x05, 0x18,
+        0x58, 0x4C, 0x10, 0xC0,
+    ];
+    let mut d = drive(DriveModel::D1541, &code, &[0xAD, 0x04, 0x18, 0x40], None);
+    d.smc_trace([0; 256], RETURN_TRAP);
+    d.run_to(400);
+    let f = d.smc_facts().expect("armed");
+    assert_eq!(f.entries, [(0xC100, vec![SMC_IRQ])]);
+    assert!(f.writes.is_empty() && f.accesses.is_empty());
+    let mut g = d.fork().expect("a fork");
+    assert!(g.smc_facts().is_none());
+    assert_eq!(g.save(), d.save());
+}

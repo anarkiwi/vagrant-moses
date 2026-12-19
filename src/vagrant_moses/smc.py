@@ -22,6 +22,8 @@ __all__ = [
     "Budget",
     "Calls",
     "Chunk",
+    "DRIVES",
+    "DriveTracer",
     "ENTRY_FIELDS",
     "EVENT_FIELDS",
     "Frames",
@@ -49,6 +51,7 @@ AVAILABLE = _machine.NATIVE and hasattr(_machine._core.Machine, "smc_arm")
 TRACE = AVAILABLE and hasattr(_machine._core.Machine, "smc_trace")
 CALLS = AVAILABLE and hasattr(_machine._core.Machine, "smc_calls")
 FRAMES = AVAILABLE and hasattr(_machine._core.Machine, "smc_frames")
+DRIVES = AVAILABLE and hasattr(_machine._core.Machine, "drive_smc_trace")
 #: The interrupt sources (an event's or entry's ``kind`` indexes it) and the reasons a run
 #: stops (:attr:`Calls.outcome` and :attr:`Frames.outcome` index it).
 SOURCES = getattr(_machine._core, "SOURCES", ()) if AVAILABLE else ()
@@ -334,19 +337,60 @@ class Tracer:
         return (log, idx, vals, cycles) if self.cycles else (log, idx, vals)
 
     def facts(self) -> Facts:
-        f = self.m.smc_trace_facts()
-        starts, edges, writes, page1, heights, banks, fetches, accesses, entries = f
-        return Facts(
-            starts,
-            edges,
-            [(a, list(v)) for a, v in writes],
-            page1,
-            heights,
-            [(p, list(v)) for p, v in banks],
-            [(p, list(v)) for p, v in fetches],
-            [((p, st), list(v)) for p, st, v in accesses],
-            [(p, list(v)) for p, v in entries],
-        )
+        return _facts(self.m.smc_trace_facts())
+
+
+def _facts(f) -> Facts:
+    """The native trace's facts tuple as :class:`Facts`."""
+    starts, edges, writes, page1, heights, banks, fetches, accesses, entries = f
+    return Facts(
+        starts,
+        edges,
+        [(a, list(v)) for a, v in writes],
+        page1,
+        heights,
+        [(p, list(v)) for p, v in banks],
+        [(p, list(v)) for p, v in fetches],
+        [((p, st), list(v)) for p, st, v in accesses],
+        [(p, list(v)) for p, v in entries],
+    )
+
+
+class DriveTracer:
+    """The trace of the CPU of the drive attached to ``machine`` as ``unit``: the
+    :class:`Facts` of every instruction it starts from now while its phase is
+    :attr:`Tracer.CALL` (as armed, entered at ``sp0``, default its stack pointer now), in the
+    drive's address space, with no Python call per instruction. ``table`` is as
+    :class:`Tracer`'s (default :func:`trace_table`); the ``sentinel`` is not traced. It needs
+    no :class:`Recorder` and leaves ``machine.clone()`` allowed; the clone's drives start
+    untraced. ``docs/drives.md`` has the drive's banks, stores and interrupt kinds."""
+
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def __init__(self, machine, unit: int, table=None, sentinel=0xFFF0, sp0=None):
+        if not DRIVES:
+            raise ImportError(
+                "the drive trace needs vagrant_moses._core with drive_smc_trace"
+            )
+        self.m, self.unit = machine, unit
+        table = trace_table() if table is None else bytes(table)
+        machine.drive_smc_trace(unit, table, sentinel, sp0)
+
+    def phase(self, phase: int, sp0: int = 0) -> None:
+        """Enter ``phase`` (:attr:`Tracer.NONE` pauses, :attr:`Tracer.CALL` traces), entered
+        at ``sp0``."""
+        self.m.drive_smc_phase(self.unit, phase, sp0)
+
+    @property
+    def armed(self) -> bool:
+        return self.m.drive_smc_armed(self.unit)
+
+    def facts(self) -> Facts:
+        """The facts so far, the last instruction's stores valued from memory now."""
+        return _facts(self.m.drive_smc_facts(self.unit))
+
+    def disarm(self) -> None:
+        """Stop tracing and drop the facts gathered."""
+        self.m.drive_smc_disarm(self.unit)
 
 
 class Scan:

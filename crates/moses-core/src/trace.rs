@@ -9,6 +9,40 @@ use crate::smc::{ind_ptr, peek, view, zp_ptr, V_IO};
 use crate::sys::Sys;
 use std::collections::HashSet;
 
+/// The memory a traced CPU sees, as the trace reads it between instructions.
+pub trait Space {
+    /// The byte the CPU reads at `addr`, changing nothing.
+    fn peek(&self, addr: u16) -> u8;
+    /// The RAM byte at `addr`: what a store there left, under ROM included.
+    fn ram(&self, addr: u16) -> u8;
+    /// The bank bits now.
+    fn bits(&self) -> i32;
+    /// Whether a store to `addr` under bank bits `bits` reaches a device, not RAM.
+    fn io(&self, bits: i32, addr: u16) -> bool;
+}
+
+impl Space for Sys {
+    #[inline(always)]
+    fn peek(&self, addr: u16) -> u8 {
+        peek(self, addr).0
+    }
+
+    #[inline(always)]
+    fn ram(&self, addr: u16) -> u8 {
+        self.ram[addr as usize]
+    }
+
+    #[inline(always)]
+    fn bits(&self) -> i32 {
+        self.bits
+    }
+
+    #[inline(always)]
+    fn io(&self, bits: i32, addr: u16) -> bool {
+        addr >= 2 && view(bits, addr) == V_IO
+    }
+}
+
 pub const PH_NONE: u8 = 0;
 pub const PH_INIT: u8 = 1;
 pub const PH_CALL: u8 = 2;
@@ -84,14 +118,14 @@ fn ones(words: &[u64]) -> impl Iterator<Item = usize> + '_ {
 }
 
 /// The bytes the instruction at `pc` fetches, as the CPU sees them.
-fn fetch(s: &Sys, pc: u16) -> [u8; 3] {
-    [0u16, 1, 2].map(|k| peek(s, pc.wrapping_add(k)).0)
+fn fetch<S: Space>(s: &S, pc: u16) -> [u8; 3] {
+    [0u16, 1, 2].map(|k| s.peek(pc.wrapping_add(k)))
 }
 
 /// The data address and pointer bytes of the instruction at `pc` (bytes `fetched`) by the
 /// form in `e`'s bits 0-3, read from its own bytes and RAM as it is decoded.
-fn operands(
-    s: &Sys,
+fn operands<S: Space>(
+    s: &S,
     pc: u16,
     fetched: [u8; 3],
     x: u8,
@@ -103,7 +137,7 @@ fn operands(
         if k < 3 {
             fetched[k]
         } else {
-            s.ram[addr as usize]
+            s.ram(addr)
         }
     };
     let (b1, w) = (fetched[1], fetched[1] as u16 | (fetched[2] as u16) << 8);
@@ -309,13 +343,13 @@ impl Tracer {
 
     /// Value the previous instruction's stores from RAM after it: a byte the CPU does not see
     /// as I/O, else (outside the window) the register a plain store stored.
-    fn settle(&mut self, s: &Sys) {
+    fn settle<S: Space>(&mut self, s: &S) {
         let Some(st) = self.pend.take() else {
             return;
         };
         for &addr in &st.addrs[..st.n] {
-            if addr < 2 || view(st.bits, addr) != V_IO {
-                self.stored(addr, s.ram[addr as usize]);
+            if !s.io(st.bits, addr) {
+                self.stored(addr, s.ram(addr));
             } else if !self.window(addr) {
                 if let Some(v) = st.stored {
                     self.stored(addr, v);
@@ -327,7 +361,16 @@ impl Tracer {
     /// The decode of the instruction at `pc` with registers `a`, `x`, `y`, `sp`; a call's
     /// instruction is traced unless it is the sentinel or the call `timed_out`.
     #[allow(clippy::too_many_arguments)]
-    pub fn decode(&mut self, s: &Sys, pc: u16, a: u8, x: u8, y: u8, sp: u8, timed_out: bool) {
+    pub fn decode<S: Space>(
+        &mut self,
+        s: &S,
+        pc: u16,
+        a: u8,
+        x: u8,
+        y: u8,
+        sp: u8,
+        timed_out: bool,
+    ) {
         self.settle(s);
         if self.phase != PH_CALL || pc == self.sentinel || timed_out || !self.facts {
             return;
@@ -335,7 +378,8 @@ impl Tracer {
         let h = (sp as i32 - self.sp0 as i32) as usize & 0x1FF;
         set(&mut self.starts, pc as usize);
         set(&mut self.heights, pc as usize * HWORDS * 64 + h);
-        self.banks[pc as usize] |= 1 << s.bits;
+        let bits = s.bits();
+        self.banks[pc as usize] |= 1 << bits;
         if let Some(p) = self.last.replace(pc) {
             self.edge(p, pc);
         }
@@ -358,7 +402,7 @@ impl Tracer {
         }
         let pushes = (e >> 9 & 3) as usize;
         let mut st = Stores {
-            bits: s.bits,
+            bits,
             n: pushes,
             addrs: [0; 3],
             stored: match e >> 6 & 7 {
@@ -411,7 +455,7 @@ impl Tracer {
     }
 
     /// Value the last instruction's stores once the run is over.
-    pub fn finish(&mut self, s: &Sys) {
+    pub fn finish<S: Space>(&mut self, s: &S) {
         self.settle(s);
     }
 
