@@ -139,8 +139,10 @@ pub struct Core {
     pub port_set: bool,
     /// The last run stopped at a program's trap, before the instruction at `cpu.pc` ran.
     pub parked: bool,
-    /// The watchpoint hit the last run stopped at, if it stopped at one.
-    pub last_stop: Option<wp::Hit>,
+    /// The watchpoint hit or breakpoint the last run stopped at, if it stopped at one.
+    pub last_stop: Option<wp::Stop>,
+    /// The decode in progress is a run's re-decode of a pc the host moved.
+    redecode: bool,
 }
 
 impl Core {
@@ -223,6 +225,7 @@ impl Core {
             port_set: false,
             parked: false,
             last_stop: None,
+            redecode: false,
         }
     }
 
@@ -258,6 +261,7 @@ impl Core {
             port_set,
             parked,
             last_stop: _,
+            redecode: _,
         } = self;
         Some(Core {
             cpu: cpu.clone(),
@@ -288,6 +292,7 @@ impl Core {
             port_set: *port_set,
             parked: *parked,
             last_stop: None,
+            redecode: false,
         })
     }
 
@@ -435,6 +440,9 @@ impl Core {
                 }
                 self.record();
             }
+        }
+        if H::WATCH && !self.redecode {
+            self.watch_break();
         }
         let pc = self.cpu.pc;
         if let Some(r) = self.s.rec.as_deref_mut() {
@@ -799,10 +807,29 @@ impl Core {
         if let Some(w) = self.s.wp.as_deref_mut() {
             w.fetch(self.t);
             if let Some(hit) = w.hits.pop_front() {
-                self.last_stop = Some(hit);
+                self.last_stop = Some(wp::Stop::Watch(hit));
                 self.stop = true;
             }
         }
+    }
+
+    /// A decode, its decode hook and trap run, at a breakpoint: a stop there, or, behind the
+    /// hit popped at that decode, a stop owed to the next run starting there.
+    #[inline(always)]
+    fn watch_break(&mut self) {
+        let pc = self.cpu.pc;
+        let Some(w) = self.s.wp.as_deref_mut() else {
+            return;
+        };
+        if !w.breaks_at(pc) {
+            return;
+        }
+        if matches!(self.last_stop, Some(wp::Stop::Watch(_))) {
+            w.owed = Some((self.t, pc));
+        } else {
+            self.last_stop = Some(wp::Stop::Break { pc, cycle: self.t });
+        }
+        self.stop = true;
     }
 
     /// An access on the current cycle `t` by the instruction, or the interrupt sequence, in
@@ -814,16 +841,19 @@ impl Core {
         } else {
             self.op_pc
         };
-        let t = self.t;
-        if let Some(w) = self.s.wp.as_deref_mut() {
-            let watched = if old.is_some() {
+        let watched = self.s.wp.as_deref().is_some_and(|w| {
+            if old.is_some() {
                 w.writes(addr)
             } else {
                 w.reads(addr)
-            };
-            if watched {
-                w.now(pc, addr, v, old, t, dummy);
             }
+        });
+        if !watched {
+            return;
+        }
+        let (t, chip) = (self.t, wp::chip(&self.s, addr, old.is_some()));
+        if let Some(w) = self.s.wp.as_deref_mut() {
+            w.now(pc, addr, v, old, t, dummy, chip);
         }
     }
 
@@ -862,10 +892,13 @@ impl Core {
         if t < limit {
             self.parked = false;
             if self.moved() {
+                self.redecode = true;
                 self.decode(h);
+                self.redecode = false;
             } else if H::WATCH && self.idx == 0 && self.layout != BRK_LAYOUT {
-                if let Some(hit) = self.s.wp.as_deref_mut().and_then(|w| w.hits.pop_front()) {
-                    self.last_stop = Some(hit);
+                let (fetch, pc) = (self.t - 1, self.cpu.pc);
+                if let Some(stop) = self.s.wp.as_deref_mut().and_then(|w| w.resume(fetch, pc)) {
+                    self.last_stop = Some(stop);
                     self.stop = true;
                 }
             }

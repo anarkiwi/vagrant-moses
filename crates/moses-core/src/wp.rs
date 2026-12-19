@@ -1,5 +1,6 @@
 //! Data watchpoints: CPU reads and writes of address ranges, with a condition on the byte,
-//! that stop the run at the next decode (`docs/native.md`, Watchpoints).
+//! that stop the run at the next decode; and pc breakpoints, that stop it at a decode
+//! (`docs/native.md`, Watchpoints).
 
 use std::collections::VecDeque;
 
@@ -8,7 +9,40 @@ use jennings_core::{AddrSet, Cpu};
 
 use crate::machine::Core;
 use crate::prog::peek;
-use crate::sys::{Host, Sys};
+use crate::smc::{io_target, T_RAM};
+use crate::sys::{Host, Sys, BASIC, CHARGEN, IO, KERNAL, RAM};
+
+/// The chips a hit reports beyond `smc`'s `T_*` (RAM and the I/O chips): the three ROMs a
+/// read can reach, and the 6510's on-chip port at `$00`/`$01`.
+pub const T_BASIC: u8 = 8;
+pub const T_CHARGEN: u8 = 9;
+pub const T_KERNAL: u8 = 10;
+pub const T_PORT: u8 = 11;
+/// The names of the chips a hit reports, indexed by code: `smc.TARGETS` and then the ROMs
+/// and the port.
+pub const CHIPS: [&str; 12] = [
+    "ram", "vic", "sid", "colour", "cia1", "cia2", "io1", "io2", "basic", "chargen", "kernal",
+    "port",
+];
+
+/// The chip a CPU access of `addr` reaches under `s`'s banking: a write under a ROM reaches
+/// the RAM below it.
+pub fn chip(s: &Sys, addr: u16, write: bool) -> u8 {
+    if addr < 2 {
+        return T_PORT;
+    }
+    match s.map[(addr >> 12) as usize] {
+        IO => io_target(addr),
+        _ if write => T_RAM,
+        k if k == BASIC as u8 => T_BASIC,
+        k if k == CHARGEN as u8 => T_CHARGEN,
+        k if k == KERNAL as u8 => T_KERNAL,
+        k => {
+            debug_assert_eq!(k, RAM as u8);
+            T_RAM
+        }
+    }
+}
 
 /// CPU data reads (`read`) and writes (`write`) of `lo..=hi` meeting a condition on the byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,22 +57,41 @@ pub struct Watchpoint {
     pub mask: u8,
     /// Only a write that changes the byte meets it (reads are not affected).
     pub changed: bool,
+    /// Dummy accesses meet it too.
+    pub dummy: bool,
 }
 
 impl Watchpoint {
     /// Whether an access of `addr` with byte `v` meets it: a write when `old` (the byte it
-    /// replaces) is given, else a read.
+    /// replaces) is given, else a read; `dummy` for a dummy access.
     #[inline]
-    pub fn holds(&self, addr: u16, v: u8, old: Option<u8>) -> bool {
+    pub fn holds(&self, addr: u16, v: u8, old: Option<u8>, dummy: bool) -> bool {
         (if old.is_some() { self.write } else { self.read })
             && (self.lo..=self.hi).contains(&addr)
+            && (self.dummy || !dummy)
             && self.value.is_none_or(|w| (v ^ w) & self.mask == 0)
             && !(self.changed && old == Some(v))
     }
 }
 
-/// The access that met a watchpoint.
+/// A pc breakpoint: the run stops at a decode of `addr`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Breakpoint {
+    pub id: u32,
+    pub addr: u16,
+}
+
+/// What a run stopped at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// An access that met watchpoints.
+    Watch(Hit),
+    /// A decode of a breakpoint's address: the pc, and the cycle of its opcode fetch.
+    Break { pc: u16, cycle: i64 },
+}
+
+/// The access that met watchpoints.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     /// The accessing instruction's pc; for an interrupt sequence, the pc it pushes.
     pub pc: u16,
@@ -47,13 +100,27 @@ pub struct Hit {
     pub value: u8,
     /// The byte a write replaces; `None` for a read.
     pub old: Option<u8>,
-    /// The id of the watchpoint met.
-    pub target: u32,
+    /// The ids of the watchpoints met, in the order set.
+    pub targets: Vec<u32>,
     /// The cycle of the access's bus cycle.
     pub cycle: i64,
     /// A dummy access: an indexed mode's read at the uncarried address, or the first of an
     /// I/O read-modify-write's two writes.
     pub dummy: bool,
+    /// The chip the access reached: an index of [`CHIPS`].
+    pub chip: u8,
+}
+
+impl Hit {
+    /// The first watchpoint met.
+    pub fn target(&self) -> u32 {
+        self.targets[0]
+    }
+
+    /// The access was a write.
+    pub fn write(&self) -> bool {
+        self.old.is_some()
+    }
 }
 
 /// The instruction `Core::step` is running, as its accesses are placed on their cycles.
@@ -66,16 +133,22 @@ struct Insn {
     sp: u8,
 }
 
-/// The watchpoints set, the hits waiting for a decode to stop at, and the cycles the
-/// instruction in progress ran its bus cycles on.
+/// The watchpoints and breakpoints set, the hits waiting for a decode to stop at, and the
+/// cycles the instruction in progress ran its bus cycles on.
 #[derive(Clone, Default)]
 pub struct Watchpoints {
     list: Vec<Watchpoint>,
     reads: AddrSet,
     writes: AddrSet,
     next: u32,
+    breaks: Vec<Breakpoint>,
+    pcs: AddrSet,
+    next_break: u32,
     /// The hits not yet stopped at, oldest first: one stop at a decode each.
     pub hits: VecDeque<Hit>,
+    /// A breakpoint stop a hit's stop pre-empted at its decode: the opcode fetch's cycle and
+    /// the pc, for the next run starting at that decode once the hits there are stopped at.
+    pub owed: Option<(i64, u16)>,
     insn: Insn,
     /// `at[k]`: the cycle of bus cycle `k` (the opcode fetch is 0) of the instruction in
     /// progress, for the `n` run so far.
@@ -93,13 +166,69 @@ impl Watchpoints {
         w.id
     }
 
-    /// Clear watchpoint `id`, and its hits waiting: whether it was set.
+    /// Clear watchpoint `id`, and its hits waiting (a hit that met others stays, for them):
+    /// whether it was set.
     pub fn remove(&mut self, id: u32) -> bool {
         let n = self.list.len();
         self.list.retain(|w| w.id != id);
-        self.hits.retain(|h| h.target != id);
+        for h in &mut self.hits {
+            h.targets.retain(|&t| t != id);
+        }
+        self.hits.retain(|h| !h.targets.is_empty());
         self.index();
         self.list.len() != n
+    }
+
+    /// Set a breakpoint at `addr`: its id.
+    pub fn add_break(&mut self, addr: u16) -> u32 {
+        let id = self.next_break;
+        self.next_break += 1;
+        self.breaks.push(Breakpoint { id, addr });
+        self.pcs.insert_range(addr as u32, addr as u32 + 1);
+        id
+    }
+
+    /// Clear breakpoint `id`: whether it was set.
+    pub fn remove_break(&mut self, id: u32) -> bool {
+        let n = self.breaks.len();
+        self.breaks.retain(|b| b.id != id);
+        self.pcs = AddrSet::default();
+        for b in &self.breaks {
+            self.pcs.insert_range(b.addr as u32, b.addr as u32 + 1);
+        }
+        if self.owed.is_some_and(|(_, pc)| !self.pcs.contains(pc)) {
+            self.owed = None;
+        }
+        self.breaks.len() != n
+    }
+
+    /// Discard the hits waiting and a breakpoint stop owed.
+    pub fn drop_hits(&mut self) {
+        self.hits.clear();
+        self.owed = None;
+    }
+
+    /// The stop a run starting at the decode of `pc`, its opcode fetched on cycle `fetch`,
+    /// makes there at once: the oldest hit waiting, else the breakpoint owed there.
+    pub fn resume(&mut self, fetch: i64, pc: u16) -> Option<Stop> {
+        if let Some(hit) = self.hits.pop_front() {
+            return Some(Stop::Watch(hit));
+        }
+        self.owed
+            .take()
+            .filter(|&owed| owed == (fetch, pc) && self.pcs.contains(pc))
+            .map(|(cycle, pc)| Stop::Break { pc, cycle })
+    }
+
+    /// The breakpoints set, in the order set.
+    pub fn breaks(&self) -> &[Breakpoint] {
+        &self.breaks
+    }
+
+    /// Whether a breakpoint is set at `pc`.
+    #[inline(always)]
+    pub fn breaks_at(&self, pc: u16) -> bool {
+        self.pcs.contains(pc)
     }
 
     fn index(&mut self) {
@@ -120,9 +249,9 @@ impl Watchpoints {
         &self.list
     }
 
-    /// Whether any watchpoint is set.
+    /// Whether any watchpoint or breakpoint is set.
     pub fn any(&self) -> bool {
-        !self.list.is_empty()
+        !self.list.is_empty() || !self.breaks.is_empty()
     }
 
     #[inline(always)]
@@ -135,9 +264,11 @@ impl Watchpoints {
         self.writes.contains(addr)
     }
 
-    /// An opcode fetch (or an interrupt's first cycle) on cycle `t`.
+    /// An opcode fetch (or an interrupt's first cycle) on cycle `t`: a breakpoint stop owed
+    /// at an earlier decode lapses.
     #[inline(always)]
     pub fn fetch(&mut self, t: i64) {
+        self.owed = None;
         self.at[0] = t;
         self.n = 1;
     }
@@ -163,25 +294,39 @@ impl Watchpoints {
         };
     }
 
-    /// The first watchpoint an access meets.
-    fn met(&self, addr: u16, v: u8, old: Option<u8>) -> Option<u32> {
+    /// The watchpoints an access meets, in the order set.
+    fn met(&self, addr: u16, v: u8, old: Option<u8>, dummy: bool) -> Vec<u32> {
         self.list
             .iter()
-            .find(|w| w.holds(addr, v, old))
+            .filter(|w| w.holds(addr, v, old, dummy))
             .map(|w| w.id)
+            .collect()
     }
 
-    /// An access made on its own bus cycle `cycle`, by the instruction or interrupt at `pc`.
-    pub fn now(&mut self, pc: u16, addr: u16, v: u8, old: Option<u8>, cycle: i64, dummy: bool) {
-        if let Some(target) = self.met(addr, v, old) {
+    /// An access reaching `chip`, made on its own bus cycle `cycle` by the instruction or
+    /// interrupt at `pc`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn now(
+        &mut self,
+        pc: u16,
+        addr: u16,
+        v: u8,
+        old: Option<u8>,
+        cycle: i64,
+        dummy: bool,
+        chip: u8,
+    ) {
+        let targets = self.met(addr, v, old, dummy);
+        if !targets.is_empty() {
             self.hits.push_back(Hit {
                 pc,
                 addr,
                 value: v,
                 old,
-                target,
+                targets,
                 cycle,
                 dummy,
+                chip,
             });
         }
     }
@@ -189,9 +334,10 @@ impl Watchpoints {
     /// An access the instruction in `Core::step` makes, `s` as it stands: placed on its bus
     /// cycle by jennings' `access_offset`, past cycles as they ran, later ones counted on.
     fn stepped(&mut self, s: &Sys, addr: u16, v: u8, old: Option<u8>) {
-        let Some(target) = self.met(addr, v, old) else {
+        let targets = self.met(addr, v, old, false);
+        if targets.is_empty() {
             return;
-        };
+        }
         let mut cpu = Cpu::new();
         let i = self.insn;
         (cpu.pc, cpu.op, cpu.x, cpu.y, cpu.sp) = (i.pc, i.op, i.x, i.y, i.sp);
@@ -209,9 +355,10 @@ impl Watchpoints {
             addr,
             value: v,
             old,
-            target,
+            targets,
             cycle,
             dummy: false,
+            chip: chip(s, addr, old.is_some()),
         });
     }
 }

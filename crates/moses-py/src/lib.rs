@@ -26,7 +26,7 @@ use moses_core::reu::{geometry, REGS, SIZES};
 use moses_core::seg::{Segs, EARLY, ENDS, MAX_CAP};
 use moses_core::smc::{Budget, STOPS, STOP_JAM, STOP_NONE};
 use moses_core::trace::{Facts, Scan, Tracer};
-use moses_core::wp::Watchpoint;
+use moses_core::wp::{Stop, Watchpoint, CHIPS};
 use moses_core::{
     device, smc, Config, Core, Host, Layout, Recorder, SidDev, SidShared, SidState, Watch,
 };
@@ -295,6 +295,10 @@ fn positive_frames(frame_cycles: i64) -> PyResult<()> {
         return Err(PyValueError::new_err("frame_cycles must be positive"));
     }
     Ok(())
+}
+
+fn address(v: i64) -> PyResult<u16> {
+    u16::try_from(v).map_err(|_| PyValueError::new_err("an address must be in range(0, 0x10000)"))
 }
 
 fn byte(v: i64) -> PyResult<u8> {
@@ -1060,10 +1064,11 @@ impl Machine {
     }
 
     /// Watch the CPU's data accesses of `lo..=hi` (`kind` `"r"`, `"w"` or `"rw"`), meeting
-    /// `(byte & mask) == (value & mask)` when `value` is given and, with `changed`, writes
-    /// that change the byte only. A hit stops the run at the next decode (docs/native.md,
-    /// Watchpoints). Returns the watchpoint's id.
-    #[pyo3(signature = (lo, hi, kind="rw", value=None, mask=0xFF, changed=false))]
+    /// `(byte & mask) == (value & mask)` when `value` is given, with `changed` writes that
+    /// change the byte only, and without `dummy` no dummy access. A hit stops the run at the
+    /// next decode (docs/native.md, Watchpoints). Returns the watchpoint's id.
+    #[pyo3(signature = (lo, hi, kind="rw", value=None, mask=0xFF, changed=false, dummy=true))]
+    #[allow(clippy::too_many_arguments)]
     fn watchpoint(
         &self,
         lo: i64,
@@ -1072,12 +1077,9 @@ impl Machine {
         value: Option<i64>,
         mask: i64,
         changed: bool,
+        dummy: bool,
     ) -> PyResult<u32> {
-        let addr = |a: i64| {
-            u16::try_from(a)
-                .map_err(|_| PyValueError::new_err("an address must be in range(0, 0x10000)"))
-        };
-        let (lo, hi) = (addr(lo)?, addr(hi)?);
+        let (lo, hi) = (address(lo)?, address(hi)?);
         if lo > hi {
             return Err(PyValueError::new_err("the watched range is empty"));
         }
@@ -1100,9 +1102,53 @@ impl Machine {
             value: value.map(byte).transpose()?,
             mask: byte(mask)?,
             changed,
+            dummy,
         };
         let core = self.core()?;
         Ok(core.s.wp.get_or_insert_with(Box::default).add(w))
+    }
+
+    /// Stop runs at a decode of `addr`, before its instruction runs (docs/native.md,
+    /// Watchpoints). Returns the breakpoint's id.
+    fn breakpoint(&self, addr: i64) -> PyResult<u32> {
+        let addr = address(addr)?;
+        let core = self.core()?;
+        Ok(core.s.wp.get_or_insert_with(Box::default).add_break(addr))
+    }
+
+    /// Clear breakpoint `id`.
+    fn clear_breakpoint(&self, id: u32) -> PyResult<()> {
+        let core = self.core()?;
+        if !core.s.wp.as_deref_mut().is_some_and(|w| w.remove_break(id)) {
+            return Err(PyValueError::new_err(format!("no breakpoint {id}")));
+        }
+        Ok(())
+    }
+
+    /// The breakpoints set, oldest first: `Breakpoint(id, addr)`.
+    fn breakpoints<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let cls = machine_tuple(py, "Breakpoint")?;
+        let core = self.core()?;
+        let Some(wps) = core.s.wp.as_deref() else {
+            return Ok(Vec::new());
+        };
+        wps.breaks()
+            .iter()
+            .map(|b| cls.call1((b.id, b.addr)))
+            .collect()
+    }
+
+    /// The watchpoint hits waiting for a decode to stop at.
+    fn pending_hits(&self) -> PyResult<usize> {
+        Ok(self.core()?.s.wp.as_deref().map_or(0, |w| w.hits.len()))
+    }
+
+    /// Discard the watchpoint hits waiting, and a breakpoint stop owed behind them.
+    fn drop_hits(&self) -> PyResult<()> {
+        if let Some(w) = self.core()?.s.wp.as_deref_mut() {
+            w.drop_hits();
+        }
+        Ok(())
     }
 
     /// Clear watchpoint `id`, and a hit of it the run has yet to stop at.
@@ -1114,7 +1160,8 @@ impl Machine {
         Ok(())
     }
 
-    /// The watchpoints set, oldest first: `Watchpoint(id, lo, hi, kind, value, mask, changed)`.
+    /// The watchpoints set, oldest first: `Watchpoint(id, lo, hi, kind, value, mask, changed,
+    /// dummy)`.
     fn watchpoints<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
         let cls = machine_tuple(py, "Watchpoint")?;
         let core = self.core()?;
@@ -1129,22 +1176,56 @@ impl Machine {
                     (true, false) => "r",
                     _ => "w",
                 };
-                cls.call1((w.id, w.lo, w.hi, kind, w.value, w.mask, w.changed))
+                cls.call1((w.id, w.lo, w.hi, kind, w.value, w.mask, w.changed, w.dummy))
             })
             .collect()
     }
 
-    /// The watchpoint hit the last run stopped at, `Stop(reason, pc, addr, value, old,
-    /// target, cycle, dummy)` with `reason` `"watch"`; `None` when it ended otherwise.
+    /// The watchpoint hit or breakpoint the last run stopped at, `Stop(reason, pc, addr,
+    /// value, old, target, cycle, dummy, targets, write, chip)` with `reason` `"watch"` or
+    /// `"break"`; `None` when it ended otherwise.
     #[getter]
     fn last_stop<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let Some(h) = self.core()?.last_stop else {
+        let Some(stop) = self.core()?.last_stop.clone() else {
             return Ok(None);
         };
-        let args = (
-            "watch", h.pc, h.addr, h.value, h.old, h.target, h.cycle, h.dummy,
-        );
-        machine_tuple(py, "Stop")?.call1(args).map(Some)
+        let cls = machine_tuple(py, "Stop")?;
+        match stop {
+            Stop::Watch(h) => {
+                let targets = PyTuple::new(py, &h.targets)?;
+                let args = (
+                    "watch",
+                    h.pc,
+                    h.addr,
+                    h.value,
+                    h.old,
+                    h.target(),
+                    h.cycle,
+                    h.dummy,
+                    targets,
+                    h.write(),
+                    CHIPS[h.chip as usize],
+                );
+                cls.call1(args).map(Some)
+            }
+            Stop::Break { pc, cycle } => {
+                let none = || None::<u8>;
+                let args = (
+                    "break",
+                    pc,
+                    None::<u16>,
+                    none(),
+                    none(),
+                    None::<u32>,
+                    cycle,
+                    false,
+                    PyTuple::empty(py),
+                    false,
+                    None::<&str>,
+                );
+                cls.call1(args).map(Some)
+            }
+        }
     }
 
     fn __getitem__(&self, addr: i64) -> PyResult<u8> {
