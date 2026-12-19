@@ -607,6 +607,11 @@ vals, cycles)` and `Records.cycles` holds them (little-endian `u64`, one per log
 without `cycles`). `smc.beam_of(machine, cycles)` gives the raster `(frame, line, cycle)` of
 each from `machine.beam` ([c64.md](c64.md)).
 
+The trace reads memory through `trace::Space` (the byte the CPU reads, the RAM byte a store
+left, the bank bits, whether a store reaches a device); `Sys` is the C64's. A drive attached
+to the machine has its own trace over its own space, `smc.DriveTracer(machine, unit)`, with
+the same `Facts` ([drives.md](drives.md#drive-smc-trace)).
+
 ## Call queue
 
 `vagrant_moses.smc.Calls(recorder, queue, sentinel, ports, call_cycles, times, budget)` (`smc.CALLS`) runs a

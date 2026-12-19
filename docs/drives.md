@@ -35,8 +35,8 @@ m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise fo
   flight, faults) on new wires loaded with the old wires' state (`Wires::save/load`: every
   source's drives with their history, the gates, clocks and rise times), and the C64's
   side of the lines (the lines it holds, SRQ as it last looked). The clone and the
-  original then run cycle-identically and apart. A drive's trace and read log start off
-  in the clone. Refused while the machine runs or the SMC recorder is armed, as without
+  original then run cycle-identically and apart. A drive's trace, smc trace and read log
+  start off in the clone. Refused while the machine runs or the SMC recorder is armed, as without
   drives.
 - `digest()` and `canonical_state()` cover the bus after the C64's memories
   ([native.md](native.md#digest)); with a drive attached they are refused while the
@@ -57,6 +57,37 @@ m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise fo
   instruction starting there. Drives on a C64 hold no private lines (below), so nothing but
   the lines asked for stops it. `drive_wd(unit)` gives a 1581's WD1772 counters, or a
   1571's WD1770's (as `Drive.wd`).
+- `smc.DriveTracer(m, unit, table=None, sentinel=0xFFF0, sp0=None)` (`smc.DRIVES`; see
+  [Drive smc trace](#drive-smc-trace)) traces that drive's CPU.
+
+### Drive smc trace
+
+`vagrant_moses.smc.DriveTracer(machine, unit, table=None, sentinel=0xFFF0, sp0=None)` gives
+the lift facts of the CPU of the drive attached as `unit`: `facts()` returns the same
+`smc.Facts` as `smc.Tracer.facts()` does for the C64's CPU ([native.md](native.md#trace)),
+of every instruction the drive starts from the next on, in the drive's address space, with
+no Python call per instruction. It is the C64 trace's `Tracer` (`trace.rs`), fed between
+the drive's instructions (`Drive::smc_trace`), so starts, edges, stored values, page-1
+ranges, heights, fetches, accesses and entries mean what they mean there:
+
+- `table` is the per-opcode table (default `smc.trace_table()`); `sentinel` is not traced
+  (`$FFF0`, where `Drive::call` returns, by default).
+- It needs no `smc.Recorder` and runs in the call phase from arming, heights against `sp0`
+  (default the drive's stack pointer then). `phase(smc.Tracer.NONE)` pauses it and
+  `phase(smc.Tracer.CALL, sp0)` resumes it against a new `sp0`.
+- A drive has no bank bits: `banks` is `[0]` at every start. A store reaches RAM through
+  the drive's RAM and its mirrors (valued from the RAM cell after it), else a register of a
+  VIA, CIA or disk controller (valued, for a plain store, by the register stored, as an I/O
+  store outside the C64 trace's window). No I/O access is logged; there are no records.
+- `entries` holds 2 (`cia_irq`, any IRQ of the drive's chips) or 4 (BRK) per handler pc.
+- `facts()` values the last instruction's stores from memory now; `disarm()` drops it all;
+  `armed` says whether one is armed. Each unit has its own, armed and disarmed apart.
+- Disarmed it costs a branch per drive instruction; armed or not it changes nothing the
+  drive does. `clone()` is allowed while armed, and the clone's drives start untraced.
+
+`Machine.drive_smc_trace(unit, table, sentinel, sp0)`, `drive_smc_phase(unit, phase, sp0)`,
+`drive_smc_facts(unit)` (as `smc_trace_facts`), `drive_smc_armed(unit)` and
+`drive_smc_disarm(unit)` are its native calls.
 
 ## Standalone
 
@@ -321,7 +352,8 @@ both.
 `connect(wires, index)`, `core(index)` and `watch` (for `Bus::run_until`).
 `Drive::with_media` adds a 1581's `MfmDisk` and `WdConfig`. `save/load`, `reset`, `peek/poke`, `call`, `disk()`, `cpu/cpu_mut`
 work on it directly, as do `add_fault(Fault)`, `add_mirror`, `clear_faults`, `faults`
-(`drive::faults`), `cia_delay`/`set_cia_delay` and `next_span`; `drive::standalone::Standalone` is the runner the Python class wraps:
+(`drive::faults`), `cia_delay`/`set_cia_delay`, `next_span` and the smc trace
+(`smc_trace(table, sentinel)`, `smc_tracer`, `smc_facts`, `smc_disarm`); `drive::standalone::Standalone` is the runner the Python class wraps:
 `Standalone::join(drives, rise_us)`, `run_drive`, `run_until_of(watch, mask, limit)`,
 `run_until_at(watch, mask, limit, until)` (`Stop::Until`),
 `set_line(line, low, at)`, `schedule(after, changes)`, `bus_low/host_low(tick)`,
