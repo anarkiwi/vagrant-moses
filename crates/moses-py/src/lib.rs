@@ -1143,6 +1143,12 @@ impl Machine {
         Ok(self.core()?.s.wp.as_deref().map_or(0, |w| w.hits.len()))
     }
 
+    /// The id of the breakpoint owed at this decode, delivered by a run after the hits
+    /// waiting; `None` when none is owed.
+    fn pending_break(&self) -> PyResult<Option<u32>> {
+        Ok(self.core()?.pending_break())
+    }
+
     /// Discard the watchpoint hits waiting, and a breakpoint stop owed behind them.
     fn drop_hits(&self) -> PyResult<()> {
         if let Some(w) = self.core()?.s.wp.as_deref_mut() {

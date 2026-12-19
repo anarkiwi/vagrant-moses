@@ -220,6 +220,13 @@ impl Watchpoints {
             .map(|(cycle, pc)| Stop::Break { pc, cycle })
     }
 
+    /// The oldest breakpoint at `pc` whose stop is owed at the decode of `pc` fetched on
+    /// cycle `fetch`.
+    pub fn owed_at(&self, fetch: i64, pc: u16) -> Option<u32> {
+        self.owed.filter(|&owed| owed == (fetch, pc))?;
+        self.breaks.iter().find(|b| b.addr == pc).map(|b| b.id)
+    }
+
     /// The breakpoints set, in the order set.
     pub fn breaks(&self) -> &[Breakpoint] {
         &self.breaks

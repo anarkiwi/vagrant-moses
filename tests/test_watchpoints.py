@@ -552,6 +552,46 @@ def test_an_owed_breakpoint_lapses_when_cleared_or_dropped():
     assert copy.last_stop is None and copy.cycle == start + 1000
 
 
+def test_pending_break_names_the_breakpoint_owed_until_it_lapses_or_is_delivered():
+    m, start, labels, _ = _machine("  INC $D020\nb: NOP\nl: JMP l\n")
+    assert m.pending_break() is None
+    m[1] = 0x37
+    m.watchpoint(0xD020, 0xD020)
+    bp = m.breakpoint(labels["b"])
+    m.breakpoint(labels["b"])
+    m.run(start + 1000)
+    got = [(m.last_stop.reason, m.pending_hits(), m.pending_break())]
+    for _ in range(3):
+        m.run(start + 1000)
+        got.append((m.last_stop.reason, m.pending_hits(), m.pending_break()))
+    assert got == [
+        ("watch", 2, bp),
+        ("watch", 1, bp),
+        ("watch", 0, bp),
+        ("break", 0, None),
+    ]
+    m, start, labels, bp = _owing()
+    assert m.pending_break() == bp
+    cycle = m.cycle
+    m.run(cycle)
+    assert m.pending_break() == bp and m.cycle == cycle
+    m.mpu.pc = labels["l"]
+    assert m.pending_break() is None
+    m.mpu.pc = labels["b"]
+    assert m.pending_break() == bp
+    m.clear_breakpoint(bp)
+    assert m.pending_break() is None
+    m.breakpoint(labels["b"])
+    assert m.pending_break() is None
+    m, _, _, _ = _owing()
+    m.drop_hits()
+    assert m.pending_break() is None
+    m, start, _, _ = _owing()
+    m.run(start + 1000)
+    assert m.last_stop.reason == "break" and m.pending_break() is None
+    assert Machine(backend="python").pending_break() is None
+
+
 def test_a_breakpoint_lets_the_trap_run_once_and_takes_the_pc_it_leaves():
     m, start, labels, _ = _machine(LOOP)
     m.ram[0xC000] = 0
