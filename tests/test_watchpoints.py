@@ -400,7 +400,7 @@ def test_write_and_the_chip_banking_resolves():
     ]
 
 
-def test_dummy_false_filters_dummy_accesses():
+def test_dummy_defaults_to_true_and_dummy_false_filters_dummy_accesses():
     src = (
         "  LDX #$20\n" "  LDA $C0F0,X\n" "  STA $C000,X\n" "  INC $D020\n" "l: JMP l\n"
     )
@@ -480,18 +480,76 @@ def test_a_run_never_stops_at_the_decode_it_starts_at_even_after_the_host_moves_
     assert m.last_stop.cycle == cycle - 1 + 3
 
 
-def test_a_breakpoint_goes_ahead_of_the_hits_waiting_at_its_decode():
-    m, start, labels, _ = _machine("  STA $C000\nb: NOP\nl: JMP l\n")
-    w = m.watchpoint(0xC000, 0xC000, "w")
+def test_a_breakpoint_stops_behind_the_hits_waiting_at_its_decode():
+    m, start, labels, decodes = _machine("  INC $D020\nb: NOP\nl: JMP l\n")
+    m[1] = 0x37
+    m.watchpoint(0xD020, 0xD020)
     m.breakpoint(labels["b"])
     m.run(start + 1000)
-    assert m.last_stop.reason == "break" and m.pending_hits() == 1
     cycle = m.cycle
+    got = [(m.last_stop.reason, m.last_stop.write, m.pending_hits())]
+    for _ in range(2):
+        m.run(start + 1000)
+        got.append((m.last_stop.reason, m.last_stop.write, m.pending_hits()))
+    assert got == [("watch", False, 2), ("watch", True, 1), ("watch", True, 0)]
+    m.run(cycle)
+    assert m.last_stop is None and m.cycle == cycle
     m.run(start + 1000)
-    assert (m.last_stop.reason, m.last_stop.target, m.cycle) == ("watch", w, cycle)
-    assert m.mpu.pc == labels["b"]
+    stop = m.last_stop
+    assert (stop.reason, stop.pc, stop.cycle, stop.target) == (
+        "break",
+        labels["b"],
+        cycle - 1,
+        None,
+    )
+    assert m.cycle == cycle and m.mpu.pc == labels["b"] and m.pending_hits() == 0
+    assert decodes[labels["b"]] == [cycle - 1]
     m.run(start + 1000)
     assert m.last_stop is None and m.cycle == start + 1000
+    assert decodes[labels["b"]] == [cycle - 1]
+
+
+def _owing():
+    """A machine stopped at a watch hit at a breakpoint's decode, the break owed."""
+    m, start, labels, _ = _machine("  STA $C000\nb: NOP\nl: JMP l\n")
+    m.watchpoint(0xC000, 0xC000, "w")
+    bp = m.breakpoint(labels["b"])
+    m.run(start + 1000)
+    assert m.last_stop.reason == "watch" and m.mpu.pc == labels["b"]
+    return m, start, labels, bp
+
+
+def test_an_owed_breakpoint_lapses_when_the_host_moves_pc():
+    m, start, labels, _ = _owing()
+    m.mpu.pc = labels["l"]
+    m.run(start + 1000)
+    assert m.last_stop is None and m.cycle == start + 1000
+    m, start, labels, _ = _owing()
+    m.mpu.pc = labels["l"]
+    m.mpu.pc = labels["b"]
+    m.run(start + 1000)
+    assert m.last_stop.reason == "break" and m.last_stop.pc == labels["b"]
+
+
+def test_an_owed_breakpoint_lapses_when_cleared_or_dropped():
+    m, start, labels, bp = _owing()
+    m.breakpoint(labels["b"])
+    m.clear_breakpoint(bp)
+    m.run(start + 1000)
+    assert m.last_stop.reason == "break"
+    m, start, labels, bp = _owing()
+    m.clear_breakpoint(bp)
+    m.breakpoint(labels["b"])
+    m.run(start + 1000)
+    assert m.last_stop is None and m.cycle == start + 1000
+    m, start, _, _ = _owing()
+    m.drop_hits()
+    m.run(start + 1000)
+    assert m.last_stop is None and m.cycle == start + 1000
+    m, start, _, _ = _owing()
+    copy = m.clone()
+    copy.run(start + 1000)
+    assert copy.last_stop is None and copy.cycle == start + 1000
 
 
 def test_a_breakpoint_lets_the_trap_run_once_and_takes_the_pc_it_leaves():

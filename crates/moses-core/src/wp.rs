@@ -146,6 +146,9 @@ pub struct Watchpoints {
     next_break: u32,
     /// The hits not yet stopped at, oldest first: one stop at a decode each.
     pub hits: VecDeque<Hit>,
+    /// A breakpoint stop a hit's stop pre-empted at its decode: the opcode fetch's cycle and
+    /// the pc, for the next run starting at that decode once the hits there are stopped at.
+    pub owed: Option<(i64, u16)>,
     insn: Insn,
     /// `at[k]`: the cycle of bus cycle `k` (the opcode fetch is 0) of the instruction in
     /// progress, for the `n` run so far.
@@ -193,7 +196,28 @@ impl Watchpoints {
         for b in &self.breaks {
             self.pcs.insert_range(b.addr as u32, b.addr as u32 + 1);
         }
+        if self.owed.is_some_and(|(_, pc)| !self.pcs.contains(pc)) {
+            self.owed = None;
+        }
         self.breaks.len() != n
+    }
+
+    /// Discard the hits waiting and a breakpoint stop owed.
+    pub fn drop_hits(&mut self) {
+        self.hits.clear();
+        self.owed = None;
+    }
+
+    /// The stop a run starting at the decode of `pc`, its opcode fetched on cycle `fetch`,
+    /// makes there at once: the oldest hit waiting, else the breakpoint owed there.
+    pub fn resume(&mut self, fetch: i64, pc: u16) -> Option<Stop> {
+        if let Some(hit) = self.hits.pop_front() {
+            return Some(Stop::Watch(hit));
+        }
+        self.owed
+            .take()
+            .filter(|&owed| owed == (fetch, pc) && self.pcs.contains(pc))
+            .map(|(cycle, pc)| Stop::Break { pc, cycle })
     }
 
     /// The breakpoints set, in the order set.
@@ -240,9 +264,11 @@ impl Watchpoints {
         self.writes.contains(addr)
     }
 
-    /// An opcode fetch (or an interrupt's first cycle) on cycle `t`.
+    /// An opcode fetch (or an interrupt's first cycle) on cycle `t`: a breakpoint stop owed
+    /// at an earlier decode lapses.
     #[inline(always)]
     pub fn fetch(&mut self, t: i64) {
+        self.owed = None;
         self.at[0] = t;
         self.n = 1;
     }

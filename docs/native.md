@@ -408,7 +408,7 @@ m.clear_breakpoint(b)
   `lo..hi` **inclusive** (as `smc.Recorder.watch`), `kind` `"r"`, `"w"` or `"rw"`, and
   returns the id (ids count up from 0 per machine). With `value`, only a byte `b` with
   `(b & mask) == (value & mask)` meets it; `changed` passes only writes that change the byte
-  (reads are not affected); `dummy=False` passes no dummy access (below). `clear_watchpoint(id)`
+  (reads are not affected). `dummy` defaults to `True`, so dummy accesses hit; `dummy=False` passes none of them (below). `clear_watchpoint(id)`
   clears one (`ValueError` for an id not set) and takes it out of the hits not yet stopped at,
   dropping those that met no other. `watchpoints()` lists those set, oldest first, as
   `vagrant_moses.machine.Watchpoint`.
@@ -447,7 +447,7 @@ m.clear_breakpoint(b)
 - `pending_hits()` counts the hits waiting: queued by the instruction in progress or already
   run, not yet stopped at. A `run` to a `limit` at or before `cycle` runs nothing and delivers
   none; a run with time to go from a decode delivers the oldest at once, `cycle` unchanged.
-  `drop_hits()` discards them all.
+  `drop_hits()` discards them all, and a breakpoint owed behind them (below).
 - `breakpoint(addr)` returns the id of a pc breakpoint (ids count up from 0 per machine, apart
   from the watchpoints'); `clear_breakpoint(id)` clears one (`ValueError` for an id not set),
   `breakpoints()` lists those set, oldest first, as `vagrant_moses.machine.Breakpoint`. Several
@@ -457,13 +457,31 @@ m.clear_breakpoint(b)
   `cycle` the opcode fetch's (`m.cycle - 1`), `m.mpu.pc` the address. An interrupt taken
   instead of the decode defers it to the decode after the handler returns. A run never stops
   at a breakpoint on the decode it starts at, including the re-decode of a pc the host moved
-  (`m.mpu.pc = addr` at a stop): resuming runs that instruction.
+  (`m.mpu.pc = addr` at a stop): resuming runs that instruction. The one exception is a
+  breakpoint owed there (below).
 - At a decode, in order: the oldest hit waiting is popped (as above), the decode hook and the
   trap run (once), then, at the pc they leave, a breakpoint is checked. A trap that moves pc
-  off a breakpoint's address skips it; one that moves pc onto one stops there. A breakpoint
-  goes ahead of the hit popped at that decode, which is put back to wait (oldest first): the
-  next `run` returns at once with it, `pending_hits()` counting it until then. A hook stop at
+  off a breakpoint's address skips it; one that moves pc onto one stops there. A hook stop at
   that decode reports the breakpoint in `last_stop`.
+- Stops come in time order. The hits waiting at a breakpoint's decode were made by the
+  instructions already run, so they come first and the breakpoint is owed: the run stops
+  with the oldest hit, each later `run` returns at once with the next, then the `run` after
+  the last hit returns at once with the breakpoint, `cycle` unchanged. The `run` after that
+  moves on. The decode hook and trap do not run again for these stops. `pending_hits()`
+  counts only the hits, never the owed breakpoint. A `run` to a `limit` at or before `cycle`
+  keeps the breakpoint owed.
+- A `run` delivers an owed breakpoint only if it starts at that same decode: the same
+  `cycle`, `m.mpu.pc` at the breakpoint's address, and a breakpoint still set there.
+  Otherwise the owed breakpoint is dropped, and the rule that a run never stops at the decode
+  it starts at applies:
+  - the host moves pc (`m.mpu.pc = addr`, `addr` another address): the run re-decodes there
+    and drops it. Setting pc back to the breakpoint's address before the run leaves the
+    decode as it was, so the breakpoint is still delivered;
+  - `clear_breakpoint` drops it once no breakpoint is left at its address. Clearing one of
+    several there keeps it; setting a new one there after the last was cleared does not bring
+    it back;
+  - `drop_hits()` drops it with the hits;
+  - a clone carries no watchpoints or breakpoints, so it owes none.
 - `cycle` is computed for accesses inside the instruction's execution: the core runs an
   instruction's RAM accesses together on one of its cycles, not each on its own. Each is
   placed on its bus cycle by jennings' `access_offset` (the 6510's documented cycle order):

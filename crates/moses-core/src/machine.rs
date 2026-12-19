@@ -813,8 +813,8 @@ impl Core {
         }
     }
 
-    /// A decode, its decode hook and trap run, at a breakpoint: a stop there, ahead of the
-    /// hit it popped (put back, the oldest waiting).
+    /// A decode, its decode hook and trap run, at a breakpoint: a stop there, or, behind the
+    /// hit popped at that decode, a stop owed to the next run starting there.
     #[inline(always)]
     fn watch_break(&mut self) {
         let pc = self.cpu.pc;
@@ -824,10 +824,11 @@ impl Core {
         if !w.breaks_at(pc) {
             return;
         }
-        if let Some(wp::Stop::Watch(hit)) = self.last_stop.take() {
-            w.hits.push_front(hit);
+        if matches!(self.last_stop, Some(wp::Stop::Watch(_))) {
+            w.owed = Some((self.t, pc));
+        } else {
+            self.last_stop = Some(wp::Stop::Break { pc, cycle: self.t });
         }
-        self.last_stop = Some(wp::Stop::Break { pc, cycle: self.t });
         self.stop = true;
     }
 
@@ -895,8 +896,9 @@ impl Core {
                 self.decode(h);
                 self.redecode = false;
             } else if H::WATCH && self.idx == 0 && self.layout != BRK_LAYOUT {
-                if let Some(hit) = self.s.wp.as_deref_mut().and_then(|w| w.hits.pop_front()) {
-                    self.last_stop = Some(wp::Stop::Watch(hit));
+                let (fetch, pc) = (self.t - 1, self.cpu.pc);
+                if let Some(stop) = self.s.wp.as_deref_mut().and_then(|w| w.resume(fetch, pc)) {
+                    self.last_stop = Some(stop);
                     self.stop = true;
                 }
             }

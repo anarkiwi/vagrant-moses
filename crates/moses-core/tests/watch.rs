@@ -207,8 +207,10 @@ fn removing_a_watchpoint_drops_its_waiting_hits() {
 }
 
 #[test]
-fn a_breakpoint_stops_at_its_decode_ahead_of_the_hits_waiting_there() {
-    // The STA's write hit waits at the JMP's decode, on cycle 9, behind the breakpoint there.
+fn a_breakpoint_stops_at_its_decode_behind_the_hits_waiting_there() {
+    // The STA's write hit waits at the JMP's decode, on cycle 9, ahead of the breakpoint
+    // there: the next run starting at that decode stops at the breakpoint, the one after
+    // moves on.
     let mut c = core();
     c.s.wp.as_deref_mut().unwrap().add_break(0x1005);
     let mut got = Vec::new();
@@ -219,6 +221,9 @@ fn a_breakpoint_stops_at_its_decode_ahead_of_the_hits_waiting_there() {
             Some(Stop::Break { pc, cycle }) => (*pc, vec![], *cycle),
             None => break,
         });
+        if c.s.wp.as_deref().unwrap().owed.is_some() {
+            assert_eq!(c.cpu.pc, 0x1005);
+        }
     }
     let sta = START + 5;
     assert_eq!(
@@ -227,9 +232,38 @@ fn a_breakpoint_stops_at_its_decode_ahead_of_the_hits_waiting_there() {
             (0xFB, vec![0], sta + 1),
             (0xFC, vec![0], sta + 1),
             (0xC000, vec![1], sta + 1),
-            (0x1005, vec![], sta + 4),
             (0xC100, vec![2], sta + 5),
+            (0x1005, vec![], sta + 4),
         ]
     );
     assert_eq!(c.cpu.pc, 0x1000);
+    assert!(c.s.wp.as_deref().unwrap().owed.is_none());
+}
+
+#[test]
+fn a_breakpoint_owed_lapses_when_its_breakpoint_goes_or_the_hits_are_dropped() {
+    let at_jmp = |c: &mut Core| {
+        let id = c.s.wp.as_deref_mut().unwrap().add_break(0x1005);
+        while !matches!(&c.last_stop, Some(Stop::Watch(h)) if h.addr == 0xC100) {
+            c.run(&mut Quiet, START + 14);
+        }
+        assert!(c.s.wp.as_deref().unwrap().owed.is_some());
+        id
+    };
+    let mut c = core();
+    let id = at_jmp(&mut c);
+    let wp = c.s.wp.as_deref_mut().unwrap();
+    let again = wp.add_break(0x1005);
+    assert!(wp.remove_break(id));
+    assert!(wp.owed.is_some());
+    assert!(wp.remove_break(again));
+    assert!(wp.owed.is_none());
+    let mut d = core();
+    at_jmp(&mut d);
+    d.s.wp.as_deref_mut().unwrap().drop_hits();
+    assert!(d.s.wp.as_deref().unwrap().owed.is_none());
+    for e in [&mut c, &mut d] {
+        e.run(&mut Quiet, START + 14);
+        assert_eq!((e.last_stop.clone(), e.t), (None, START + 14));
+    }
 }

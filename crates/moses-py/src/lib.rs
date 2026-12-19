@@ -1143,10 +1143,10 @@ impl Machine {
         Ok(self.core()?.s.wp.as_deref().map_or(0, |w| w.hits.len()))
     }
 
-    /// Discard the watchpoint hits waiting.
+    /// Discard the watchpoint hits waiting, and a breakpoint stop owed behind them.
     fn drop_hits(&self) -> PyResult<()> {
         if let Some(w) = self.core()?.s.wp.as_deref_mut() {
-            w.hits.clear();
+            w.drop_hits();
         }
         Ok(())
     }
