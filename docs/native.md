@@ -383,25 +383,34 @@ for free.
 
 ## Watchpoints
 
-Data watchpoints stop the native machine's run at the CPU's own data accesses (no
-pure-Python equivalent: the Python `Machine` raises `NotImplementedError` from `watchpoint`).
+Data watchpoints stop the native machine's run at the CPU's own data accesses, and pc
+breakpoints at the decode of an address (no pure-Python equivalent: the Python `Machine`
+raises `NotImplementedError` from `watchpoint` and `breakpoint`).
 
 ```python
 w = m.watchpoint(0xD020, 0xD021, "w")              # writes of $D020-$D021 inclusive
 m.watchpoint(0x00A2, 0x00A2, "w", changed=True)     # writes that change the byte
 m.watchpoint(0xC000, 0xC0FF, "r", value=0x80, mask=0x80)  # reads of a byte with bit 7 set
+m.watchpoint(0xC000, 0xC1FF, dummy=False)           # no dummy accesses
+b = m.breakpoint(0xFF48)                            # before the instruction at $FF48 runs
 m.run(limit)
-m.last_stop     # Stop(reason='watch', pc, addr, value, old, target, cycle, dummy) or None
-m.watchpoints() # [Watchpoint(id, lo, hi, kind, value, mask, changed), ...]
+m.last_stop     # Stop(reason, pc, addr, value, old, target, cycle, dummy, targets, write,
+                #      chip) or None
+m.pending_hits()  # hits waiting for a decode to stop at
+m.drop_hits()
+m.watchpoints() # [Watchpoint(id, lo, hi, kind, value, mask, changed, dummy), ...]
+m.breakpoints() # [Breakpoint(id, addr), ...]
 m.clear_watchpoint(w)
+m.clear_breakpoint(b)
 ```
 
-- `watchpoint(lo, hi, kind="rw", value=None, mask=0xFF, changed=False)` watches `lo..hi`
-  **inclusive** (as `smc.Recorder.watch`), `kind` `"r"`, `"w"` or `"rw"`, and returns the id
-  (ids count up from 0 per machine). With `value`, only a byte `b` with
+- `watchpoint(lo, hi, kind="rw", value=None, mask=0xFF, changed=False, dummy=True)` watches
+  `lo..hi` **inclusive** (as `smc.Recorder.watch`), `kind` `"r"`, `"w"` or `"rw"`, and
+  returns the id (ids count up from 0 per machine). With `value`, only a byte `b` with
   `(b & mask) == (value & mask)` meets it; `changed` passes only writes that change the byte
-  (reads are not affected). `clear_watchpoint(id)` clears one (`ValueError` for an id not set)
-  and drops its hits not yet stopped at. `watchpoints()` lists those set, oldest first, as
+  (reads are not affected); `dummy=False` passes no dummy access (below). `clear_watchpoint(id)`
+  clears one (`ValueError` for an id not set) and takes it out of the hits not yet stopped at,
+  dropping those that met no other. `watchpoints()` lists those set, oldest first, as
   `vagrant_moses.machine.Watchpoint`.
 - The accesses watched are the CPU's data accesses: loads, stores and read-modify-writes,
   the `(zp),Y` and `(zp,X)` pointer bytes, the `JMP (ind)` pointer bytes, stack pushes and
@@ -419,9 +428,13 @@ m.clear_watchpoint(w)
   instruction's (for an interrupt sequence's pushes and vector reads, the pc it pushes),
   `addr`, `value` the byte read or written, `old` the byte a write replaces (`None` for a read;
   an I/O register's as a read just before would return it, the RAM byte under SID and the
-  expansion areas), `target` the watchpoint's id, `cycle` the cycle of the access's own bus
-  cycle, `dummy` as above. An access meeting several watchpoints hits once, for the one set
-  first.
+  expansion areas), `targets` the ids of every watchpoint the access meets, in the order
+  set, `target` the first of them, `cycle` the cycle of the access's own bus cycle, `dummy`
+  as above, `write` whether the access was a write, and `chip` what it reached as the banking
+  resolved it then: a name of `smc.TARGETS` (`"ram"`, `"vic"`, `"sid"`, `"colour"`, `"cia1"`,
+  `"cia2"`, `"io1"`, `"io2"`), `"basic"`, `"chargen"` or `"kernal"` for a read of a ROM, or
+  `"port"` for `$00`/`$01`. A write under a ROM reaches `"ram"`. An access meeting several
+  watchpoints hits once, for all of them.
 - The run stops at the **next decode after the access**, the instruction boundary every hook
   stop uses: the accessing instruction completes (all its writes included) and the next is
   decoded but not run, `m.mpu.pc` its pc and `m.cycle` one past its opcode fetch. When an
@@ -431,18 +444,38 @@ m.clear_watchpoint(w)
   run at that decode, once. Every hit is a stop of its own: an instruction that makes several
   (`INC` of a watched byte with `"rw"`, a `JSR` pushing two watched bytes) stops at that one
   decode once per hit, each later `run` returning at once with the next, oldest first.
+- `pending_hits()` counts the hits waiting: queued by the instruction in progress or already
+  run, not yet stopped at. A `run` to a `limit` at or before `cycle` runs nothing and delivers
+  none; a run with time to go from a decode delivers the oldest at once, `cycle` unchanged.
+  `drop_hits()` discards them all.
+- `breakpoint(addr)` returns the id of a pc breakpoint (ids count up from 0 per machine, apart
+  from the watchpoints'); `clear_breakpoint(id)` clears one (`ValueError` for an id not set),
+  `breakpoints()` lists those set, oldest first, as `vagrant_moses.machine.Breakpoint`. Several
+  at one address stop as one. Breakpoints do not use the `set_trap` slot.
+- A breakpoint stops the run at a decode of its address, before the instruction there runs:
+  `last_stop` is `Stop("break", pc, None, None, None, None, cycle, False, (), False, None)`,
+  `cycle` the opcode fetch's (`m.cycle - 1`), `m.mpu.pc` the address. An interrupt taken
+  instead of the decode defers it to the decode after the handler returns. A run never stops
+  at a breakpoint on the decode it starts at, including the re-decode of a pc the host moved
+  (`m.mpu.pc = addr` at a stop): resuming runs that instruction.
+- At a decode, in order: the oldest hit waiting is popped (as above), the decode hook and the
+  trap run (once), then, at the pc they leave, a breakpoint is checked. A trap that moves pc
+  off a breakpoint's address skips it; one that moves pc onto one stops there. A breakpoint
+  goes ahead of the hit popped at that decode, which is put back to wait (oldest first): the
+  next `run` returns at once with it, `pending_hits()` counting it until then. A hook stop at
+  that decode reports the breakpoint in `last_stop`.
 - `cycle` is computed for accesses inside the instruction's execution: the core runs an
   instruction's RAM accesses together on one of its cycles, not each on its own. Each is
   placed on its bus cycle by jennings' `access_offset` (the 6510's documented cycle order):
   cycles already run as they ran, RDY stalls included, later ones counted on (writes do not
   stall). I/O writes, dummy reads, interrupt pushes and vector reads are checked on the cycle
   they are made.
-- Watchpoints are checked by a second instance of the run loop, which `Core::run` dispatches
-  to only while one is set (`wp::Watched`, a host with `Host::WATCH`, as the segment profiler's
-  `seg::Profiled`): with none set, a run pays one branch. The first watchpoint set from a hook,
-  while none was, takes effect from the next `run` at the latest. Drive runs (`Bus::run`) stop at a hit as for any
-  hook stop ([drives.md](drives.md)). A clone carries no watchpoints, and driver programs set
-  them aside.
+- Watchpoints and breakpoints are checked by a second instance of the run loop, which
+  `Core::run` dispatches to only while one is set (`wp::Watched`, a host with `Host::WATCH`,
+  as the segment profiler's `seg::Profiled`): with none set, a run pays one branch. The first
+  set from a hook, while none was, takes effect from the next `run` at the latest. Drive runs
+  (`Bus::run`) stop at a hit or breakpoint as for any hook stop ([drives.md](drives.md)). A
+  clone carries no watchpoints or breakpoints, and driver programs set them aside.
 
 ## SMC recorder
 

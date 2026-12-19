@@ -90,9 +90,9 @@ _PREFIX = {
 
 class Watchpoint(NamedTuple):
     """A data watchpoint as the native ``Machine.watchpoints()`` lists it (``docs/native.md``,
-    Watchpoints): CPU data accesses of ``lo..hi`` inclusive, ``kind`` ``"r"``, ``"w"`` or
-    ``"rw"``, meeting ``(byte & mask) == (value & mask)`` unless ``value`` is ``None`` and,
-    with ``changed``, writes that change the byte only."""
+    Watchpoints): CPU data accesses of ``lo..hi``, ``kind`` ``"r"``, ``"w"`` or ``"rw"``,
+    meeting ``(byte & mask) == (value & mask)`` unless ``value`` is ``None``, with ``changed``
+    writes that change the byte only, and dummy accesses only with ``dummy``."""
 
     id: int
     lo: int
@@ -101,22 +101,34 @@ class Watchpoint(NamedTuple):
     value: Optional[int]
     mask: int
     changed: bool
+    dummy: bool = True
+
+
+class Breakpoint(NamedTuple):
+    """A pc breakpoint as the native ``Machine.breakpoints()`` lists it (``docs/native.md``,
+    Watchpoints)."""
+
+    id: int
+    addr: int
 
 
 class Stop(NamedTuple):
-    """What the last run stopped at (native ``Machine.last_stop``): ``reason`` ``"watch"``, the
-    accessing instruction's ``pc``, ``addr``, the byte read or written (``value``), the byte a
-    write replaced (``old``, ``None`` for a read), the watchpoint's id (``target``), the
-    access's bus ``cycle`` and whether it was a ``dummy`` access."""
+    """What the last run stopped at (native ``Machine.last_stop``, ``docs/native.md``,
+    Watchpoints): a watchpoint hit (``reason`` ``"watch"``), its access and the watchpoints
+    it met; or a breakpoint (``"break"``), its ``pc`` and opcode fetch ``cycle``, the rest
+    ``None``, ``False`` or ``()``."""
 
     reason: str
     pc: int
-    addr: int
-    value: int
+    addr: Optional[int]
+    value: Optional[int]
     old: Optional[int]
-    target: int
+    target: Optional[int]
     cycle: int
     dummy: bool
+    targets: Tuple[int, ...] = ()
+    write: bool = False
+    chip: Optional[str] = None
 
 
 def _cpu():
@@ -915,6 +927,25 @@ class Machine(Bus, Inputs):
         """None set: watchpoints are native only."""
         return []
 
+    def breakpoint(self, *_args, **_kwargs):
+        """Breakpoints are native only (``docs/native.md``, Watchpoints)."""
+        raise NotImplementedError("breakpoints are native only")
+
+    def clear_breakpoint(self, *_args, **_kwargs):
+        """Breakpoints are native only (``docs/native.md``, Watchpoints)."""
+        raise NotImplementedError("breakpoints are native only")
+
+    def breakpoints(self) -> List[Breakpoint]:
+        """None set: breakpoints are native only."""
+        return []
+
+    def pending_hits(self) -> int:
+        """None waiting: watchpoints are native only."""
+        return 0
+
+    def drop_hits(self) -> None:
+        """Nothing to drop: watchpoints are native only."""
+
     @property
     def last_stop(self) -> Optional[Stop]:
         """Always ``None``: watchpoints are native only."""
@@ -924,6 +955,7 @@ class Machine(Bus, Inputs):
 __all__ = [
     "NATIVE",
     "BRK_ENTRIES",
+    "Breakpoint",
     "FETCHES",
     "Machine",
     "SOURCES",
