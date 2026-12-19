@@ -1,10 +1,10 @@
 """Disk map: the classified intervals of every revolution of every track.
 
-Intervals (:mod:`.regions`) are classified against clean-DOS outlier bounds
-(:func:`load_thresholds`); other revolutions are aligned to the surveyed one and
-compared, and framing shifts (:mod:`.faults`) blamed on the read. Measuring an
-image and judging whole-track scenarios are supplied by the caller (see
-:func:`disk_map`).
+Intervals (:mod:`.regions`) are classified against the clean-DOS outlier bounds of
+nybulah's corpus survey (:func:`load_thresholds`); whole tracks by the scenarios
+(:mod:`.scenarios`) of their measured rows (:mod:`.survey`). Other revolutions are
+aligned to the surveyed one and compared, and framing shifts (:mod:`.faults`) blamed
+on the read.
 """
 
 import json
@@ -15,6 +15,8 @@ from enum import IntEnum
 
 import numpy as np
 from tqdm import tqdm
+
+from . import scenarios, survey
 from .capture import segments
 from .cycle import (
     TrackKind,
@@ -22,9 +24,8 @@ from .cycle import (
     find_cycle,
     lag_window,
 )
-from .g64 import SIDE1
-from .gcr import sectors_per_track
 from .faults import stream_faults
+from .gcr import sectors_per_track
 from .regions import (
     DATA_BITS,
     HEADER_BITS,
@@ -40,20 +41,8 @@ from .regions import (
     parse,
     ranges,
 )
-from .stats import SIDE1_TRACK_BASE
 
 THRESHOLDS = pathlib.Path(__file__).resolve().parent / "thresholds.json"
-MAJORITY = 0.5
-LINEAR_KINDS = ("nib", "nbz", "nb2")
-DOS_TRACKS = 35
-_CYCLIC = np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], axis=1)
-ILLEGAL_FILL = np.zeros(257, bool)  # index -1 (no gap bytes) is False
-ILLEGAL_FILL[:256] = (
-    np.lib.stride_tricks.sliding_window_view(np.hstack((_CYCLIC, _CYCLIC[:, :2])), 3, 1)
-    .sum(axis=2)
-    .min(axis=1)
-    == 0
-)
 
 
 class Cls(IntEnum):
@@ -170,17 +159,6 @@ REGION_DTYPE = np.dtype(
 )
 
 
-def zone_track(key):
-    """Whole track number whose standard zone and sector count apply."""
-    return (key & ~SIDE1) // 2
-
-
-def physical_track(key):
-    """Track number carried by the headers of a key's track (side 1 from 36)."""
-    half = key & ~SIDE1
-    return half // 2 + (SIDE1_TRACK_BASE if key & SIDE1 else 0)
-
-
 def load_thresholds(path=None):
     """Outlier bounds per capture family from a survey ``summary.json`` or a
     bare thresholds file (default: the bounds shipped in this package)."""
@@ -221,8 +199,8 @@ def _headers(rev, key, disk_id):
         [
             ~valid[:, :6].all(axis=1),
             ~ok,
-            hdr[:, 3] != physical_track(key),
-            hdr[:, 2] >= sectors_per_track(zone_track(key)),
+            hdr[:, 3] != survey.physical_track(key),
+            hdr[:, 2] >= sectors_per_track(survey.zone_track(key)),
             dupe,
             (disk_id >= 0) & (ids != disk_id),
         ],
@@ -311,7 +289,7 @@ def _gaps(rev, thr):
     bounds = _gap_bounds(thr)[after]
     kind = np.select(
         [
-            has & ILLEGAL_FILL[top] & (share > MAJORITY),
+            has & scenarios.ILLEGAL_FILL[top] & (share > scenarios.MAJORITY),
             foreign,
             has & (share < thr.get("gap_share", -np.inf)),
             length > bounds[:, 1],
@@ -571,16 +549,17 @@ def _track_map(track, thr, aligned):
     return regs, nrev
 
 
-def _wide_kinds(rows, masks):
-    """Whole-track kinds per row from scenario ``masks``; tracks without a
+def _wide_kinds(rows, linear, thr):
+    """Whole-track kinds per row from the survey scenarios; tracks without a
     revolution are unformatted (whole DOS tracks) or empty."""
+    d = scenarios.derive(rows, np.full(len(rows), "nib" if linear else "g64"))
+    masks = scenarios.scenarios(rows, d, thr)
     kinds = [
         [k for name, k in TRACK_SCENARIOS.items() if masks[name][i]]
         for i in range(len(rows))
     ]
     unformatted = rows["kind"] == TrackKind.UNFORMATTED
-    whole = rows["halftrack"].astype(np.int64) % 2 == 0
-    lost = unformatted & whole & (rows["halftrack"] // 2 <= DOS_TRACKS)
+    lost = unformatted & d["whole"] & (rows["halftrack"] // 2 <= scenarios.DOS_TRACKS)
     for i in np.flatnonzero(unformatted | masks["half_track_crosstalk"]):
         kinds[i] = [Kind.UNFORMATTED if lost[i] else Kind.EMPTY]
     return kinds
@@ -659,40 +638,20 @@ class DiskMap:
         return grid, (marks[0] * UNSTABLE_MARK | marks[1] * FAULT_MARK).astype(np.uint8)
 
 
-def disk_map(
-    image,
-    captures=None,
-    bins=2048,
-    thresholds=None,
-    progress=False,
-    *,
-    measure,
-    scenarios,
-):
-    """:class:`DiskMap` of a DiskImage; ``captures`` are other images of the same disk.
-
-    ``image`` has ``kind`` (a format name) and ``tracks``: per track key, a list of
-    captures with ``bits``, ``zone``, ``circular``, ``index``, ``revolutions`` and
-    ``framed`` (a byte-ready capture or None). ``measure(image)`` returns an
-    object with ``rows`` (one per sorted key, with at least ``kind``,
-    ``halftrack`` and ``rev_len``), ``best`` (per key: the surveyed capture, its
-    revolution's bits and its :class:`~.cycle.Cycle`), ``parsed`` (per key: the
-    :func:`~.regions.parse` of those bits) and ``ids`` (the disk ID first, -1 if
-    none). ``scenarios(rows, linear, thr)`` returns boolean masks over ``rows``
-    for every :data:`TRACK_SCENARIOS` name and ``half_track_crosstalk``.
-    """
+def disk_map(image, captures=None, bins=2048, thresholds=None, progress=False):
+    """:class:`DiskMap` of a DiskImage; ``captures`` are other images of the same disk."""
     thr = load_thresholds() if thresholds is None else thresholds
-    measured = measure(image)
+    measured = survey.measure_image(image)
     keys = np.array(sorted(image.tracks), np.int64)
     caps = [
         image.tracks[k] + [c for o in captures or () for c in o.tracks.get(k, [])]
         for k in keys
     ]
-    linear = image.kind in LINEAR_KINDS or any(
+    linear = image.kind in scenarios.LINEAR_KINDS or any(
         c.framed is not None for t in caps for c in t
     )
     fam = thr["linear" if linear else "circular"]
-    wide = _wide_kinds(measured.rows, scenarios(measured.rows, linear, thr))
+    wide = _wide_kinds(measured.rows, linear, thr)
     regions, revs = [], np.ones(len(keys), np.int64)
     aligned = np.zeros(len(keys), bool)
     for i, key in enumerate(tqdm(keys, desc="map", unit="trk", disable=not progress)):

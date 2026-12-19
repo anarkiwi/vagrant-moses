@@ -1,26 +1,12 @@
-"""Synthetic captured disks, and the survey stand-ins ``disk_map`` takes, for the
-``vagrant_moses.images.diskmap`` tests."""
+"""A synthetic captured disk carrying one of each injected anomaly, for the
+``vagrant_moses.images.diskmap`` tests (nybulah's ``analysis.synth.synthetic_disk``)."""
 
 from __future__ import annotations
-
-from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from vagrant_moses.images import gcr
-from vagrant_moses.images.capture import framed_capture, segments
-from vagrant_moses.images.convert import score_cycle
-from vagrant_moses.images.cycle import (
-    NOMINAL_PERIOD,
-    Cycle,
-    TrackKind,
-    extract_revolution,
-    find_cycle,
-    lag_window,
-)
-from vagrant_moses.images.diskmap import TRACK_SCENARIOS, disk_map, headers_ok
-from vagrant_moses.images.g64 import SIDE1
-from vagrant_moses.images.regions import parse
+from vagrant_moses.images.image import Capture, DiskImage
 from vagrant_moses.images.sector import (
     DATA_GCR_BYTES,
     HEADER_GAP_BYTES,
@@ -37,129 +23,6 @@ DATA_OFFSET = 2 * SYNC_BYTES + HEADER_GCR_BYTES + HEADER_GAP_BYTES
 LONG_SYNC_BYTES = 100
 WEAK_BITS = 2400
 NO_FLUX_ONES = 1 / 8
-ROW_DTYPE = np.dtype(
-    [
-        ("halftrack", "<u2"),
-        ("kind", "u1"),
-        ("rev_len", "<i4"),
-        ("zone", "u1"),
-        ("std_zone", "u1"),
-    ]
-)
-
-
-@dataclass
-class Capture:
-    """One read of a track: bits at density ``zone``, index offsets, framed form."""
-
-    bits: np.ndarray
-    zone: int
-    circular: bool = False
-    index: np.ndarray = None
-    framed: object = None
-
-    @property
-    def revolutions(self):
-        """Whole index-to-index revolutions in the capture."""
-        return 0 if self.index is None else max(len(self.index) - 1, 0)
-
-
-@dataclass
-class DiskImage:
-    """Captures per track key and the source format."""
-
-    kind: str
-    tracks: dict = field(default_factory=dict)
-
-
-@dataclass
-class Measured:
-    """What ``disk_map`` needs measured of an image."""
-
-    rows: np.ndarray
-    best: dict
-    parsed: dict
-    ids: tuple
-
-
-def framed(data, zone):
-    """Capture of a byte-ready raw track whose syncs are stored as one bits."""
-    cap = framed_capture(data)
-    return Capture(segments(cap).bits, zone, framed=cap)
-
-
-def _one_revolution(bits):
-    _, lengths = gcr.runs_of_ones(bits, circular=True)
-    kind = TrackKind.KILLER if 2 * lengths.sum() > len(bits) else TrackKind.FORMATTED
-    return bits, Cycle(kind, 0, len(bits), 1.0, 0.0)
-
-
-def revolution(cap):
-    """``(bits, cycle)`` of one revolution of a capture (cycle start 0)."""
-    bits = cap.bits
-    if cap.framed is not None:
-        cycle = find_cycle(cap.framed, cap.zone)
-        if cycle.kind != TrackKind.FORMATTED:
-            return bits[: cycle.length], cycle
-        rev = extract_revolution(cap.framed, cycle)
-        return rev, replace(cycle, start=0, length=len(rev))
-    if cap.revolutions == 1:
-        return _one_revolution(bits[cap.index[0] : cap.index[1]])
-    if cap.circular or len(bits) <= lag_window(cap.zone)[0]:
-        return _one_revolution(bits)
-    if cap.revolutions:
-        bits = bits[cap.index[0] : cap.index[-1]]
-        cycle = find_cycle(bits, cap.zone, NOMINAL_PERIOD, index_aligned=True)
-    else:
-        cycle = find_cycle(bits, cap.zone)
-    if cycle.kind == TrackKind.KILLER:
-        return bits[: cycle.length], cycle
-    rev = extract_revolution(bits, cycle)
-    return rev, Cycle(cycle.kind, 0, cycle.length, cycle.match, cycle.z)
-
-
-def _disk_id(parsed):
-    for rev in parsed.values():
-        ok = headers_ok(rev.hdr, rev.valid)
-        if ok.any():
-            hdr = rev.hdr[np.flatnonzero(ok)[0]]
-            return int(hdr[5]) << 8 | int(hdr[4])
-    return -1
-
-
-def measure(image):
-    """:class:`Measured` of each track's capture with the fewest sector errors."""
-    keys = sorted(image.tracks)
-    best = {}
-    rows = np.zeros(len(keys), ROW_DTYPE)
-    for i, key in enumerate(keys):
-        reads = [(cap, *revolution(cap)) for cap in image.tracks[key]]
-        best[key] = min(reads, key=lambda r, k=key: score_cycle(r[1], r[2], k))
-        cap, bits, cycle = best[key]
-        half = key & ~SIDE1
-        rows[i] = (half, cycle.kind, len(bits), cap.zone, gcr.speed_zone(half // 2))
-    parsed = {k: parse(b[1]) for k, b in best.items()}
-    return Measured(rows, best, parsed, (_disk_id(parsed),))
-
-
-def scenarios(rows, linear, thr):
-    """Whole-track masks: killers, densities off the standard and formatted halftracks."""
-    del linear, thr
-    whole = rows["halftrack"] % 2 == 0
-    formatted = rows["kind"] == TrackKind.FORMATTED
-    masks = {name: np.zeros(len(rows), bool) for name in TRACK_SCENARIOS}
-    masks["killer"] = rows["kind"] == TrackKind.KILLER
-    masks["nonstandard_density"] = (
-        whole & formatted & (rows["zone"] != rows["std_zone"])
-    )
-    masks["half_track_data"] = ~whole & formatted
-    masks["half_track_crosstalk"] = np.zeros(len(rows), bool)
-    return masks
-
-
-def synthetic_map(image, **kwargs):
-    """``disk_map`` of a synthetic image with the stand-ins above."""
-    return disk_map(image, measure=measure, scenarios=scenarios, **kwargs)
 
 
 def _sector_offset(track, sector, capacity):

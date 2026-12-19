@@ -9,7 +9,6 @@ from vagrant_moses.images import gcr, regions
 from vagrant_moses.images.cycle import TrackKind
 from vagrant_moses.images.diskmap import (
     FAULT_MARK,
-    ILLEGAL_FILL,
     KIND_CLASS,
     REGION_DTYPE,
     TRACK_SCENARIOS,
@@ -20,22 +19,16 @@ from vagrant_moses.images.diskmap import (
     Stability,
     align,
     classify,
+    disk_map,
     load_thresholds,
-    physical_track,
-    zone_track,
 )
 from vagrant_moses.images.g64 import SIDE1
+from vagrant_moses.images.image import Capture, DiskImage, framed
+from vagrant_moses.images.scenarios import ILLEGAL_FILL
+from vagrant_moses.images.survey import measure_image, physical_track, zone_track
 from vagrant_moses.images.regions import ILLEGAL_ZEROS, parse
 from imagegen import NIB_BITS, simulate_capture
-from trackmap import (
-    Capture,
-    DiskImage,
-    dos_track,
-    framed,
-    measure,
-    synthetic_disk,
-    synthetic_map,
-)
+from trackmap import dos_track, synthetic_disk
 
 REVS = 4
 CIRCULAR = load_thresholds()["circular"]
@@ -44,7 +37,7 @@ CIRCULAR = load_thresholds()["circular"]
 @pytest.fixture(name="synthetic", scope="module")
 def synthetic_fixture():
     image, truth = synthetic_disk(REVS)
-    return image, truth, synthetic_map(image, bins=256)
+    return image, truth, disk_map(image, bins=256)
 
 
 def _found(dmap, key, kind):
@@ -107,7 +100,7 @@ def test_stability(synthetic):
 
 def test_single_revolution_is_unconfirmed():
     image, truth = synthetic_disk(1)
-    dmap = synthetic_map(image, bins=64)
+    dmap = disk_map(image, bins=64)
     r = dmap.regions
     assert (dmap.revs == 1).all() and not (r["kind"] == Kind.DISAGREE).any()
     local = r[~WIDE[r["kind"]]]
@@ -143,7 +136,7 @@ def test_raster(synthetic):
 def test_extra_captures_add_revolutions():
     image, _ = synthetic_disk(1)
     again, _ = synthetic_disk(2, rng=5)
-    dmap = synthetic_map(image, captures=[again], bins=32)
+    dmap = disk_map(image, captures=[again], bins=32)
     assert (dmap.revs[dmap.keys != 62] == 3).all()
 
 
@@ -324,9 +317,9 @@ def test_capture_faults_only_in_reads():
 
 
 def _nib_image(passes=2):
-    """A NIB-like image: byte-ready reads of tracks 1 and 18 and a blank track 36."""
+    """Byte-ready reads of tracks 1 and 18 and a blank track 36."""
     rng = np.random.default_rng(11)
-    image = DiskImage("nib")
+    image = DiskImage("capture")
     for track in (1, 18):
         bits = gcr.to_bits(dos_track(track, rng))
         zone = gcr.speed_zone(track)
@@ -343,7 +336,7 @@ def _nib_image(passes=2):
 
 def test_linear_reads():
     image = _nib_image()
-    dmap = synthetic_map(image, bins=64)
+    dmap = disk_map(image, bins=64)
     assert not dmap.aligned.any() and dmap.thresholds == load_thresholds()
     row = {int(k): i for i, k in enumerate(dmap.keys)}
     assert dmap.revs[row[2]] > 2 and dmap.revs[row[36]] > 2
@@ -352,7 +345,7 @@ def test_linear_reads():
         mine = r[r["track"] == key]
         assert _kinds(mine) <= {Kind.SYNC, Kind.HEADER, Kind.DATA, Kind.GAP}
         assert mine[mine["kind"] == Kind.SYNC]["start_bit"].min() == 0
-    assert measure(image).rows["kind"][row[72]] == TrackKind.UNFORMATTED
+    assert measure_image(image).rows["kind"][row[72]] == TrackKind.UNFORMATTED
     assert _kinds(r[r["track"] == 72]) == {Kind.EMPTY}
 
 
@@ -364,7 +357,7 @@ def test_unformatted_dos_track_and_index_reads_of_others():
     bits = image.tracks[2][0].bits
     image.tracks[2].append(Capture(np.concatenate((bits, bits)), 3))
     image.tracks[2].append(Capture(bits[: len(bits) // 2], 3, circular=True))
-    dmap = synthetic_map(image, bins=32, thresholds=load_thresholds())
+    dmap = disk_map(image, bins=32, thresholds=load_thresholds())
     r = dmap.regions
     assert _kinds(r[r["track"] == 4]) == {Kind.UNFORMATTED}
     row = {int(k): i for i, k in enumerate(dmap.keys)}

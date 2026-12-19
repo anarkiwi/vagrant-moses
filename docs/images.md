@@ -185,11 +185,16 @@ deleted odd_gap weak`) and `MFM_SECTOR_DTYPE` records (`mfm.SECTOR_DTYPE` with
 
 ## Track classification
 
-Three modules classify captured GCR tracks: `faults` finds decode failures, `regions`
-splits a revolution into intervals and `diskmap` classifies the intervals of every
-revolution of every track. They work on 0/1 bit arrays and byte-ready captures
-(`capture.ByteCapture`). Measuring an image and judging whole-track scenarios are
-left to the caller.
+Five modules classify captured GCR tracks:
+
+- `faults` finds decode failures.
+- `regions` splits a revolution into intervals.
+- `survey` measures each track of an image (one feature row per track).
+- `scenarios` judges whole tracks from those rows.
+- `diskmap` classifies the intervals of every revolution of every track.
+
+They work on 0/1 bit arrays, byte-ready captures (`capture.ByteCapture`) and the
+`image.DiskImage` of any image or capture.
 
 **Faults** (`faults`). `gcr_faults(bits)` returns the decode failures of one
 sync-framed stream. `stream_faults(streams)` fits several streams as one capture.
@@ -264,21 +269,41 @@ Revolutions without syncs are compared whole. `stability(regs, nrev, n)` sets
 | TRANSIENT | over a framing shift of its own read |
 | UNCONFIRMED | one revolution only |
 
-`disk_map(image, captures=None, bins=2048, thresholds=None, progress=False, *,
-measure, scenarios) -> DiskMap` maps a whole image. Its arguments:
+**Measurements** (`survey`). `measure_image(image, pair=None,
+revolution=best_revolution) -> Measured` picks each track's best revolution
+(`image.best_revolution`) and parses it. `Measured` has:
 
-- `image`: has `kind` (a format name; `LINEAR_KINDS` are byte-ready reads) and
-  `tracks`, a list of captures per track key. Each capture has `bits`, `zone`,
-  `circular`, `index`, `revolutions` and `framed` (a `ByteCapture` or None).
-- `measure(image)`: returns `rows` (one per sorted key, with at least `kind`,
-  `halftrack` and `rev_len`), `best` (per key: the surveyed capture, its revolution
-  and its `cycle.Cycle`), `parsed` (per key: `parse` of that revolution) and `ids`
-  (the disk ID first, -1 if none).
-- `scenarios(rows, linear, thr)`: returns boolean masks over `rows` for each
-  `TRACK_SCENARIOS` name and for `half_track_crosstalk`.
+- `rows`: one `TRACK_DTYPE` row per sorted track key. Each row holds the capture
+  (`kind`, `cycle_len`, `cycle_z`, `in_window`, `hdr_period`), the syncs and illegal
+  GCR (`n_sync`, `sync_min`, `sync_max`, `bad_span`), the headers and sectors
+  (`n_hdr`, `hdr_track`, `n_sect`, `n_dupe`, `n_extra`, `id_mis`), the data blocks,
+  the sector errors of the revolution and of the whole capture (`errors`,
+  `errors_cap`), the gaps (`gap_top`, `gap_top_frac`), similarity to the next
+  halftrack and track (`sim_half`, `sim_next`), multi-capture disagreement
+  (`mp_disagree`, `mp_span`), and agreement with `pair` (a G64 of the same disk).
+- `best`: per key, the capture, its revolution's bits and its `cycle.Cycle`.
+- `parsed`: per key, `regions.parse` of that revolution.
+- `ids`: `(format ID, BAM ID)` from track 18 sector 0 (`disk_ids`; -1 if unread).
+- `spans()`: per-sync and per-gap columns (`spans`).
 
-nybulah's `survey.measure_image` and `scenarios.track_scenarios` are these two
-callables.
+Helpers: `linear_headers` and `header_period` (the revolution length from repeated
+headers in a linear capture), `Spectra` (FFT alignments with each spectrum computed
+once), `fast_size`, `zone_track(key)` and `physical_track(key)`.
+
+**Scenarios** (`scenarios`). `derive(rows, fmt)` returns derived columns: track,
+whole, the standard sector count, linear, formatted, the length ratio, clean DOS and
+the density the header period implies. `scenarios(rows, d, thr)` returns boolean
+masks per scenario; the masks overlap. Among them are `killer`, `no_sync`,
+`fat_track`, `half_track_data`, `half_track_crosstalk`, `long_sync`,
+`nonstandard_density`, `illegal_gcr` and `header_track_mismatch`. `neighbour` reads
+a column of the track some halftracks away. `ILLEGAL_FILL` marks the gap bytes that
+hold three zero cells in a row.
+
+**Disk map.** `disk_map(image, captures=None, bins=2048, thresholds=None,
+progress=False) -> DiskMap` maps a whole image. It measures it with `measure_image`
+and judges whole tracks with `derive` and `scenarios` (`TRACK_SCENARIOS` maps each
+scenario to its `Kind`). `captures` are other images of the same disk, whose
+revolutions are added.
 
 `DiskMap` has the following:
 
@@ -313,9 +338,7 @@ capture family (`linear`, `circular`) from a survey `summary.json` or a bare
 thresholds file. The default is the packaged `thresholds.json`: clean-DOS quantiles
 from nybulah's corpus survey. The bounds are `sync_short`, `sync_long`,
 `ratio_short`, `ratio_long`, `bad_span`, `similar`, `multipass`, `gap_share`,
-`{header,data}_gap_{short,long}` and `fill_classes`. `ILLEGAL_FILL` marks the gap
-bytes that hold three zero cells in a row. `zone_track(key)` and
-`physical_track(key)` give a track key's zone track and header track.
+`{header,data}_gap_{short,long}` and `fill_classes`.
 
 ## nybulah names
 
@@ -327,7 +350,8 @@ Each module keeps nybulah's names and signatures; switching is an import change.
 | `nybulah.formats` (`D64`, `read_d64`, `d64_to_g64`, ... `G64Track`, `NibEntry`) | `vagrant_moses.images` |
 | `nybulah.analysis.{gcr,crc,sector,capture,cycle,faults,regions,diskmap}` | `vagrant_moses.images.{same}` |
 | `nybulah/thresholds.json` | `vagrant_moses/images/thresholds.json` |
-| `nybulah.scenarios.{ILLEGAL_FILL,MAJORITY,LINEAR_KINDS,DOS_TRACKS}`, `nybulah.survey.{zone_track,physical_track}` | `vagrant_moses.images.diskmap` |
+| `nybulah.survey` per-image measurement (`measure_image`, `Measured`, `TRACK_DTYPE`, `linear_headers`, `header_period`, `disk_ids`, `Spectra`, `spans`, `fast_size`, `zone_track`, `physical_track`, `NIB_KINDS`, `BAM_TRACK`, `MAX_TRACK`, `ERROR_CODES`) | `vagrant_moses.images.survey` |
+| `nybulah.scenarios.{derive,neighbour,scenarios,ILLEGAL_FILL,MAJORITY,LINEAR_KINDS,DOS_TRACKS,MAX_TRACK}` | `vagrant_moses.images.scenarios` |
 | `nybulah.analysis.mfm` (media codec and decode) | `vagrant_moses.images.mfm` |
 | `nybulah.analysis.flux.{ROTATION_TICKS,divider,interval_bits,decode_flux,estimate_zone,bits_to_times}` | `vagrant_moses.images.p64` |
 | `nybulah.formats.image.P64_WEAK_REVOLUTIONS`, `from_p64`'s read | `p64.P64_WEAK_REVOLUTIONS`, `p64.read_track`; `p64.read_track_flux` adds the fired pulse times and index instants, and fits the zone to the fired pulses' intervals as `flux_capture` did |
@@ -348,8 +372,6 @@ Added here: `d64.D64_SIZES`, `d71.D71_SIZES`, `d81.D81_SIZES`, `d64.image_sizes`
 `gcr.density`; `p64.track_zone`, `track_cells`, `read_track`; `disks` and `stats`;
 `scp.is_scp`, `kryoflux.read_streams`, `stream_name`, `stream_sets`, `is_stream_set`;
 `image.from_d71`.
-`diskmap.disk_map` takes the survey as its `measure` and `scenarios` arguments; with
-those bound, it behaves as nybulah's did.
 
 `image.loads` sniffs with `disks.sniff`, so it also reads D71 and takes a zip of
 KryoFlux streams; D81 and IMD raise `ValueError` (they load with `mfmcap.load_disk`).
@@ -357,8 +379,10 @@ KryoFlux streams; D81 and IMD raise `ValueError` (they load with `mfmcap.load_di
 (`from_nibbler`, `load_captures`) stay in nybulah. `image.track_zone` (a G64 track's
 density) is not `p64.track_zone`.
 
-Left in nybulah: the survey (`survey`, `scenarios`), the renderers (`viz`, `fluxviz`),
-`analysis.{pattern,fluxview,fluxsynth,synth,mfmmap}`; `formats.image.from_nibbler`, `load_captures` and `CAPTURE_PATTERN`
+Left in nybulah: the corpus survey (`survey.survey_image`, the corpus scan and its
+parts, `Survey`) and statistics (`scenarios.thresholds`, `summarise`, `prevalence` and
+the rest); the renderers (`viz`, `fluxviz`); `analysis.{pattern,fluxview,fluxsynth,
+synth,mfmmap}`; `formats.image.from_nibbler`, `load_captures` and `CAPTURE_PATTERN`
 (its nibbler records), `assemble`; the rest of `analysis.flux`; and from `analysis.mfm`
 the drive-side parts (`decode_reads`, `status_error`, the `ST_*` bits, `rle`/`unrle`,
 `wd_write_track`, `wd_write_sector`, `plan_track`, `TrackPlan`, `compare_revolutions`,
