@@ -47,6 +47,7 @@ LOGICAL_BYTES = 256
 GAP_LEAD = LEAD + SYNC_ZEROS
 GAP_AFTER_ID = GAP2 + SYNC_ZEROS
 GAP_AFTER_DATA = GAP3 + SYNC_ZEROS
+BYTE_US = 8 * 1_000_000 // BIT_RATE
 
 _ID, _DATA, _INDEX = 1, 2, 3
 
@@ -87,6 +88,14 @@ SECTOR_DTYPE = np.dtype(
 def sector_size(n):
     """Data bytes for size code ``n``; only its low two bits count (datasheet table)."""
     return 128 << (np.asarray(n, np.int64) & 3)
+
+
+def size_code(size):
+    """Size code of a 128/256/512/1024-byte sector."""
+    code = int(size).bit_length() - 8
+    if code not in range(4) or 128 << code != size:
+        raise ValueError(f"{size} is not a WD sector size")
+    return code
 
 
 @dataclass

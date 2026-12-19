@@ -33,11 +33,20 @@ tracks, sectors = images.disk_stats(disk)     # per-track and per-header numpy r
 | `nb2` (four passes at four densities) | yes | no | `nib` | `Disk`, the best pass at the header density |
 | `nbz` (NIB or NB2 under BCL LZ77) | yes | yes | `nbz` | as NIB/NB2 |
 | `p64` (P64-1541 flux pulses) | yes | yes | `p64` | `Disk`, weak pulses as weak cells |
+| `scp` (SuperCard Pro flux) | yes | no | `scp` | `Disk`, the best revolution of each track |
+| `kryoflux` (a set of `trackNN.S.raw` streams) | yes | no | `kryoflux` | `Disk`, the best revolution of each track |
+| `imd` (ImageDisk, 250 kbps MFM tracks) | yes | no | `imd` | `MfmDisk`, each track laid out from its sectors |
 
-`sniff(data_or_path)` names the kind: the `GCR-1541`/`GCR-1571`, `P64-1541` and
-`MNIB-1541-RAW` signatures (NB2 when the file holds sixteen passes per table entry), then
-the D64/D71/D81 sizes (from `media.GEOMETRY_BY_SIZE`), then an LZ77 stream that unpacks
-to a NIB. Anything else raises `ValueError`.
+`sniff(data_or_path)` names the kind: the `GCR-1541`/`GCR-1571`, `P64-1541`, `IMD ` and
+`MNIB-1541-RAW` signatures (NB2 when the file holds sixteen passes per table entry), an
+SCP header whose track table points inside the file, a zip holding KryoFlux stream files
+(`disks.signature_kind`), then the D64/D71/D81 sizes (from `media.GEOMETRY_BY_SIZE`),
+then an LZ77 stream that unpacks to a NIB. Anything else raises `ValueError`.
+
+A KryoFlux dump is a set of files, so `sniff`/`parse`/`load` take it as a directory
+path, the path of one stream file (the streams sharing its name prefix in that
+directory), a zip (bytes or path), or a `{name: bytes}` mapping
+(`kryoflux.read_streams`); `parse` gives `{(cylinder, side): FluxTrack}`.
 
 Into media:
 
@@ -52,7 +61,16 @@ Into media:
   unformatted ones are kept at their nominal length.
 - P64 pulses are timed by the read circuit at the track's estimated density
   (`p64.track_cells`); a weak pulse (strength below `STRONG`) is a weak cell.
+- SCP/KryoFlux flux is decoded at each track's estimated density (`image.flux_capture`),
+  tracks placed by the layout their sector headers vote for (`image.choose_layout`:
+  cylinders, half-cylinders or halftracks), and cut to their best revolution
+  (`image.to_g64`). Two-sided captures give side 1 tracks (a 1571 disk; `DRIVE_MODELS`
+  names 1541 for both kinds). Flux of an MFM disk is not decoded.
 - D81 tracks carry `MARK` on the `$A1` address-mark bytes.
+- IMD tracks are laid out from their sectors (`imd.specs`: data errors as bad data
+  CRCs, unavailable data as a missing data field, gap 3 shrunk when the sectors
+  overflow). The 1581's WD1772 reads any 250 kbps MFM layout, so IMD is a 1581 disk;
+  FM or other data rates, or more sector bytes than a track holds, raise `ValueError`.
 
 Back to images (`Disk.to_image(kind)`, `MfmDisk.to_image("d81")`, `images.from_disk`):
 
@@ -82,12 +100,34 @@ Back to images (`Disk.to_image(kind)`, `MfmDisk.to_image("d81")`, `images.from_d
   `load(data_or_path, kind=None, **kw) -> Disk | MfmDisk`,
   `to_disk(kind, image, rpm, seed, write_protect, progress)`,
   `from_disk(disk, kind, progress=False) -> bytes`; `KINDS`, `WRITABLE`;
-  `DRIVE_MODELS`, each kind's drive model (`d71`/`g71` 1571, `d81` 1581, else 1541).
+  `DRIVE_MODELS`, each kind's drive model (`d71`/`g71` 1571, `d81`/`imd` 1581, else
+  1541).
 - `disks.g64_tracks`, `p64_tracks`, `disk_g64`, `disk_nib`, `disk_p64`, `mfm_d81`,
-  `cell_bytes`, `is_nb2`: the steps of those.
+  `cell_bytes`, `is_nb2`, `signature_kind`: the steps of those.
 - Each format: `D64 D71 D81 G64 G64Track Nib NibEntry P64 P64Track` and
   `read_*`/`write_*`; `lz_compress`, `lz_decompress`; the conversions `d64_to_g64`,
   `g64_to_d64`, `d71_to_g64`, `g64_to_d71`, `nib_to_g64`, `revolution_bytes`.
+- Flux and MFM images: `SCP`, `FluxTrack` (intervals and index times in sample clocks,
+  `ticks()` in 16 MHz clocks normalised to 300 rpm), `read_scp`/`write_scp`,
+  `scp.is_scp`; `read_stream`/`write_stream` (one KryoFlux stream), `read_streams`,
+  `kryoflux.stream_sets`, `kryoflux.is_stream_set`; `Imd`, `ImdTrack`,
+  `read_imd`/`write_imd`, `imd.to_tracks`, `imd.from_decodes`, `imd.specs`.
+
+Captures, as nybulah analyses them (`image`, `mfmcap`; module-qualified, as their
+`load`, `Capture` and `MfmDisk` differ from `images.load`, the `capture` module and
+`drive.MfmDisk`):
+
+- `image.Capture` (one read of a GCR track as bits, with its index, flux and
+  sync-framed form) and `image.DiskImage` (captures by track key); `image.loads(bytes,
+  name="", layout=None, progress=False)` and `image.load(path)` read any GCR kind (a
+  directory or stream file as its KryoFlux set); `from_g64`, `from_nib`, `from_p64`,
+  `from_d64`, `from_d71`, `from_scp`, `from_kryoflux`, `flux_capture`; `revolution`,
+  `best_revolution`, `header_track`, `choose_layout`, `LAYOUTS`; `to_g64`, `to_d64`,
+  `to_p64`, `info`, `track_name`.
+- `mfmcap.MfmCapture` (Read Track revolutions or Read Address ID lists of one 1581
+  track), `save_captures`/`load_captures` (versioned npz), `mfmcap.MfmDisk` (decoded
+  tracks and ID lists by `(cylinder, head)`), `load_disk(path)` (D81, IMD, capture npz
+  or directory), `decode_ids` (Read Address results as `mfm.SECTOR_DTYPE` records).
 
 Track codecs:
 
@@ -100,7 +140,7 @@ Track codecs:
   `header_blocks`, `data_blocks`, `format_track`, `decode_track` (every header tried,
   the best read per sector kept), `merge_decodes`, `sync_headers`, `header_tracks`.
 - `mfm`: cells and words (`cells`, `mfm_word`, `data_bits`, `is_sync`, `SYNC_CELLS`,
-  `SYNC_BYTE_CELLS`), `find_marks`, `decode_track` (records in `SECTOR_DTYPE` with
+  `SYNC_BYTE_CELLS`), `size_code`, `BYTE_US`, `find_marks`, `decode_track` (records in `SECTOR_DTYPE` with
   `Flag`s DELETED, ODD_SIZE, DUPLICATE, FOREIGN, TRUNCATED, GAP), `encode_track`,
   `SectorSpec`, `standard_layout`, `best_sectors`, `physical`, `logical`, `head_side`.
   `mfm.MfmTrack` is nybulah's decoded record track, not `drive.MfmTrack`.
@@ -159,14 +199,28 @@ Each module keeps nybulah's names and signatures; switching is an import change.
 | `capture._hidden` | `capture.hidden_syncs` |
 | `mfm._WEIGHTS`, `mfm._build`, `mfm._layout_flags` | `mfm.WEIGHTS`, `mfm.build_track`, `mfm.layout_flags` |
 | `nybulah.formats.image._is_nb2`, `MAGIC` | `disks.is_nb2`, `disks.sniff` |
+| `nybulah.formats.{scp,kryoflux,imd,mfmcap}` | `vagrant_moses.images.{same}` |
+| `nybulah.formats.image` (all but `from_nibbler`, `load_captures`, `CAPTURE_PATTERN`) | `vagrant_moses.images.image` |
+| `nybulah.formats` (`Imd`, `ImdTrack`, `read_imd`, `write_imd`) | `vagrant_moses.images` |
+| `nybulah.formats` (`Capture`, `DiskImage`, `info`, `load`, `loads`, `to_d64`, `to_g64`, `to_p64`) | `vagrant_moses.images.image` |
+| `nybulah.formats` (`MfmCapture`, `MfmDisk`, `load_captures`, `load_disk`, `save_captures`) | `vagrant_moses.images.mfmcap` |
+| `nybulah.analysis.mfm.size_code`, `BYTE_US` | `mfm.size_code`, `mfm.BYTE_US` |
+| `nybulah.analysis.mfm.decode_ids` | `mfmcap.decode_ids` (`mfmcap.ST_CRC`, the `wd1772.CRCE` bit) |
 
 Added here: `d64.D64_SIZES`, `d71.D71_SIZES`, `d81.D81_SIZES`, `d64.image_sizes`,
 `fixed_geometry`, `split_image`; `convert.d71_to_g64`, `g64_to_d71`; `gcr.as_bytes`,
-`gcr.density`; `p64.track_zone`, `track_cells`, `read_track`; `disks` and `stats`.
+`gcr.density`; `p64.track_zone`, `track_cells`, `read_track`; `disks` and `stats`;
+`scp.is_scp`, `kryoflux.read_streams`, `stream_name`, `stream_sets`, `is_stream_set`;
+`image.from_d71`.
 
-Left in nybulah: `formats.image` (`Capture`, `DiskImage`, `loads`/`load`,
-`to_g64`/`to_d64`/`to_p64`, `info`), `assemble`, `mfmcap`, `scp`, `kryoflux`, `imd`;
-the rest of `analysis.flux`; and from `analysis.mfm` the drive-side parts (`decode_ids`,
-`decode_reads`, `status_error`, `size_code`, the `ST_*` bits, `BYTE_US`, `rle`/`unrle`,
+`image.loads` sniffs with `disks.sniff`, so it also reads D71 and takes a zip of
+KryoFlux streams; D81 and IMD raise `ValueError` (they load with `mfmcap.load_disk`).
+`image.load` takes a directory as a KryoFlux set only: nybulah's nibbler read records
+(`from_nibbler`, `load_captures`) stay in nybulah. `image.track_zone` (a G64 track's
+density) is not `p64.track_zone`.
+
+Left in nybulah: `formats.image.from_nibbler`, `load_captures` and `CAPTURE_PATTERN`
+(its nibbler records), `assemble`; the rest of `analysis.flux`; and from `analysis.mfm`
+the drive-side parts (`decode_reads`, `status_error`, the `ST_*` bits, `rle`/`unrle`,
 `wd_write_track`, `wd_write_sector`, `plan_track`, `TrackPlan`, `compare_revolutions`,
 `runs`, `read_track_view`, `false_syncs`).

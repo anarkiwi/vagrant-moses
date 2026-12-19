@@ -71,6 +71,19 @@ def simulate_capture(track_bits_, length, start=0, noise=0.0, weak=None, rng=Non
     return out ^ (rng.random(length) < noise).astype(np.uint8)
 
 
+def simulate_flux(track_bits_, zone, revolutions, jitter=0.0, rpm=300.0, rng=None):
+    """Transition and index times (seconds) of a track written at ``zone`` and 300 rpm,
+    read at ``rpm``; transitions sit a quarter cell into their cell plus Gaussian
+    ``jitter`` (standard deviation in cells)."""
+    rng = np.random.default_rng(rng)
+    cell = 4 * (16 - zone) / gcr.CLOCK_HZ * 300.0 / rpm
+    ones = np.flatnonzero(np.asarray(track_bits_, np.uint8))
+    starts = len(track_bits_) * np.arange(revolutions)
+    cells = (starts[:, None] + ones[None]).ravel().astype(np.float64)
+    times = (cells + 0.25 + jitter * rng.standard_normal(len(cells))) * cell
+    return np.sort(times), len(track_bits_) * cell * np.arange(revolutions + 1)
+
+
 def _syncs(stream, start):
     """Complete sync runs ``(starts, lengths)`` after the capture starts, and that start."""
     starts, lengths = runs_of_ones(stream)

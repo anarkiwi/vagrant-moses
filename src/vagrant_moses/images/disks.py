@@ -3,18 +3,22 @@ cells by ``(side, halftrack)``) and :class:`~vagrant_moses.drive.MfmDisk` (1581 
 
 :func:`sniff` names an image's kind from its content, :func:`parse` reads it into its
 format's object, :func:`to_disk` turns that into media and :func:`from_disk` back.
+A KryoFlux stream set is a directory, a stream file's path, a zip or a
+``{name: bytes}`` mapping (:func:`kryoflux.read_streams`).
 """
 
 from __future__ import annotations
 
 import os
 import pathlib
+from collections.abc import Mapping
 
 import numpy as np
 
 from ..drive import MARK, Disk, MfmDisk, MfmTrack, Track
 from . import d81 as _d81
-from . import mfm
+from . import image as _image
+from . import imd, kryoflux, mfm
 from .convert import d64_to_g64, d71_to_g64, g64_to_d64, g64_to_d71, nib_to_g64
 from .d64 import D64_SIZES, read_d64, write_d64
 from .d71 import D71_SIZES, read_d71, write_d71
@@ -27,9 +31,10 @@ from .nib import NB2_PASSES, NIB_HEADER, NIB_SIGNATURE, NIB_TABLE, NIB_TRACK, Ni
 from .nib import NibEntry, read_nib, write_nib
 from .p64 import P64, P64_SIGNATURE, read_p64, track_cells, track_from_bits
 from .p64 import track_zone, write_p64
+from .scp import is_scp, read_scp
 
-GCR_KINDS = ("d64", "d71", "g64", "g71", "nib", "nb2", "nbz", "p64")
-MFM_KINDS = ("d81",)
+GCR_KINDS = ("d64", "d71", "g64", "g71", "nib", "nb2", "nbz", "p64", "scp", "kryoflux")
+MFM_KINDS = ("d81", "imd")
 KINDS = GCR_KINDS + MFM_KINDS
 WRITABLE = ("d64", "d71", "g64", "g71", "nib", "nbz", "p64", "d81")
 #: The drive model (``drive.MODELS``) of each image kind.
@@ -37,6 +42,7 @@ DRIVE_MODELS = {kind: "1541" for kind in GCR_KINDS} | {
     "d71": "1571",
     "g71": "1571",
     "d81": "1581",
+    "imd": "1581",
 }
 LAST_HALFTRACK = FIRST_HALFTRACK + G64_HALFTRACKS - 1
 
@@ -56,17 +62,47 @@ def is_nb2(buf) -> bool:
     return entries > 0 and len(buf) >= size
 
 
-def sniff(data_or_path) -> str:
-    """The kind of an image (a :data:`KINDS` name) from its signature or size."""
-    buf = _bytes(data_or_path)
-    if buf.startswith(b"GCR-1541"):
-        return "g64"
-    if buf.startswith(b"GCR-1571"):
-        return "g71"
-    if buf.startswith(P64_SIGNATURE):
-        return "p64"
+def signature_kind(buf):
+    """The kind an image's signature names (G64/G71, P64, NIB/NB2, SCP, IMD, a zip of
+    KryoFlux streams), or None."""
+    for signature, kind in (
+        (b"GCR-1541", "g64"),
+        (b"GCR-1571", "g71"),
+        (P64_SIGNATURE, "p64"),
+        (imd.MAGIC, "imd"),
+    ):
+        if buf.startswith(signature):
+            return kind
     if buf.startswith(NIB_SIGNATURE):
         return "nb2" if is_nb2(buf) else "nib"
+    if is_scp(buf):
+        return "scp"
+    if kryoflux.is_stream_set(buf):
+        return "kryoflux"
+    return None
+
+
+def _is_path(data_or_path):
+    return not isinstance(data_or_path, (bytes, bytearray, memoryview, Mapping))
+
+
+def sniff(data_or_path) -> str:
+    """The kind of an image (a :data:`KINDS` name) from its signature or size; a
+    directory, stream file path or mapping of KryoFlux streams is ``kryoflux``."""
+    if isinstance(data_or_path, Mapping) or (
+        _is_path(data_or_path)
+        and (
+            os.path.isdir(data_or_path)
+            or kryoflux.stream_name(pathlib.Path(data_or_path).name)
+        )
+    ):
+        if kryoflux.is_stream_set(data_or_path):
+            return "kryoflux"
+        raise ValueError(f"no KryoFlux stream files in {data_or_path!r}")
+    buf = _bytes(data_or_path)
+    kind = signature_kind(buf)
+    if kind is not None:
+        return kind
     for kind, sizes in (("d64", D64_SIZES), ("d71", D71_SIZES), ("d81", D81_SIZES)):
         if len(buf) in sizes:
             return kind
@@ -79,9 +115,12 @@ def sniff(data_or_path) -> str:
 
 
 def parse(data_or_path, kind=None):
-    """``(kind, image)``: the image read into its format's object (``D64``, ``G64``...)."""
+    """``(kind, image)``: the image read into its format's object (``D64``, ``G64``...;
+    a KryoFlux set as ``{(cylinder, side): FluxTrack}``)."""
+    kind = sniff(data_or_path) if kind is None else kind
+    if kind == "kryoflux":
+        return kind, kryoflux.read_streams(data_or_path)
     buf = _bytes(data_or_path)
-    kind = sniff(buf) if kind is None else kind
     readers = {
         "d64": read_d64,
         "d71": read_d71,
@@ -92,6 +131,8 @@ def parse(data_or_path, kind=None):
         "nb2": lambda b: read_nib(b, nb2=True),
         "nbz": lambda b: read_nbz(b, is_nb2(lz_decompress(b).tobytes())),
         "p64": read_p64,
+        "scp": read_scp,
+        "imd": imd.read_imd,
     }
     if kind not in readers:
         raise ValueError(f"unknown image kind {kind!r}")
@@ -120,15 +161,23 @@ def p64_tracks(image: P64) -> dict:
 
 
 def to_disk(kind, image, rpm=300.0, seed=0, write_protect=None, progress=False):
-    """The :class:`Disk` (GCR kinds) or :class:`MfmDisk` (``d81``) holding ``image``.
+    """The :class:`Disk` (GCR kinds) or :class:`MfmDisk` (``d81``, ``imd``) holding
+    ``image``.
 
     D64/D71 are formatted at the standard densities with their error info as bad
-    sectors; NIB/NB2/NBZ captures are cut to one revolution per track.
+    sectors; NIB/NB2/NBZ captures are cut to one revolution per track, SCP and
+    KryoFlux flux to the best revolution of each track (:func:`image.to_g64`). IMD
+    tracks other than 250 kbps MFM, or with more sector bytes than a track holds,
+    raise ``ValueError``.
     """
-    if kind == "d81":
+    if kind in MFM_KINDS:
+        if kind == "d81":
+            media = _d81.to_tracks(image, progress)
+        else:
+            media = imd.to_tracks(image)
         tracks = {
             key: MfmTrack(data, mark.astype(np.uint8) * MARK)
-            for key, (data, mark) in _d81.to_tracks(image, progress).items()
+            for key, (data, mark) in media.items()
         }
         return MfmDisk(tracks, rpm, seed=seed, write_protect=bool(write_protect))
     if kind == "p64":
@@ -144,6 +193,11 @@ def to_disk(kind, image, rpm=300.0, seed=0, write_protect=None, progress=False):
         image = d71_to_g64(image, progress)
     elif kind in ("nib", "nb2", "nbz"):
         image = nib_to_g64(image, progress=progress)
+    elif kind == "scp":
+        image = _image.to_g64(_image.from_scp(image, progress=progress), progress)
+    elif kind == "kryoflux":
+        captures = _image.from_kryoflux(image, progress=progress)
+        image = _image.to_g64(captures, progress)
     elif kind not in ("g64", "g71"):
         raise ValueError(f"unknown image kind {kind!r}")
     return Disk(g64_tracks(image), rpm, seed, bool(write_protect))
@@ -250,6 +304,7 @@ __all__ = [
     "mfm_d81",
     "p64_tracks",
     "parse",
+    "signature_kind",
     "sniff",
     "to_disk",
 ]

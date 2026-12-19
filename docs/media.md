@@ -13,13 +13,15 @@ recurses through any nesting of:
 | gzip | `1f 8b` magic | the decompressed member (`.gz` dropped from the name) |
 | zip | `PK\3\4` magic | every non-directory member |
 | disk image | size (see below), or a `.d64`/`.d71`/`.d81` extension | every closed PRG |
-| GCR image | G64/G71, P64 or NIB signature, or a `.g64`/`.g71`/`.nib`/`.nbz`/`.p64` extension | every closed PRG of its sectors decoded to a D64 (D71 if two-sided); `gcr_sectors(data)` gives those bytes |
+| GCR or flux image | G64/G71, P64, NIB or SCP signature, or a `.g64`/`.g71`/`.nib`/`.nbz`/`.p64`/`.scp` extension | every closed PRG of its sectors decoded to a D64 (D71 if two-sided); `gcr_sectors(data)` gives those bytes |
+| KryoFlux streams in a zip | `trackNN.S.raw` member names, one disk per name prefix | every closed PRG, as for a GCR image, under `zip/prefix/` |
+| MFM image | `IMD ` signature, or an `.imd` extension | every closed PRG of its sectors decoded to a D81; `mfm_sectors(data)` gives those bytes |
 | `.t64` tape | `C64` signature | every normal tape file, load address prepended |
 | PC64 `.p00` | `C64File\0` signature | the wrapped file |
 
 Anything else is a leaf and is yielded as-is. Paths join container names with
 `/`, e.g. `release.zip/disk.d64.gz` → `release.zip/disk.d64/TUNE`.
-`disks=False` yields disk images whole instead of opening them.
+`disks=False` yields disk images (and stream files) whole instead of opening them.
 
 Errors: an unreadable member (bad zip/gzip, truncated image, missing
 directory) goes to `on_error(path, exc)` and iteration continues; without a
