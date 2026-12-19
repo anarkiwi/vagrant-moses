@@ -1,6 +1,6 @@
 //! A 1541 as a peer of the C64 on the serial bus.
 
-use moses_core::bus::{trim_state, Bus, Peer, Until};
+use moses_core::bus::{Bus, Peer, Until};
 use moses_core::drive::{Drive, DriveModel};
 use moses_core::machine::{BRK_LAYOUT, F, R, W};
 use moses_core::{Config, Core, Host, Layout, SidDev};
@@ -392,16 +392,16 @@ fn the_digest_sees_each_drive_and_a_pending_line_change() {
 }
 
 #[test]
-fn trimming_wires_state_is_idempotent_loads_and_refuses_other_bytes() {
-    let (mut core, mut bus) = pair();
-    let limit = core.t + 1_000;
-    bus.run(&mut core, &mut Quiet, limit);
-    let saved = bus.wires().save();
-    let (cut, at) = trim_state(&saved, u64::MAX).unwrap();
-    assert!(cut.len() < saved.len() && at > 0);
-    assert_eq!(trim_state(&cut, u64::MAX), Some((cut.clone(), at)));
-    bus.wires().load(&cut).unwrap();
-    assert_eq!(bus.wires().save(), cut);
-    assert!(trim_state(&saved[..saved.len() - 1], 0).is_none());
-    assert!(trim_state(&[0; 12], 0).is_none());
+fn runs_split_apart_digest_equal_though_their_wires_kept_other_history() {
+    let mut ends = Vec::new();
+    for steps in [&[2_000i64, 42_000][..], &[9_000, 25_000, 41_000, 42_000]] {
+        let (mut core, mut bus) = pair();
+        let t0 = core.t;
+        for &n in steps {
+            bus.run(&mut core, &mut Quiet, t0 + n);
+        }
+        ends.push((bus.wires().save(), digest(&core, &mut bus)));
+    }
+    assert_ne!(ends[0].0, ends[1].0);
+    assert_eq!(ends[0].1, ends[1].1);
 }

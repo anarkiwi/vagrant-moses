@@ -179,8 +179,8 @@ fn without_watchpoints_the_run_is_the_same() {
     assert!(stops > 10, "{stops}");
     watched.s.wp = None;
     assert_eq!(
-        moses_core::digest::digest(&watched),
-        moses_core::digest::digest(&plain)
+        moses_core::digest::digest(&watched, None),
+        moses_core::digest::digest(&plain, None)
     );
     assert_eq!(watched.t, plain.t);
 }

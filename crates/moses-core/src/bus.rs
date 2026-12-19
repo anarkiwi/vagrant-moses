@@ -281,21 +281,16 @@ impl Bus {
     }
 
     /// The bus's canonical bytes for a digest, between runs, `core` its C64: its clock,
-    /// quantum and rise, the lines the C64 holds, the wires' saved state cut to what a
-    /// read can still reach ([`trim_state`]), SRQ as the C64 last looked at it with the
-    /// falls since then up to that cut taken in, and each peer's [`Peer::canon`], each
-    /// length-prefixed. Times in it are absolute.
+    /// quantum and rise, the lines the C64 holds, SRQ as the C64 would next find it (its
+    /// falls up to the wires' horizon taken in), the wires' canonical state
+    /// (`Wires::save_canonical` at the C64's next instruction), and each peer's
+    /// [`Peer::canon`], each length-prefixed. Times in it are absolute.
     pub fn canon(&mut self, core: &Core, out: &mut Vec<u8>) {
         [self.hz, self.quantum, self.rise_us.to_bits()].put(out);
         self.held.put(out);
         let w = &self.wires;
-        let mut reach = w.tick_of(0, core.start() as u64);
-        for (i, p) in self.peers.iter_mut().enumerate() {
-            let cycles = p.core(i as u32 + 1).cycles();
-            reach = reach.min(w.tick_of(i + 1, cycles));
-        }
-        let saved = w.save();
-        let (state, cut) = trim_state(&saved, reach).unwrap_or((saved, 0));
+        let now = w.tick_of(0, core.start() as u64);
+        let cut = w.horizon(now);
         let (mut srq, mut fell) = (self.srq, false);
         let mut at = self.srq_at;
         if let Some(mut a) = at {
@@ -308,6 +303,7 @@ impl Bus {
         }
         [srq, fell, self.srq_at.is_some(), at.is_some()].put(out);
         at.unwrap_or(0).put(out);
+        let state = w.save_canonical(now);
         (state.len() as u64).put(out);
         out.extend(state);
         (self.peers.len() as u32).put(out);
@@ -426,125 +422,4 @@ impl Bus {
             (self.held, self.srq, self.srq_at) = (iec.held, iec.srq, iec.srq_at);
         }
     }
-}
-
-/// The layout version of [`Wires::save`] that [`trim_state`] reads.
-pub const WIRES_STATE: u32 = 3;
-
-/// A little-endian reader over a [`Wires::save`].
-struct Reader<'a>(&'a [u8]);
-
-impl Reader<'_> {
-    fn bytes<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let (head, rest) = self.0.split_first_chunk::<N>()?;
-        self.0 = rest;
-        Some(*head)
-    }
-
-    fn u64(&mut self) -> Option<u64> {
-        self.bytes().map(u64::from_le_bytes)
-    }
-
-    fn u32(&mut self) -> Option<u32> {
-        self.bytes().map(u32::from_le_bytes)
-    }
-
-    fn u8(&mut self) -> Option<u8> {
-        self.bytes::<1>().map(|b| b[0])
-    }
-
-    fn many<T>(&mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
-        let n = self.u64()?;
-        if n > self.0.len() as u64 {
-            return None;
-        }
-        (0..n).map(|_| one(self)).collect()
-    }
-}
-
-/// From the last entry at or before `cut` on, as jennings' own trim keeps a log.
-fn from_cut<T: Copy>(log: &[T], tick: impl Fn(&T) -> u64, cut: u64) -> &[T] {
-    let keep = log.iter().rposition(|e| tick(e) <= cut).unwrap_or(0);
-    &log[keep..]
-}
-
-/// `state`, a [`Wires::save`] of [`WIRES_STATE`]'s layout, with every clock, drive and
-/// gate log cut as jennings' trim cuts it at the latest tick no read from `reach` on can
-/// see behind (`reach` less the history kept, rise times and jitter), so wires that hold
-/// the same future give the same bytes whatever history their runs kept; and that tick.
-/// None for another layout or bytes that do not read.
-pub fn trim_state(state: &[u8], reach: u64) -> Option<(Vec<u8>, u64)> {
-    const LINES: usize = jennings_core::system::LINES as usize;
-    let mut r = Reader(state);
-    if r.u32()? != WIRES_STATE {
-        return None;
-    }
-    let cores = r.u64()?;
-    let mut clocks = Vec::new();
-    for _ in 0..cores {
-        let start = r.u64()?;
-        let segs = r.many(|r| Some([r.u64()?, r.u64()?, r.u64()?]))?;
-        let rest: [u64; 5] = [r.u64()?, r.u64()?, r.u64()?, r.u64()?, r.u64()?];
-        clocks.push((start, segs, rest));
-    }
-    let line_rise: Vec<u64> = (0..LINES).map(|_| r.u64()).collect::<Option<_>>()?;
-    let history = r.u64()?;
-    let src = r.many(|r| {
-        let kind = r.u8()?;
-        let gate = match kind {
-            2 => {
-                let ends = [r.u32()?, r.u32()?, r.u32()?];
-                Some((ends, r.many(|r| Some((r.u64()?, r.u8()?)))?))
-            }
-            _ => None,
-        };
-        let own: Vec<u64> = (0..LINES).map(|_| r.u64()).collect::<Option<_>>()?;
-        let log = r.many(|r| Some((r.u64()?, r.u32()?)))?;
-        Some((kind, gate, own, log))
-    })?;
-    if !r.0.is_empty() {
-        return None;
-    }
-    let rise = src
-        .iter()
-        .flat_map(|(_, _, own, _)| own.iter().zip(&line_rise))
-        .map(|(&own, &line)| if own == u64::MAX { line } else { own })
-        .chain(line_rise.iter().copied())
-        .max()
-        .unwrap_or(0);
-    let jitter = clocks.iter().map(|c| c.2[3]).max().unwrap_or(0);
-    let cut = reach.saturating_sub(history.max(rise + jitter));
-    let mut out = Vec::with_capacity(state.len());
-    [WIRES_STATE].put(&mut out);
-    cores.put(&mut out);
-    for (start, segs, rest) in &clocks {
-        start.put(&mut out);
-        let segs = from_cut(segs, |g| g[1], cut);
-        (segs.len() as u64).put(&mut out);
-        segs.iter().for_each(|g| g.put(&mut out));
-        rest.put(&mut out);
-    }
-    line_rise.iter().for_each(|r| r.put(&mut out));
-    history.put(&mut out);
-    (src.len() as u64).put(&mut out);
-    for (kind, gate, own, log) in &src {
-        kind.put(&mut out);
-        if let Some((ends, armed)) = gate {
-            ends.put(&mut out);
-            let armed = from_cut(armed, |a| a.0, cut);
-            (armed.len() as u64).put(&mut out);
-            for (t, a) in armed {
-                t.put(&mut out);
-                a.put(&mut out);
-            }
-        }
-        own.iter().for_each(|o| o.put(&mut out));
-        let log = from_cut(log, |e| e.0, cut);
-        (log.len() as u64).put(&mut out);
-        for (at, held) in log {
-            at.put(&mut out);
-            held.put(&mut out);
-        }
-    }
-    Some((out, cut))
 }

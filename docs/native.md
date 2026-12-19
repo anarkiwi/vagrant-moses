@@ -166,13 +166,13 @@ IRQ set, IRQ clear, Timer B's cascade tick.
 
 With drives attached the serial bus follows the memories (`Bus::canon`), its times absolute:
 the C64's clock, the quantum and the rise time's bits `u64`, the lines the C64 holds `u32`;
-the wires' saved state (`Wires::save`), length-prefixed `u64`, with every source's drives,
-gate armings and clock segments before the last at or before the cut dropped, the cut being
-the slowest core's next instruction start less the history kept, rise times and jitter
-(`bus::trim_state`; jennings keeps as much or more, depending on how runs were split); SRQ as
-the C64 would next find it, its falls up to the cut taken in (its level, whether it fell,
-whether the C64 has looked and whether its last look is after the cut, `bool` each; that
-look's cycle `u64`, else 0); then the drive count `u32` and each
+SRQ as the C64 would next find it, its falls up to the wires' horizon
+(`Wires::horizon`: the C64's next instruction less the history kept, rise times and jitter)
+taken in (its level, whether it fell, whether the C64 has looked and whether its last look
+is after the horizon, `bool` each; that look's cycle `u64`, else 0); the wires' canonical
+state (`Wires::save_canonical` at the C64's next instruction: every clock's segments,
+source's drives and gate's armings cut at the horizon, so it does not depend on how much
+history runs split differently kept), length-prefixed `u64`; then the drive count `u32` and each
 drive's `Drive::canon`, length-prefixed `u64`: its `save` (CPU, lines, RAM, chips,
 mechanism) with its tracks (the GCR tracks given or written and the WD1772's) replaced by
 their hash `u128`, its faults, its ROM's hash and its mirrors. A drive keeps its tracks' hash

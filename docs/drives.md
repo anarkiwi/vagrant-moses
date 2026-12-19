@@ -256,8 +256,7 @@ work on it directly, as do `add_fault(Fault)`, `add_mirror`, `clear_faults`, `fa
 `set_rise`, `set_jitter`, in nanosecond ticks. `Bus::with_rise` and `Bus::set_rise` set an
 attached bus's rise time. `Bus::fork` copies a bus between runs, each peer by `Peer::fork`
 and `Peer::rejoin` (a `Drive` by `Drive::fork`); `Bus::canon(core, out)` and `Drive::canon`
-are their canonical bytes for a digest, `bus::trim_state` a `Wires::save` cut to what a read
-can still reach.
+are their canonical bytes for a digest.
 
 ## Tracks
 
