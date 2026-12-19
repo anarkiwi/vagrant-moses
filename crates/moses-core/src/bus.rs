@@ -6,11 +6,13 @@
 //! instruction start while FLAG's interrupt is enabled).
 //!
 //! [`Bus::run_until`] is jennings' `System::run_until`: the C64 stops at its first
-//! instruction start at or after a watched line's change, the drives before theirs.
+//! instruction start at or after a watched line's change, the drives before theirs. A
+//! drive that stops at a watchpoint hit or a breakpoint flips its halt line, which every
+//! run watches while one is set, so the run ends there the same way.
 
 use jennings_core::{Core as Lagger, System, Wires};
 
-use crate::iec::{ACK_MASK, ATN, CLK, DATA, SRQ, STOP};
+use crate::iec::{self, ACK_MASK, ATN, CLK, DATA, SRQ, STOP};
 use crate::sys::Host;
 use crate::wire::Wire;
 use crate::Core;
@@ -22,6 +24,10 @@ pub struct Iec {
     srq: bool,
     /// The cycle SRQ was last looked at, None before the first look.
     srq_at: Option<u64>,
+    /// The halt lines of the drives with stops set, and which of them were low at the run's
+    /// start.
+    stops: u32,
+    base: u32,
 }
 
 // SAFETY: set only for the length of [`Bus::run`], on the thread running it.
@@ -40,6 +46,13 @@ impl Iec {
     #[inline(always)]
     pub fn started(&self, t: i64) -> bool {
         !self.wires().started(0, t as u64)
+    }
+
+    /// At an instruction start on cycle `t` the C64 stops at: whether a drive stopped
+    /// first, so the C64's own stops wait for the next run.
+    pub fn fenced(&self, t: i64) -> bool {
+        let w = self.wires();
+        self.stops != 0 && (w.low_at(w.tick_of(0, t as u64)) ^ self.base) & self.stops != 0
     }
 
     /// Drive the lines CIA 2 port A's pins `out` (`PRA | !DDRA`) hold low, on cycle `t`;
@@ -121,6 +134,19 @@ pub trait Peer: Send {
     /// Its canonical bytes for a digest: its whole state, the same for the same state;
     /// none for a peer that keeps no state of its own.
     fn canon(&mut self, _out: &mut Vec<u8>) {}
+    /// Whether it may stop a run (a drive's watchpoints and breakpoints), flipping its halt
+    /// line ([`iec::halt`]) where it stops.
+    fn stops(&self) -> bool {
+        false
+    }
+    /// Whether it stopped in the run in progress or the last.
+    fn stopped(&self) -> bool {
+        false
+    }
+    /// A run starts: nothing stopped yet.
+    fn begin_run(&mut self) {}
+    /// The run is over: the line a stop flipped is put back, its history with it.
+    fn end_run(&mut self) {}
 }
 
 /// The C64 as the system's leading core.
@@ -140,7 +166,7 @@ impl<H: Host> Lagger for Lead<'_, H> {
     }
 
     /// Run to the first instruction start at or after `until`, or until the wires stop the
-    /// C64 at an instruction start.
+    /// C64 at an instruction start; a jam or a failed hook stops it as a stop does.
     fn run(&mut self, until: u64, wires: &Wires) -> u64 {
         let core = &mut *self.core;
         let until = until as i64;
@@ -148,7 +174,7 @@ impl<H: Host> Lagger for Lead<'_, H> {
             let t = core.t;
             let target = until + core.boundary() as i64;
             core.run(self.h, target.max(t + 1));
-            if core.stop {
+            if core.stop || core.jammed || self.h.failed() {
                 let at = core.start() as u64;
                 if wires.started(0, at) {
                     wires.drive(0, STOP, wires.level(0, STOP, at), at);
@@ -171,7 +197,7 @@ impl<H: Host> Lagger for Lead<'_, H> {
 pub enum Until {
     /// A watched line changed.
     Changed,
-    /// A hook stopped the C64 at a decode.
+    /// A hook or a jam stopped the C64, or a drive stopped ([`Bus::run`]).
     Stopped,
     /// The C64 reached the limit.
     Limit,
@@ -346,21 +372,83 @@ impl Bus {
     /// Run `core` to its first instruction boundary at or after cycle `limit` (`t >= limit`
     /// there, see [`Core::boundary`]), or to the decode a hook stops it at, the peers to the
     /// same time.
+    ///
+    /// With stops set on a drive ([`Peer::stops`]) the run also ends where one stops: the
+    /// drive before the instruction it stopped at, every other drive before its first
+    /// instruction starting at or after that, and the C64 at its first instruction start
+    /// after it, its own stops there left for the next run.
     pub fn run<H: Host>(&mut self, core: &mut Core, h: &mut H, limit: i64) {
-        if core.boundary() && core.start() >= limit - 1 {
+        core.last_stop = None;
+        self.begin_run();
+        if core.boundary() && core.start() >= limit - 1 || core.jammed {
             return;
         }
+        let stops = self.stops();
+        if stops == 0 {
+            self.run_system(core, h, 0, limit);
+        } else if !self.settle(core, stops) {
+            self.run_system(core, h, stops, limit);
+        }
+        self.peers.iter_mut().for_each(|p| p.end_run());
+    }
+
+    fn run_system<H: Host>(&mut self, core: &mut Core, h: &mut H, stops: u32, limit: i64) {
         let end = (limit - 1).max(core.start() + 1) as u64;
         let end = self.wires.tick_of(0, end.min(1 << 44));
-        self.with_system(core, h, |sys| {
-            sys.run_until(1 << STOP, end);
+        self.with_system(core, h, stops, |sys| {
+            sys.run_until(1 << STOP | stops, end);
         });
+    }
+
+    fn begin_run(&mut self) {
+        self.peers.iter_mut().for_each(|p| p.begin_run());
+    }
+
+    /// The halt lines of the peers with stops set.
+    fn stops(&self) -> u32 {
+        self.peers
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.stops())
+            .fold(0, |m, (i, _)| m | 1 << iec::halt(i as u32))
+    }
+
+    /// Bring the peers behind the C64 (after a stop of one of them, or attached afresh) up
+    /// to its next instruction, in start order as a catch-up does, checking their stops:
+    /// whether one stopped, flipping a line of `stops`.
+    fn settle(&mut self, core: &Core, stops: u32) -> bool {
+        let w = &*self.wires;
+        let now = w.tick_of(0, core.start() as u64);
+        let v = w.version_of(stops);
+        let mut cores: Vec<Box<dyn Lagger + '_>> = self
+            .peers
+            .iter_mut()
+            .enumerate()
+            .map(|(i, p)| p.core(i as u32 + 1))
+            .collect();
+        loop {
+            let next = cores
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (w.tick_of(i + 1, c.cycles()), i))
+                .filter(|&(at, _)| at < now)
+                .min();
+            let Some((_, i)) = next else {
+                return false;
+            };
+            let c = cores[i].cycles();
+            cores[i].run(c + 1, w);
+            if w.version_of(stops) != v {
+                return true;
+            }
+        }
     }
 
     /// Run as [`Bus::run`] until the wired level of a line in `mask` changes from its level
     /// at the start, or the C64's next instruction starts on or after `limit`: whether it
-    /// changed, or a hook stopped the C64 first. The C64 stops at its first instruction
-    /// start at or after the change, each drive before its first instruction starting there.
+    /// changed, or a hook, a drive's stop ([`Bus::run`]) or a jam stopped it first. The C64
+    /// stops at its first instruction start at or after the change, each drive before its
+    /// first instruction starting there.
     pub fn run_until<H: Host>(
         &mut self,
         core: &mut Core,
@@ -368,17 +456,29 @@ impl Bus {
         mask: u32,
         limit: i64,
     ) -> Until {
+        core.last_stop = None;
+        self.begin_run();
         if core.start() >= limit {
             return Until::Limit;
+        }
+        if core.jammed {
+            return Until::Stopped;
+        }
+        let stops = self.stops();
+        if stops != 0 && self.settle(core, stops) {
+            self.peers.iter_mut().for_each(|p| p.end_run());
+            return Until::Stopped;
         }
         let end = self.wires.tick_of(0, (limit as u64).min(1 << 44));
         let stopped = |w: &Wires, core: &Core| w.level(0, STOP, core.start() as u64);
         let before = stopped(&self.wires, core);
         let mut fired = false;
-        self.with_system(core, h, |sys| {
-            fired = sys.run_until(mask | 1 << STOP, end).is_some();
+        self.with_system(core, h, stops, |sys| {
+            fired = sys.run_until(mask | 1 << STOP | stops, end).is_some();
         });
-        if stopped(&self.wires, core) != before {
+        let drive = self.peers.iter().any(|p| p.stopped());
+        self.peers.iter_mut().for_each(|p| p.end_run());
+        if stopped(&self.wires, core) != before || drive {
             Until::Stopped
         } else if fired {
             Until::Changed
@@ -391,14 +491,18 @@ impl Bus {
         &mut self,
         core: &mut Core,
         h: &mut H,
+        stops: u32,
         run: impl FnOnce(&mut System<'_>),
     ) {
         let out = core.s.cia[1].pa_pins();
+        let now = self.wires.tick_of(0, core.start() as u64);
         let mut iec = Iec {
             wires: &*self.wires,
             held: self.held,
             srq: self.srq,
             srq_at: self.srq_at,
+            stops,
+            base: self.wires.low_at(now) & stops,
         };
         iec.drive(out, core.t);
         if iec.srq_at.is_none() {

@@ -54,11 +54,14 @@ m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise fo
   first) or `"limit"`, `cycle` the C64's,
   `low` the lines held low. It is jennings' `System::run_until`: the C64 stops at its
   first instruction start at or after the change, and every drive before its first
-  instruction starting there. Drives on a C64 hold no private lines (below), so nothing but
-  the lines asked for stops it. `drive_wd(unit)` gives a 1581's WD1772 counters, or a
+  instruction starting there. Drives on a C64 hold no private lines but their halt lines
+  (below), so nothing but the lines asked for and a [drive stop](#drive-stops) (`"stopped"`)
+  stops it. `drive_wd(unit)` gives a 1581's WD1772 counters, or a
   1571's WD1770's (as `Drive.wd`).
 - `smc.DriveTracer(m, unit, table=None, sentinel=0xFFF0, sp0=None)` (`smc.DRIVES`; see
   [Drive smc trace](#drive-smc-trace)) traces that drive's CPU.
+- `drive_breakpoint(unit, addr)` and `drive_watchpoint(unit, lo, hi, ...)` stop a run at
+  that drive's CPU ([Drive stops](#drive-stops)).
 
 ### Drive smc trace
 
@@ -88,6 +91,66 @@ ranges, heights, fetches, accesses and entries mean what they mean there:
 `Machine.drive_smc_trace(unit, table, sentinel, sp0)`, `drive_smc_phase(unit, phase, sp0)`,
 `drive_smc_facts(unit)` (as `smc_trace_facts`), `drive_smc_armed(unit)` and
 `drive_smc_disarm(unit)` are its native calls.
+
+### Drive stops
+
+The C64's breakpoints and watchpoints ([native.md](native.md#watchpoints)), set on the CPU
+of the drive attached as `unit`. Each unit has its own, numbered apart from the C64's:
+
+```python
+b = m.drive_breakpoint(8, 0x0500)              # id; drive_clear_breakpoint(8, b)
+w = m.drive_watchpoint(8, 0x0510, 0x0510, "w", value=None, mask=0xFF, changed=False,
+                       dummy=True)             # as watchpoint(); drive_clear_watchpoint(8, w)
+m.drive_breakpoints(8), m.drive_watchpoints(8) # Breakpoint, Watchpoint lists
+m.run(limit)
+m.last_stop                                    # Stop(..., unit=8)
+m.pending_hits(8), m.pending_break(8), m.drop_hits(8)   # unit=None: the C64's
+```
+
+- A breakpoint stops the drive before the instruction at `addr`, `Stop.cycle` the cycle it
+  starts on in the drive's clock (`drive_cpu(unit)[6]`, counted from the machine's cycle
+  0). A watchpoint hit stops it after the instruction making
+  the access, before the next, `Stop.cycle` the access's bus cycle. Hits, the breakpoint
+  owed behind them, `pending_hits(unit)`, `pending_break(unit)` and `drop_hits(unit)`
+  behave as the C64's. `Stop.chip` names what the access reached, a name of
+  `machine.DRIVE_CHIPS` (`ram`, `via1`, `via2`, `cia`, `wd` for the 1571's WD1770 or the
+  1581's WD1772, `rom`, `open` for an address nothing decodes); `Stop.unit` is the unit
+  (`None` for the C64's stops).
+- A stop ends the run with the whole machine at one moment: with `tau` the time the drive
+  stopped at (its instruction start), the C64 stops at its first instruction start after
+  `tau`, `m.cycle - 1` its decode: `cycle(previous start) <= tau < cycle(m.cycle - 1)` on
+  the common clock, an interrupt sequence the C64 entered between them included. Every
+  other drive stands before its first instruction ordered after the stop: it starts after
+  `tau`, or at `tau` on a unit attached later. So the C64 is within one instruction (or
+  interrupt entry) of the stop, each other drive within one of its instructions.
+- Stops on the C64 and on drives come in time order: of the C64's stop (its decode) and a
+  drive's (its instruction start), the earlier ends the run; on a tie the C64's, then the
+  drives in attach order. The next run delivers the other at once if it is still due.
+- `run_until_lines` ends at a drive stop with `"stopped"`, its `cycle` `m.cycle - 1`.
+- A stop changes nothing the machine does: run on after a stop, with the stops cleared, the
+  machine reaches the same state (`digest()`) as one never stopped. Stops met never change
+  nothing at all.
+- `clone()` at a stop gives a machine that runs on as the original: it carries no
+  breakpoints, watchpoints or pending hits (as the C64's), only where each drive stopped,
+  so stops set again on the clone stop it where they stop the original. Clone with no hit
+  pending (`pending_hits(unit) == 0`) for the clone to replay every stop.
+- Setting or clearing a drive stop is refused (`RuntimeError`) from a hook while the machine
+  runs; the run fences on the stops set when it starts.
+
+How: a drive's run checks its stops at each instruction start (`Watchpoints::start`, as
+the C64's decode does), and steps its CPU through `WatchBus`, which reports each data
+access on its bus cycle (`jennings_core::device::access_offset`); the drive's chips report
+dummy accesses as they see them. A stop flips the drive's halt line (`iec::halt(slot)`) on
+its instruction start's cycle and ends the drive's catch-up; the bus run watches the halt
+lines of the drives with stops set as `run_until` watches lines, so the C64 stops at its
+first instruction start after the flip and every other drive is caught up to it, as for a
+line change. When the run ends the flip is taken back (`Wire::schedule`), so the wires keep
+no trace of it. A run starting with a drive behind the C64 (after its stop) first brings
+each drive up to the C64 an instruction at a time in start order, checking its stops
+(`Bus::settle`). The drives already run in lockstep with the C64, caught up at every C64
+instruction start, so stops add no catch-ups. With no stop set on any drive nothing
+changes: the drive's run loop without them (`Drive::run_with::<false>`) and the bus run
+watching the C64's STOP line alone are as before.
 
 ## Standalone
 
@@ -410,7 +473,8 @@ VIA1 PA1 (FSDIR) set lets the 6526's CNT and SP drive SRQ and DATA; with it clea
 rising edges shift DATA into the 6526.
 
 Lines 8-23 are each drive slot's private copies of its CLK, DATA and SRQ and its halt
-line (flipped at each halt), 24-27 each slot's `ACK` line and 28-30 a standalone host's copies of the CLK, DATA
+line (flipped at each standalone halt, and on a C64 at each [drive stop](#drive-stops) until
+the run ends), 24-27 each slot's `ACK` line and 28-30 a standalone host's copies of the CLK, DATA
 and SRQ it holds (`moses_core::iec`); nothing on the bus reads them.
 
 On the 1581 the 8520's port B drives DATA (PB1) and CLK (PB3) and reads DATA (PB0), CLK

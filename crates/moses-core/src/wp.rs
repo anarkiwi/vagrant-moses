@@ -220,6 +220,25 @@ impl Watchpoints {
             .map(|(cycle, pc)| Stop::Break { pc, cycle })
     }
 
+    /// The stop a CPU that runs whole instructions (a drive's) makes at its instruction
+    /// start at `pc` on cycle `t`: where it stopped before (`again`), as
+    /// [`Watchpoints::resume`]; else, as at a decode, the oldest hit waiting with a
+    /// breakpoint at `pc` owed behind it, or that breakpoint.
+    pub fn start(&mut self, t: i64, pc: u16, again: bool) -> Option<Stop> {
+        if again {
+            return self.resume(t, pc);
+        }
+        self.owed = None;
+        let hit = self.hits.pop_front();
+        if self.breaks_at(pc) {
+            if hit.is_none() {
+                return Some(Stop::Break { pc, cycle: t });
+            }
+            self.owed = Some((t, pc));
+        }
+        hit.map(Stop::Watch)
+    }
+
     /// The oldest breakpoint at `pc` whose stop is owed at the decode of `pc` fetched on
     /// cycle `fetch`.
     pub fn owed_at(&self, fetch: i64, pc: u16) -> Option<u32> {

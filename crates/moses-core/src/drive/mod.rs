@@ -14,6 +14,7 @@ pub mod hostprog;
 pub mod mech;
 pub mod standalone;
 pub mod via;
+mod watch;
 pub mod wd1770;
 pub mod wd1772;
 
@@ -30,12 +31,14 @@ use crate::frames::K_BRK;
 use crate::iec::{self, ATN, CLK, DATA, SRQ};
 use crate::trace::{Facts, Space, Tracer, PH_CALL};
 use crate::wire::{take_bytes, Wire};
+use crate::wp::{Stop as WpStop, Watchpoints};
 
 use cia6526::Cia;
 pub use faults::Fault;
 use faults::{FaultHooks, Faults};
 use mech::{Byte, Mech, Surface};
 use via::{Via, NEVER};
+pub use watch::CHIPS;
 use wd1770::{Wd, FORCE};
 pub use wd1772::{MfmDisk, WdConfig};
 
@@ -221,6 +224,8 @@ struct State {
     cia_out: u64,
     trace: Option<Box<Trace>>,
     faults: Faults,
+    /// The drive's watchpoints while a run checks them, else null.
+    wp: *mut Watchpoints,
 }
 
 /// A byte boundary: VIA2 CA1 pulses and, with SOE high, SO falls.
@@ -326,6 +331,7 @@ impl State {
             cia_out: NEVER,
             trace: None,
             faults: Faults::default(),
+            wp: std::ptr::null_mut(),
         };
         s.mech.wander = disk.wander;
         s.mech.index_fraction = disk.index_fraction;
@@ -828,10 +834,14 @@ impl State {
         };
         self.refresh();
         self.record(addr, v, t, flags, false);
+        if flags & DUMMY != 0 && !self.wp.is_null() {
+            self.dummy_hit(addr, v, None, t);
+        }
         v
     }
 
     fn write(&mut self, addr: u16, v: u8, t: u64, flags: u32) {
+        let dummy = (flags & DUMMY != 0 && !self.wp.is_null()).then(|| self.peek(addr, t));
         self.now = self.now.max(t);
         match self.decode(addr) {
             Region::Ram(a) => self.faults.write(self.mem(), a, v),
@@ -865,6 +875,9 @@ impl State {
         }
         self.refresh();
         self.record(addr, v, t, flags, true);
+        if dummy.is_some() {
+            self.dummy_hit(addr, v, dummy, t);
+        }
     }
 
     fn record(&mut self, addr: u16, v: u8, t: u64, flags: u32, write: bool) {
@@ -1122,6 +1135,12 @@ pub struct Drive {
     /// The media versions (the mechanism's, the WD1772's) and the hash of the tracks at them.
     media_hash: Option<((u64, u64), u128)>,
     smc: Option<Box<Smc>>,
+    /// Its watchpoints and breakpoints (docs/drives.md, Stops).
+    wp: Option<Box<Watchpoints>>,
+    /// The watchpoint hit or breakpoint its CPU stopped at in the last bus run, if any.
+    pub last_stop: Option<WpStop>,
+    /// The instruction start (cycle, pc) it last stopped at, until it runs that instruction.
+    parked: Option<(u64, u16)>,
 }
 
 // SAFETY: the memory and state the raw pointers own move with the drive and are reached
@@ -1278,6 +1297,9 @@ impl Drive {
             rom_hash: crate::digest::hash(rom),
             media_hash: None,
             smc: None,
+            wp: None,
+            last_stop: None,
+            parked: None,
         })
     }
 
@@ -1739,6 +1761,32 @@ impl Drive {
         Some(s.tracer.facts())
     }
 
+    /// Its watchpoints and breakpoints, if any were set.
+    pub fn wp(&self) -> Option<&Watchpoints> {
+        self.wp.as_deref()
+    }
+
+    /// Its watchpoints and breakpoints, none set at first.
+    pub fn wp_mut(&mut self) -> &mut Watchpoints {
+        self.wp.get_or_insert_with(Box::default)
+    }
+
+    /// Whether a watchpoint or breakpoint is set on it.
+    pub fn stops(&self) -> bool {
+        self.wp.as_deref().is_some_and(Watchpoints::any)
+    }
+
+    /// The breakpoint whose stop is owed at the instruction start the CPU stands at,
+    /// delivered by a run after the hits waiting there.
+    pub fn pending_break(&self) -> Option<u32> {
+        if self.halted {
+            return None;
+        }
+        self.wp
+            .as_deref()?
+            .owed_at(self.cpu.cycles as i64, self.cpu.pc)
+    }
+
     /// The disk as it now is: the tracks given and those written.
     pub fn disk(&self) -> Disk {
         let m = &self.st().mech;
@@ -1872,6 +1920,7 @@ impl Drive {
         if let Some((_, h)) = self.media_hash.filter(|&(at, _)| at == v) {
             d.media_hash = Some((d.media_version(), h));
         }
+        d.parked = self.parked;
         Ok(d)
     }
 
@@ -1989,6 +2038,24 @@ impl Peer for Drive {
         self
     }
 
+    fn stops(&self) -> bool {
+        Drive::stops(self)
+    }
+
+    fn stopped(&self) -> bool {
+        self.last_stop.is_some()
+    }
+
+    fn begin_run(&mut self) {
+        self.last_stop = None;
+    }
+
+    fn end_run(&mut self) {
+        if let (Some(_), Some((t, _))) = (&self.last_stop, self.parked) {
+            self.st_mut().undo_stop(t);
+        }
+    }
+
     fn fork(&mut self) -> Result<Box<dyn Peer>, String> {
         Ok(Box::new(Drive::fork(self)?))
     }
@@ -2013,6 +2080,17 @@ pub struct DriveCore<'a> {
 
 impl DriveCore<'_> {
     fn run_loop(&mut self, until: u64, wires: Option<&Wires>) -> u64 {
+        if self.d.stops() {
+            self.run_with::<true>(until, wires)
+        } else {
+            self.run_with::<false>(until, wires)
+        }
+    }
+
+    /// Run whole instructions while the next starts before `until` and the wires allow it;
+    /// with `WATCH`, checking its watchpoints and breakpoints and stopping at an instruction
+    /// start for a hit or a breakpoint.
+    fn run_with<const WATCH: bool>(&mut self, until: u64, wires: Option<&Wires>) -> u64 {
         let d = &mut *self.d;
         let st = d.st;
         // SAFETY: the state is not otherwise borrowed while the drive runs.
@@ -2025,6 +2103,19 @@ impl DriveCore<'_> {
         let mut dev = DevBus::new(&mut bus, &mut d.machine);
         let cpu = &mut d.cpu;
         let mut smc = d.smc.as_deref_mut();
+        let wp: *mut Watchpoints = match d.wp.as_deref_mut() {
+            Some(w) if WATCH => w,
+            _ => std::ptr::null_mut(),
+        };
+        let probe = watch::Probe {
+            mem,
+            st,
+            ram: &d.ram[..],
+        };
+        if WATCH {
+            // SAFETY: between instructions nothing else holds the state.
+            unsafe { (*st).wp = wp };
+        }
         while cpu.cycles < until {
             if let Some(w) = wires {
                 // SAFETY: between instructions nothing else holds the state.
@@ -2036,6 +2127,18 @@ impl DriveCore<'_> {
             if d.halted {
                 cpu.cycles += 1;
                 continue;
+            }
+            if WATCH {
+                let at = (cpu.cycles, cpu.pc);
+                // SAFETY: the drive's watchpoints, which only this run reaches.
+                let stop = unsafe { (*wp).start(at.0 as i64, at.1, d.parked == Some(at)) };
+                if let Some(stop) = stop {
+                    (d.last_stop, d.parked) = (Some(stop), Some(at));
+                    // SAFETY: between instructions nothing else holds the state.
+                    unsafe { (*st).drive_stop(at.0) };
+                    break;
+                }
+                d.parked = None;
             }
             if tracing {
                 // SAFETY: between instructions nothing else holds the state.
@@ -2050,7 +2153,16 @@ impl DriveCore<'_> {
                 .map(|s| smc_decode(s, mem, unsafe { &*st }, cpu));
             // SAFETY: between instructions nothing else holds the state.
             unsafe { (*st).pc = cpu.pc as i64 };
-            cpu.step(&mut dev);
+            if WATCH {
+                cpu.step(&mut watch::WatchBus {
+                    inner: &mut dev,
+                    w: wp,
+                    cpu: std::ptr::null(),
+                    probe,
+                });
+            } else {
+                cpu.step(&mut dev);
+            }
             if let (Some(op), Some(s)) = (op, smc.as_deref_mut()) {
                 smc_entered(s, op, cpu);
             }
@@ -2064,6 +2176,7 @@ impl DriveCore<'_> {
         // SAFETY: the run is over.
         unsafe {
             (*st).pc = -1;
+            (*st).wp = std::ptr::null_mut();
             (*st).flush(cpu.cycles.saturating_sub(1));
         }
         cpu.cycles

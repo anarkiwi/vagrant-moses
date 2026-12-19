@@ -116,7 +116,9 @@ class Stop(NamedTuple):
     """What the last run stopped at (native ``Machine.last_stop``, ``docs/native.md``,
     Watchpoints): a watchpoint hit (``reason`` ``"watch"``), its access and the watchpoints
     it met; or a breakpoint (``"break"``), its ``pc`` and opcode fetch ``cycle``, the rest
-    ``None``, ``False`` or ``()``."""
+    ``None``, ``False`` or ``()``. ``unit`` is the drive whose CPU stopped
+    (``docs/drives.md``, Stops), its ``cycle`` that CPU's and ``chip`` a name of
+    ``DRIVE_CHIPS``; ``None`` for the C64's."""
 
     reason: str
     pc: int
@@ -129,6 +131,11 @@ class Stop(NamedTuple):
     targets: Tuple[int, ...] = ()
     write: bool = False
     chip: Optional[str] = None
+    unit: Optional[int] = None
+
+
+DRIVE_CHIPS = ("ram", "via1", "via2", "cia", "wd", "rom", "open")
+"""The chips a drive's ``Stop.chip`` names (``moses_core::drive::CHIPS``)."""
 
 
 class Copy(NamedTuple):
@@ -955,16 +962,27 @@ class Machine(Bus, Inputs):
         """None set: breakpoints are native only."""
         return []
 
-    def pending_hits(self) -> int:
+    def pending_hits(self, unit: Optional[int] = None) -> int:
         """None waiting: watchpoints are native only."""
+        del unit
         return 0
 
-    def pending_break(self) -> Optional[int]:
+    def pending_break(self, unit: Optional[int] = None) -> Optional[int]:
         """None owed: breakpoints are native only."""
+        del unit
         return None
 
-    def drop_hits(self) -> None:
+    def drop_hits(self, unit: Optional[int] = None) -> None:
         """Nothing to drop: watchpoints are native only."""
+        del unit
+
+    def drive_watchpoint(self, *_args, **_kwargs):
+        """Disk drives run on the native machine only (``docs/drives.md``, Stops)."""
+        raise NotImplementedError("disk drives need the native backend")
+
+    def drive_breakpoint(self, *_args, **_kwargs):
+        """Disk drives run on the native machine only (``docs/drives.md``, Stops)."""
+        raise NotImplementedError("disk drives need the native backend")
 
     @property
     def last_stop(self) -> Optional[Stop]:
@@ -998,6 +1016,7 @@ __all__ = [
     "BRK_ENTRIES",
     "Breakpoint",
     "Copy",
+    "DRIVE_CHIPS",
     "FETCHES",
     "Machine",
     "SOURCES",
