@@ -5,6 +5,7 @@ use std::cell::{RefCell, RefMut};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use moses_core::drive::hostprog::{self, HostOpts, HostRun, HostStop, Op};
 use moses_core::drive::standalone::{Standalone, TICKS_US};
 use moses_core::drive::wd1772::{self, MfmDisk};
 use moses_core::drive::{Disk, Drive as Inner, DriveModel, Fault, Stop, Track, WdConfig};
@@ -47,6 +48,97 @@ pub fn model_of(name: &str) -> PyResult<DriveModel> {
 }
 
 /// A drive on a standalone bus: the bus, shared with the drives joined to it, and its place.
+/// Where a host program stands (`Drive.run_host`), to read or resume from.
+#[pyclass(module = "vagrant_moses._core", name = "HostState", unsendable)]
+#[derive(Clone)]
+pub struct HostState {
+    run: HostRun,
+    clock_hz: u64,
+}
+
+#[pymethods]
+impl HostState {
+    #[getter]
+    fn data<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let bytes: Vec<u8> = self.run.data.iter().map(|&w| w as u8).collect();
+        PyBytes::new(py, &bytes)
+    }
+
+    #[getter]
+    fn words(&self) -> Vec<u16> {
+        self.run.data.clone()
+    }
+
+    #[getter]
+    fn stamps(&self) -> Vec<u64> {
+        self.run.stamps.clone()
+    }
+
+    #[getter]
+    fn pc(&self) -> usize {
+        self.run.pc
+    }
+
+    #[getter]
+    fn acc(&self) -> u32 {
+        self.run.acc
+    }
+
+    #[getter]
+    fn cut_ops(&self) -> u64 {
+        self.run.cut_ops
+    }
+
+    #[getter]
+    fn held(&self) -> u32 {
+        self.run.held
+    }
+
+    #[getter]
+    fn mark(&self) -> i64 {
+        self.run.mark
+    }
+
+    #[getter]
+    fn h(&self) -> i64 {
+        self.run.h
+    }
+
+    #[getter]
+    fn polls(&self) -> u32 {
+        self.run.polls
+    }
+
+    #[getter]
+    fn h_us(&self) -> f64 {
+        self.run.tick(self.run.h, self.clock_hz) as f64 / TICKS_US
+    }
+
+    #[getter]
+    fn mark_us(&self) -> f64 {
+        self.run.tick(self.run.mark, self.clock_hz) as f64 / TICKS_US
+    }
+
+    #[getter]
+    fn releases(&self) -> Vec<u32> {
+        self.run.releases.to_vec()
+    }
+}
+
+fn host_stop(s: HostStop) -> &'static str {
+    match s {
+        HostStop::Done => "done",
+        HostStop::Halted => "halted",
+        HostStop::Budget => "budget",
+        HostStop::Cut => "cut",
+        HostStop::Limit => "limit",
+        HostStop::Timeout => "timeout",
+        HostStop::Late => "late",
+        HostStop::Expect => "expect",
+        HostStop::Match => "match",
+    }
+}
+
 #[pyclass(module = "vagrant_moses._core", name = "Drive", unsendable)]
 pub struct Drive {
     s: Rc<RefCell<Option<Standalone>>>,
@@ -404,6 +496,78 @@ impl Drive {
         Ok((stop_name(why), cycle, now, at as f64 / TICKS_US))
     }
 
+    /// Run the host program `ops` (`(op, a, b, c, d)` each, `vagrant_moses.hostprog`)
+    /// until `n` bytes are done, every drive of the bus running, this one leading:
+    /// `(reason, state, host_low, cycle)`: the lines the host holds at the end, `follow`
+    /// included, and this drive's cycle count. `resume` continues a state a limit stopped;
+    /// `after` starts this program at another's time and lines; else `at_us` (None: now)
+    /// is its origin, `"late"` if behind now.
+    #[pyo3(signature = (ops, n, data, budget, limit, cut, follow, stamps, clock_hz, sync, resume=None, after=None, at_us=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn run_host(
+        &mut self,
+        ops: Vec<(u8, u32, u32, u32, u32)>,
+        n: usize,
+        data: Option<Vec<u8>>,
+        budget: u64,
+        limit: u64,
+        cut: Option<(usize, u64)>,
+        follow: Vec<(u32, u32)>,
+        stamps: bool,
+        clock_hz: u64,
+        sync: u64,
+        resume: Option<PyRef<'_, HostState>>,
+        after: Option<PyRef<'_, HostState>>,
+        at_us: Option<f64>,
+    ) -> PyResult<(&'static str, HostState, u32, u64)> {
+        let at = at_us.map(tick_of).transpose()?;
+        if let Some(&(op, ..)) = ops.iter().find(|o| o.0 > hostprog::STOP) {
+            return Err(PyValueError::new_err(format!("no op {op}")));
+        }
+        if clock_hz == 0 {
+            return Err(PyValueError::new_err("a clock of 0 Hz"));
+        }
+        let ops: Vec<Op> = ops
+            .into_iter()
+            .map(|(op, a, b, c, d)| Op { op, a, b, c, d })
+            .collect();
+        let mut bus = self.bus();
+        let mut watch: Vec<usize> = (0..bus.drives.len()).collect();
+        watch.swap(0, self.i);
+        let lines = (1 << moses_core::drive::IEC_LINES) - 1;
+        let mut run = match (resume, after) {
+            (Some(_), Some(_)) => {
+                return Err(PyValueError::new_err("resume or after, not both"));
+            }
+            (Some(r), None) => r.run.clone(),
+            (None, Some(r)) => r.run.after(),
+            (None, None) => {
+                let now = bus.now();
+                let run = HostRun::new(at.unwrap_or(now), bus.host_low(now) & lines);
+                if at.is_some_and(|t| t < now) {
+                    let cycle = bus.drives[self.i].cpu().cycles;
+                    let low = bus.host_low(now) & lines;
+                    return Ok(("late", HostState { run, clock_hz }, low, cycle));
+                }
+                run
+            }
+        };
+        let opts = HostOpts {
+            budget,
+            limit,
+            cut,
+            follow,
+            stamps,
+            clock_hz,
+            sync,
+        };
+        let why = hostprog::run(&mut bus, &watch, &ops, n, data.as_deref(), &opts, &mut run);
+        let at = bus.now().max(run.tick(run.h, clock_hz));
+        let low = bus.host_low(at) & lines;
+        let cycle = bus.drives[self.i].cpu().cycles;
+        Ok((host_stop(why), HostState { run, clock_hz }, low, cycle))
+    }
+
     /// The time from which nothing already on the wires can change a line, in
     /// microseconds: no earlier than now.
     #[getter]
@@ -588,15 +752,7 @@ impl Drive {
         let at = at_us.map(tick_of).transpose()?;
         let mut s = self.bus();
         let at = at.unwrap_or_else(|| s.tick(self.i));
-        let mut m = low ^ s.host_low(at);
-        while m != 0 {
-            let line = m.trailing_zeros();
-            if line >= lines {
-                break;
-            }
-            s.set_line(line, low >> line & 1 != 0, Some(at));
-            m &= m - 1;
-        }
+        s.set_host_low(low, Some(at));
         Ok(())
     }
 
@@ -878,6 +1034,7 @@ fn wd1772_constants(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Drive>()?;
+    m.add_class::<HostState>()?;
     m.add(
         "RPM",
         (

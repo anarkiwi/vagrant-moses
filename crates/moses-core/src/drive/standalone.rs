@@ -151,7 +151,7 @@ impl Standalone {
     }
 
     /// The tick drive `i`'s cycle `cycles` starts on, as far as ticks reach.
-    fn tick_at(&self, i: usize, cycles: u64) -> u64 {
+    pub(crate) fn tick_at(&self, i: usize, cycles: u64) -> u64 {
         self.wires.tick_of(i, cycles.min(FOREVER))
     }
 
@@ -168,7 +168,7 @@ impl Standalone {
     /// Run every drive to its first instruction boundary at or after tick `limit`, or until
     /// a line in `mask` changes: the tick of the change. A change the run went past, as
     /// when an instruction that starts before `limit` makes it after `limit`, counts.
-    fn run_ticks(&mut self, mask: u32, limit: u64) -> Option<u64> {
+    pub(crate) fn run_ticks(&mut self, mask: u32, limit: u64) -> Option<u64> {
         if self.now() >= limit && mask == 0 {
             return None;
         }
@@ -269,6 +269,18 @@ impl Standalone {
     /// more than [`LAG_TICKS`] past it. Whether a watched line changed, and whether
     /// `until` stopped it.
     fn run_fenced(&mut self, bits: u32, end: u64, until: u64) -> (bool, bool) {
+        self.run_fenced_lag(bits, end, until, true)
+    }
+
+    /// Run every drive to tick `end` or, the leader exactly, to its last instruction
+    /// boundary from which the next instruction's last cycle reaches the wires before tick
+    /// `until`, the others catching up with it, each to its first boundary at or after
+    /// it: whether `until` stopped it first.
+    pub(crate) fn fence_leader(&mut self, end: u64, until: u64) -> bool {
+        self.run_fenced_lag(0, end, until, false).1
+    }
+
+    fn run_fenced_lag(&mut self, bits: u32, end: u64, until: u64, lag: bool) -> (bool, bool) {
         let early = until.saturating_sub(UNTIL_MARGIN).min(end);
         if self.now() < early && self.run_ticks(bits, early).is_some() {
             return (true, false);
@@ -282,7 +294,7 @@ impl Standalone {
             let next = self.tick_at(0, c + span);
             let lagging = (1..self.drives.len()).any(|i| self.tick(i) < next);
             if self.wires.access_tick(0, c + span - 1) >= until
-                || lagging && next + LAG_TICKS > until
+                || lag && lagging && next + LAG_TICKS > until
             {
                 return (false, true);
             }
@@ -379,6 +391,18 @@ impl Standalone {
             m &= m - 1;
         }
         self.trace_host(at);
+    }
+
+    /// The host holds exactly the lines in `low` low from tick `at` (None: now), one bit
+    /// per line below [`IEC_LINES`].
+    pub fn set_host_low(&mut self, low: u32, at: Option<u64>) {
+        let at = at.unwrap_or_else(|| self.now());
+        let mut m = (low ^ self.host_low(at)) & IEC_MASK;
+        while m != 0 {
+            let line = m.trailing_zeros();
+            self.set_line(line, low >> line & 1 != 0, Some(at));
+            m &= m - 1;
+        }
     }
 
     /// Replace the host's changes after tick `after` (None: every change) with `changes`,

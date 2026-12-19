@@ -114,6 +114,7 @@ bus.run_until("data")             # until any drive changes a line it drives
   is `run_until` returning `(reason, cycle, low)`, `lines_low` is `lines` and
   `set_host_low(low, at_us=None)` holds exactly `low` and releases the rest. `Drives`
   has all three.
+- `lines_low_at(at_us)` is `lines_at` as an int mask of the lines low (`Drives` has both).
 - `wait_low(mask, low, limit=1 << 62, until_us=None)` runs every drive on the bus until
   the lines in `mask` read `low` held low as the drive sees them, rise included, and
   returns `(reason, cycle, lines low, at_us)`: `"reached"`, `"halted"`, `"limit"` or
@@ -230,6 +231,72 @@ they keep their jitter and share the first's rise time unless `rise_us` is given
 `set_lines`, `schedule_lines`, `lines`, `host_lines`, `now_us`, `rise_us` and
 `save/load` act on the bus; each `Drive` still runs alone (`run` in its own cycles, the
 others to the same time; `run_until` watching only it).
+
+### Host programs
+
+`run_host(ops, n, data=None, *, budget, limit, cut, follow, stamps, clock_hz, sync,
+resume, after)` on `Drive` (leading) and `Drives` runs an adapter's timed loop natively:
+`ops`, one byte's operations (`(op, a, b, c, d)` rows, missing operands 0, or a
+`vagrant_moses.hostprog.OP_DTYPE` array), runs `n` times in one call. It knows no
+protocol; xumer's loop tables (fixed offsets from each detection, polled waits) are
+written in it directly.
+
+Time is counted in whole adapter clocks (`clock_hz`, 16 MHz by default) from the
+transfer's origin, the host's time at its first call. The host keeps `mark`, the last
+detection (t = 0), and `h`, its own time. A clock becomes a wire tick (ns) only where it is
+used, rounded to the nearest, so strides never drift. Every read (a poll, `GET`,
+`EXPECT`) sees the bus as it was `sync` clocks before its instant: an edge is first seen by
+the first poll at or after the edge plus `sync`. Before an output or a read, the drives
+run up to its instant, the first drive of the bus stopping before any instruction that
+would reach the wires at or after it (the others catch up with it).
+
+Before each byte the accumulator is `data[i]` (0 without `data`); after its last op its low
+byte is the byte received. Masks are `LINES` bits; a line held low reads 1.
+
+| Op | `a` | `b` | `c` | `d` | Meaning |
+|---|---|---|---|---|---|
+| `WAIT` | mask \| low << 8 | first | period | polls \| `CONT` | poll at `mark + first`, then every `period` clocks, until the lines in mask read `low` held low; that poll becomes `mark` and `h`. At most `polls` polls (0: no bound), else `"timeout"`. With `CONT` the last wait's grid and count go on (`first` unused): "released, then asserted" is two rows |
+| `AT` | clocks | | | | `h = mark + a`; earlier than `h` is `"late"` |
+| `MARK` | clocks | 0 or 1 | | | 0: `mark += a`, a byte's stride; 1: `mark = h + a` |
+| `OUT` | lines held | lines released | | | one output at `h` |
+| `PUT` | line mask | `bit \| inv << 8` | | | at `h`, hold the line iff bit `bit` of the accumulator xor `inv`, else release it; one output |
+| `GET` | line mask | bit | | | sample the lines (any held low: 1) into bit `bit` |
+| `EXPECT` | mask \| low << 8 | | | | `"expect"` unless the lines read so |
+| `IDLE` | cycles | | | | run the drives `a` of the leader's cycles; nothing when all are halted |
+| `STOP` | mask | value | value | value | if the accumulator masked is a value, the byte ends here, complete, and the call stops with `"match"` |
+
+`hostprog.wait(mask, low, first, period, polls, cont)`, `hostprog.expect(mask, low)` and
+`hostprog.stop(mask, *values)` build the rows that pack operands. The accumulator keeps 16
+bits: `data` holds each byte's low 8, `words` (uint16) all 16, for a flag sampled beside
+a byte.
+
+Between polls the drives run natively until a line of the mask changes; the polls they
+passed are read from the wires. A wait's drives may so finish the instruction in which the
+change came: an output placed before its end lands at its time on the wires, after that
+instruction's own accesses.
+
+The result (`HostResult`) has `why`: `"done"`; `"halted"` (an unbounded wait cannot be met,
+every drive halted); `"budget"` (one wait ran more than `budget` of the leader's cycles);
+`"cut"`; `"timeout"`; `"late"`; `"expect"`; `"match"` (a `STOP`, its byte done); or `"limit"` (`limit` of the leader's cycles ran
+in this call: pass the result as `resume` to go on). It also has `data` (the bytes
+completed, `done` their count), `host_low` (the lines the host holds at the end),
+`releases` (per line, times the host released it), `cycle` (the leader's), `h_us` and
+`mark_us`, and `stamps` (the leader's cycle as each byte completed, with `stamps=True`).
+`state` has `pc` (the op a stop was at), `mark`, `h` and `polls` in clocks.
+
+- `after=result` starts this table at that result's time, mark and held lines: a header
+  call (go, the SYNC wait, found) then the burst's body, or SYNC slices looped from Python.
+  `resume` and `after` exclude each other. Without either, `at_us` (default: now) is the
+  origin; one behind now returns `"late"` at once.
+- `cut=(byte, outputs)`: from the start of that byte of the transfer (0: armed from the first
+  op), `outputs` more outputs are made and the next is not; `cut_ops` counts those made.
+- `follow=[(when, then), ...]`: whenever the host holds a line of `when`, it also holds
+  `then` (an idle peer answering ATN with DATA). `host_low` includes them.
+
+One call replaces a host loop's crossings into the native drives, several per byte, with one
+per burst. `tests/hostref.py` steps the same tables poll by poll over `run_until`,
+`set_host_low` and `lines_low_at`; the drives run the same instructions and accesses under
+both.
 
 ## Rust
 

@@ -15,7 +15,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from . import roms
+from . import hostprog, roms
 from .iec import LINES
 
 try:
@@ -374,8 +374,11 @@ class Drive:  # pylint: disable=too-many-public-methods
     def lines_at(self, at_us: float) -> Dict[str, bool]:
         """The bus levels at ``at_us``, rise included, as the wires know them now, with
         the serial port changes before ``at_us`` that the run has not reached yet."""
-        low = self._core.bus_low_at(float(at_us))
-        return {name: not v for name, v in _named(low).items()}
+        return {name: not v for name, v in _named(self.lines_low_at(at_us)).items()}
+
+    def lines_low_at(self, at_us: float) -> int:
+        """:meth:`lines_at` as the int mask of the lines low, one bit per :data:`LINES`."""
+        return self._core.bus_low_at(float(at_us))
 
     @property
     def rise_us(self) -> float:
@@ -439,6 +442,12 @@ class Drive:  # pylint: disable=too-many-public-methods
         host change or a rise brings is read at its time, the drive stopped before it as
         ``until_us`` stops it, so ``at_us`` may be past :attr:`now_us`."""
         return self._core.wait_low(mask, low, limit, until_us)
+
+    def run_host(self, ops, n: int, data=None, **kw) -> "hostprog.HostResult":
+        """Run the host program ``ops`` (:mod:`vagrant_moses.hostprog`) for ``n`` bytes,
+        every drive on the bus running, this one leading; keyword options as
+        :func:`vagrant_moses.hostprog.run`."""
+        return hostprog.run(self._core, ops, n, data, **kw)
 
     @property
     def settled_us(self) -> float:
@@ -687,10 +696,22 @@ class Drives:
         the leader's."""
         return self.drives[0].wait_low(mask, low, limit, until_us)
 
+    def run_host(self, ops, n: int, data=None, **kw) -> "hostprog.HostResult":
+        """:meth:`Drive.run_host`, the first drive leading."""
+        return self.drives[0].run_host(ops, n, data, **kw)
+
     @property
     def settled_us(self) -> float:
         """:attr:`Drive.settled_us` of the shared bus."""
         return self.drives[0].settled_us
+
+    def lines_at(self, at_us: float) -> Dict[str, bool]:
+        """:meth:`Drive.lines_at` of the shared bus."""
+        return self.drives[0].lines_at(at_us)
+
+    def lines_low_at(self, at_us: float) -> int:
+        """:meth:`Drive.lines_low_at` of the shared bus."""
+        return self.drives[0].lines_low_at(at_us)
 
     @property
     def lines_low(self) -> int:

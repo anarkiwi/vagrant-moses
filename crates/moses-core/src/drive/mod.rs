@@ -10,6 +10,7 @@
 
 pub mod cia6526;
 pub mod faults;
+pub mod hostprog;
 pub mod mech;
 pub mod standalone;
 pub mod via;
