@@ -22,8 +22,8 @@ from .sector import (
     HEADER_ID,
     SectorError,
     _read_errors,
-    _windows,
     decode_track,
+    windows,
 )
 
 SIDE1_TRACK_BASE = 35
@@ -122,8 +122,8 @@ def _sectors(bits, starts, lengths, where, disk_id):
     nxt = np.roll(np.arange(len(ends)), -1)
     region = (starts[nxt] - ends) % n
     region[region == 0] = n - lengths[region == 0]
-    hdr, hvalid = decode_bits(_windows(bits, ends, 8 * HEADER_GCR_BYTES))
-    blk, bvalid = decode_bits(_windows(bits, ends, 8 * DATA_GCR_BYTES))
+    hdr, hvalid = decode_bits(windows(bits, ends, 8 * HEADER_GCR_BYTES))
+    blk, bvalid = decode_bits(windows(bits, ends, 8 * DATA_GCR_BYTES))
     is_hdr = (hdr[:, 0] == HEADER_ID) & hvalid[:, 0]
     err = _read_errors(hdr, hvalid, blk[nxt], bvalid[nxt], is_hdr[nxt], disk_id)
     rows = np.flatnonzero(is_hdr)

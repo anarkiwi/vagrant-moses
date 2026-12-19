@@ -58,6 +58,9 @@ Issues = "https://github.com/anarkiwi/vagrant-moses/issues"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"vagrant_moses.images" = ["thresholds.json"]
+
 [tool.pytest.ini_options]
 minversion = "7.0"
 testpaths = ["tests"]

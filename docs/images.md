@@ -183,6 +183,140 @@ sectors expected ok bad_id bad_data no_data no_id duplicates missing foreign odd
 deleted odd_gap weak`) and `MFM_SECTOR_DTYPE` records (`mfm.SECTOR_DTYPE` with
 `cylinder` and `head`).
 
+## Track classification
+
+Three modules classify captured GCR tracks: `faults` finds decode failures, `regions`
+splits a revolution into intervals and `diskmap` classifies the intervals of every
+revolution of every track. They work on 0/1 bit arrays and byte-ready captures
+(`capture.ByteCapture`). Measuring an image and judging whole-track scenarios are
+left to the caller.
+
+**Faults** (`faults`). `gcr_faults(bits)` returns the decode failures of one
+sync-framed stream. `stream_faults(streams)` fits several streams as one capture.
+`capture_faults(capture, cycle=None)` covers every segment of a byte-ready capture.
+Each returns a `FAULT_DTYPE` array:
+
+| field | meaning |
+|---|---|
+| `segment` | the stream or segment the fault is in |
+| `bit` | bit offset of the fault in that segment |
+| `width` | width of the fault in bits |
+| `shift` | bits lost (negative: gained), modulo 5 in `[-2, 2]` unless `exact` |
+| `resynced` | decoding resumed after the fault |
+| `exact` | `shift` was measured exactly |
+| `kind` | `FaultKind` (below) |
+| `byte` | buffer offset of the fault (`capture_faults` only) |
+
+A hidden Markov model tracks the 5-bit code phase. A clean slot must hold a legal
+code at its phase. A burst may hold anything, and decoding may resume after it at
+another phase. Viterbi training fits the model (`code_valid(bits)` flags the legal
+codes). Given a segmented `cycle`, a fault that is alone in its segment is measured
+exactly against a clean copy of that segment one period away.
+
+| `FaultKind` | meaning |
+|---|---|
+| `CORRUPT` | no shift |
+| `SLIP` | one bit, or an exact shift other than 0 or ±8 |
+| `BYTE` | exactly ±8 bits: a byte lost or gained |
+| `AMBIGUOUS` | ±2 bits modulo 5 not measured exactly, or no resynchronisation |
+
+**Intervals** (`regions`). `parse(bits) -> Revolution` splits one circular revolution
+into the following:
+
+- syncs (`sync_start`, `sync_len`)
+- the block after each sync, by its first GCR byte (`Block` HEADER, DATA or OTHER;
+  `block_kind`, `seg_len`, `hdr`, `valid`)
+- data block checksums (`data`: a `DataBlocks`)
+- the gap after each block's nominal width (`gaps`: a `Gaps`, with its bytes)
+- runs of three or more zero cells (`zero_start`, `zero_len`)
+
+`Revolution.killer` is true when one sync covers the whole revolution.
+`Revolution.blocks` returns its `Blocks`. `gap_classes()` gives each gap's dominant
+byte rotation class (`ROTATION_CLASS`).
+
+Helpers:
+
+- `ranges`, `chains`, `longest_chain`: interval arithmetic.
+- `canonical(bits)`, `canonical_keep`: cut every sync to 10 ones, so captures that
+  frame syncs differently compare equal.
+- `agreement(ref, bits)`: FFT alignment, returning the agreeing fraction, z above
+  chance, lag and mismatch mask.
+- `windows`, `headers_ok`, `block_kinds`, `nominal_widths`.
+
+`pair_blocks(a, b)` pairs the blocks of `a` with the blocks of one revolution `b`;
+`a` may span several turns. It sweeps the rotation exactly, keeping the one where
+blocks differ least from their nearest block. Blocks then pair as mutual nearest by
+canonical position. The offset follows each pair, so sync-length error that builds
+up around a revolution does not shift the pairing.
+
+**Disk map** (`diskmap`). `classify(rev, key, disk_id, thr, read=True)` returns the
+regions of one parsed revolution as `REGION_DTYPE` rows. Faults are located in reads
+only (`read=False` for one-revolution images). `align(ref, rev) -> Alignment` maps
+positions between two revolutions by their paired blocks. It compares each pair bit
+by bit over the narrower nominal width, so gaps and write splices are not compared.
+Revolutions without syncs are compared whole. `stability(regs, nrev, n)` sets
+`Stability`:
+
+| value | meaning |
+|---|---|
+| INTRINSIC | every revolution has a region of the same kind overlapping it |
+| UNSTABLE | some revolutions lack it, or a disagreement overlaps it |
+| TRANSIENT | over a framing shift of its own read |
+| UNCONFIRMED | one revolution only |
+
+`disk_map(image, captures=None, bins=2048, thresholds=None, progress=False, *,
+measure, scenarios) -> DiskMap` maps a whole image. Its arguments:
+
+- `image`: has `kind` (a format name; `LINEAR_KINDS` are byte-ready reads) and
+  `tracks`, a list of captures per track key. Each capture has `bits`, `zone`,
+  `circular`, `index`, `revolutions` and `framed` (a `ByteCapture` or None).
+- `measure(image)`: returns `rows` (one per sorted key, with at least `kind`,
+  `halftrack` and `rev_len`), `best` (per key: the surveyed capture, its revolution
+  and its `cycle.Cycle`), `parsed` (per key: `parse` of that revolution) and `ids`
+  (the disk ID first, -1 if none).
+- `scenarios(rows, linear, thr)`: returns boolean masks over `rows` for each
+  `TRACK_SCENARIOS` name and for `half_track_crosstalk`.
+
+nybulah's `survey.measure_image` and `scenarios.track_scenarios` are these two
+callables.
+
+`DiskMap` has the following:
+
+- `regions`: rows of `track`, `rev`, `start_bit`, `end_bit` (which may pass the
+  revolution length and wrap), `kind` (`Kind`), `cls` (`Cls`, via `KIND_CLASS`),
+  `detail` and `stability`.
+- `grid[row, bin]`: the highest class over each angular bin.
+- `marks`: flags `UNSTABLE_MARK` and `FAULT_MARK` bins.
+- `raster(rev=None, bins=None)` and `select(rev)`: one revolution's view.
+
+Index-aligned tracks keep bit 0 at the index. Other tracks are rotated so the sync
+before sector 0's header (else the longest sync) is at bit 0, and `aligned` is false
+for them. `WIDE` marks the whole-track kinds.
+
+The region kinds by class:
+
+| class | kinds |
+|---|---|
+| STANDARD | `SYNC HEADER DATA GAP ZERO_SPAN` |
+| DENSITY | `ZONE ZONE_MIXED ZONE_LABEL LONG_TRACK SHORT_TRACK HALF_TRACK FAT_TRACK` |
+| GAP | `GAP_LONG GAP_SHORT GAP_FILL GAP_IRREGULAR` |
+| SYNC | `SYNC_LONG SYNC_SHORT SYNC_IN_BLOCK NO_SYNC KILLER` |
+| HEADER | `HDR_GCR HDR_CHECKSUM HDR_TRACK HDR_SECTOR HDR_DUPLICATE HDR_ID HDR_MARK ID_NO_DATA` |
+| DATA | `DATA_GCR DATA_CHECKSUM DATA_SHORT DATA_ORPHAN DATA_MARK BLOCK_OTHER DATA_SIZE DATA_DELETED` |
+| WEAK | `GAP_NOFLUX NOFLUX_SPAN DISAGREE UNFORMATTED` |
+| FAULT | `CAPTURE_FAULT` |
+
+`EMPTY` (class NONE) marks unused tracks.
+
+**Thresholds.** `load_thresholds(path=None)` reads the outlier bounds for each
+capture family (`linear`, `circular`) from a survey `summary.json` or a bare
+thresholds file. The default is the packaged `thresholds.json`: clean-DOS quantiles
+from nybulah's corpus survey. The bounds are `sync_short`, `sync_long`,
+`ratio_short`, `ratio_long`, `bad_span`, `similar`, `multipass`, `gap_share`,
+`{header,data}_gap_{short,long}` and `fill_classes`. `ILLEGAL_FILL` marks the gap
+bytes that hold three zero cells in a row. `zone_track(key)` and
+`physical_track(key)` give a track key's zone track and header track.
+
 ## nybulah names
 
 Each module keeps nybulah's names and signatures; switching is an import change.
@@ -191,7 +325,9 @@ Each module keeps nybulah's names and signatures; switching is an import change.
 |---|---|
 | `nybulah.formats.{d64,d71,d81,g64,nib,nbz,p64,convert}` | `vagrant_moses.images.{same}` |
 | `nybulah.formats` (`D64`, `read_d64`, `d64_to_g64`, ... `G64Track`, `NibEntry`) | `vagrant_moses.images` |
-| `nybulah.analysis.{gcr,crc,sector,capture,cycle}` | `vagrant_moses.images.{same}` |
+| `nybulah.analysis.{gcr,crc,sector,capture,cycle,faults,regions,diskmap}` | `vagrant_moses.images.{same}` |
+| `nybulah/thresholds.json` | `vagrant_moses/images/thresholds.json` |
+| `nybulah.scenarios.{ILLEGAL_FILL,MAJORITY,LINEAR_KINDS,DOS_TRACKS}`, `nybulah.survey.{zone_track,physical_track}` | `vagrant_moses.images.diskmap` |
 | `nybulah.analysis.mfm` (media codec and decode) | `vagrant_moses.images.mfm` |
 | `nybulah.analysis.flux.{ROTATION_TICKS,divider,interval_bits,decode_flux,estimate_zone,bits_to_times}` | `vagrant_moses.images.p64` |
 | `nybulah.formats.image.P64_WEAK_REVOLUTIONS`, `from_p64`'s read | `p64.P64_WEAK_REVOLUTIONS`, `p64.read_track`; `p64.read_track_flux` adds the fired pulse times and index instants, and fits the zone to the fired pulses' intervals as `flux_capture` did |
@@ -212,6 +348,8 @@ Added here: `d64.D64_SIZES`, `d71.D71_SIZES`, `d81.D81_SIZES`, `d64.image_sizes`
 `gcr.density`; `p64.track_zone`, `track_cells`, `read_track`; `disks` and `stats`;
 `scp.is_scp`, `kryoflux.read_streams`, `stream_name`, `stream_sets`, `is_stream_set`;
 `image.from_d71`.
+`diskmap.disk_map` takes the survey as its `measure` and `scenarios` arguments; with
+those bound, it behaves as nybulah's did.
 
 `image.loads` sniffs with `disks.sniff`, so it also reads D71 and takes a zip of
 KryoFlux streams; D81 and IMD raise `ValueError` (they load with `mfmcap.load_disk`).
@@ -219,7 +357,8 @@ KryoFlux streams; D81 and IMD raise `ValueError` (they load with `mfmcap.load_di
 (`from_nibbler`, `load_captures`) stay in nybulah. `image.track_zone` (a G64 track's
 density) is not `p64.track_zone`.
 
-Left in nybulah: `formats.image.from_nibbler`, `load_captures` and `CAPTURE_PATTERN`
+Left in nybulah: the survey (`survey`, `scenarios`), the renderers (`viz`, `fluxviz`),
+`analysis.{pattern,fluxview,fluxsynth,synth,mfmmap}`; `formats.image.from_nibbler`, `load_captures` and `CAPTURE_PATTERN`
 (its nibbler records), `assemble`; the rest of `analysis.flux`; and from `analysis.mfm`
 the drive-side parts (`decode_reads`, `status_error`, the `ST_*` bits, `rle`/`unrle`,
 `wd_write_track`, `wd_write_sector`, `plan_track`, `TrackPlan`, `compare_revolutions`,

@@ -1,7 +1,8 @@
 """Commodore disk images (D64, D71, D81, G64/G71, NIB/NB2, NBZ, P64), flux and capture
 images (SCP, KryoFlux, IMD, nybulah's capture containers), GCR and MFM track codecs,
-and track statistics, to and from the drives' :class:`~vagrant_moses.drive.Disk`
-and :class:`~vagrant_moses.drive.MfmDisk`. ``docs/images.md`` has the formats and API.
+track statistics and track classification (decode faults, regions, disk maps), to and
+from the drives' :class:`~vagrant_moses.drive.Disk` and
+:class:`~vagrant_moses.drive.MfmDisk`. ``docs/images.md`` has the formats and API.
 """
 
 from . import (
@@ -12,7 +13,9 @@ from . import (
     d64,
     d71,
     d81,
+    diskmap,
     disks,
+    faults,
     g64,
     gcr,
     image,
@@ -23,6 +26,7 @@ from . import (
     nbz,
     nib,
     p64,
+    regions,
     scp,
     sector,
     stats,
@@ -76,7 +80,9 @@ __all__ = [
     "d71_to_g64",
     "d81",
     "disk_stats",
+    "diskmap",
     "disks",
+    "faults",
     "from_disk",
     "g64",
     "g64_to_d64",
@@ -107,6 +113,7 @@ __all__ = [
     "read_scp",
     "read_stream",
     "read_streams",
+    "regions",
     "revolution_bytes",
     "scp",
     "sector",
