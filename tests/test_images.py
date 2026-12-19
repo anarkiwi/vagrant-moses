@@ -9,7 +9,16 @@ import pytest
 from imagegen import formatted_d81, random_d64, random_d71, simulate_capture
 
 from vagrant_moses import images, media, roms
-from vagrant_moses.drive import MARK, WEAK, Disk, Drive, MfmDisk, MfmTrack, Track
+from vagrant_moses.drive import (
+    MARK,
+    MODELS,
+    WEAK,
+    Disk,
+    Drive,
+    MfmDisk,
+    MfmTrack,
+    Track,
+)
 from vagrant_moses.images import (
     D81,
     G64,
@@ -347,3 +356,21 @@ def test_dos_reads_a_file_from_a_d64(dos1541):
     assert job(0x80, 18, 1) == 1 and d.read(0x305, 5) == b"HELLO"
     track, sector = d.read(0x303, 2)
     assert job(0x80, track, sector) == 1 and d.read(0x302, 254) == PRG[:254]
+
+
+@pytest.mark.parametrize("extra", [0, 1, 3])
+@pytest.mark.parametrize("sig", [b"GCR-1541", b"GCR-1571"])
+def test_a_truncated_g64_header_is_a_value_error(sig, extra):
+    with pytest.raises(ValueError, match="truncated G64 header"):
+        disks.load(sig + bytes(extra))
+
+
+def test_drive_models_name_each_kind_drive():
+    assert set(disks.DRIVE_MODELS) == set(disks.KINDS)
+    assert {k for k, m in disks.DRIVE_MODELS.items() if m != "1541"} == {
+        "d71",
+        "g71",
+        "d81",
+    }
+    assert disks.DRIVE_MODELS["d81"] == "1581" and disks.DRIVE_MODELS["g71"] == "1571"
+    assert set(disks.DRIVE_MODELS.values()) <= set(MODELS)

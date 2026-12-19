@@ -32,6 +32,12 @@ GCR_KINDS = ("d64", "d71", "g64", "g71", "nib", "nb2", "nbz", "p64")
 MFM_KINDS = ("d81",)
 KINDS = GCR_KINDS + MFM_KINDS
 WRITABLE = ("d64", "d71", "g64", "g71", "nib", "nbz", "p64", "d81")
+#: The drive model (``drive.MODELS``) of each image kind.
+DRIVE_MODELS = {kind: "1541" for kind in GCR_KINDS} | {
+    "d71": "1571",
+    "g71": "1571",
+    "d81": "1581",
+}
 LAST_HALFTRACK = FIRST_HALFTRACK + G64_HALFTRACKS - 1
 
 
@@ -228,6 +234,7 @@ def load(data_or_path, kind=None, **kw):
 
 
 __all__ = [
+    "DRIVE_MODELS",
     "GCR_KINDS",
     "KINDS",
     "MFM_KINDS",

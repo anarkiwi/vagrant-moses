@@ -131,6 +131,22 @@ class Stop(NamedTuple):
     chip: Optional[str] = None
 
 
+class Copy(NamedTuple):
+    """A logged store of a byte with an origin, as the native ``Machine.copies()`` lists it
+    (``docs/native.md``, Copy provenance): the storing instruction's opcode fetch ``cycle``
+    and ``pc``, the address ``dst`` stored to and ``src`` the byte was loaded from, what the
+    store reached (``chip``, a name of ``Stop.chip``) and what the load reached
+    (``src_chip``), and whether the store reached the RAM under the I/O area."""
+
+    cycle: int
+    pc: int
+    dst: int
+    src: int
+    chip: str
+    src_chip: str
+    under_io: bool
+
+
 def _cpu():
     """The Python machine's CPU, cloudchaymber's P-Code MPU on this machine's own bus, and
     cloudchaymber's opcode tables."""
@@ -955,11 +971,33 @@ class Machine(Bus, Inputs):
         """Always ``None``: watchpoints are native only."""
         return None
 
+    def copies_arm(self, *_args, **_kwargs):
+        """Copy provenance is native only (``docs/native.md``, Copy provenance)."""
+        raise NotImplementedError("copy provenance is native only")
+
+    def copies_disarm(self) -> None:
+        """Nothing to disarm: copy provenance is native only."""
+
+    @property
+    def copies_armed(self) -> bool:
+        """Never armed: copy provenance is native only."""
+        return False
+
+    def copies(self, take: bool = False) -> List[Copy]:
+        """None logged: copy provenance is native only."""
+        del take
+        return []
+
+    def copies_dropped(self) -> int:
+        """None dropped: copy provenance is native only."""
+        return 0
+
 
 __all__ = [
     "NATIVE",
     "BRK_ENTRIES",
     "Breakpoint",
+    "Copy",
     "FETCHES",
     "Machine",
     "SOURCES",

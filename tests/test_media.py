@@ -273,3 +273,34 @@ def test_charsets():
     assert media.SCREEN[:0x80] == media.SCREEN[0x80:]
     with pytest.raises(KeyError):
         media.decode_text(b"", "ebcdic")
+
+
+@pytest.mark.parametrize(
+    "geom,kind",
+    [("d64", "g64"), ("d64", "p64"), ("d64", "nib"), ("d64", "nbz"), ("d71", "g71")],
+)
+def test_gcr_images_read_through_their_decoded_sectors(geom, kind):
+    from vagrant_moses.images import disks  # pylint: disable=import-outside-toplevel
+
+    img, _ = build_disk(GEOM[geom], SAMPLE)
+    gcr = disks.from_disk(disks.load(bytes(img)), kind)
+    want = {f"x.{kind}/{n}": d for n, d, t in SAMPLE if t & 0x0F == 2}
+    assert dict(iter_prgs(f"x.{kind}", gcr)) == want
+    if kind != "nbz":
+        bare = {f"x/{k.split('/', 1)[1]}": d for k, d in want.items()}
+        assert dict(iter_prgs("x", gcr)) == bare
+    assert dict(iter_prgs(f"x.{kind}", gcr, disks=False)) == {f"x.{kind}": gcr}
+
+
+def test_unreadable_gcr_images_are_media_errors():
+    errors = []
+    for name, data in (
+        ("a.g64", b"GCR-1541"),
+        ("b.p64", b"P64-1541\0"),
+        ("c.nbz", b"z"),
+    ):
+        assert not list(iter_prgs(name, data, lambda *a: errors.append(a)))
+    assert [e[0] for e in errors] == ["a.g64", "b.p64", "c.nbz"]
+    assert all(isinstance(e[1], MediaError) for e in errors)
+    with pytest.raises(MediaError, match="unreadable GCR image"):
+        list(iter_prgs("a.g64", b"GCR-1571\0"))

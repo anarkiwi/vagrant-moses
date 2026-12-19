@@ -7,6 +7,7 @@ use std::sync::Arc;
 use jennings_core::{AddrSet, Cpu};
 
 use crate::cia::Cia;
+use crate::copies;
 use crate::frames::{K_BRK, K_NONE};
 use crate::inputs::{Input, Inputs};
 use crate::lines::{self, Lines, MAX};
@@ -188,6 +189,7 @@ impl Core {
             inputs: Inputs::default(),
             iec: None,
             wp: None,
+            cp: None,
         };
         s.remap();
         let mut layouts = cfg.layouts;
@@ -313,6 +315,7 @@ impl Core {
         let cpu = &mut self.cpu;
         (cpu.sp, cpu.a, cpu.x, cpu.y) = (0xFF, 0, 0, 0);
         cpu.set_p(0);
+        self.forget_regs();
         self.restart(entry);
         self.parked = false;
     }
@@ -333,6 +336,7 @@ impl Core {
         let cpu = &mut self.cpu;
         (cpu.a, cpu.x, cpu.y, cpu.sp) = (regs.0, regs.1, regs.2, regs.3);
         cpu.set_p(regs.4);
+        self.forget_regs();
         self.restart(pc);
         self.t = cycle;
         (self.parked, self.jammed, self.stop) = (false, false, false);
@@ -345,6 +349,13 @@ impl Core {
         let ln = &mut self.s.ln;
         ln.iflag = regs.4 & IRQ_I != 0;
         ln.ic = if ln.check() { -MAX } else { MAX };
+    }
+
+    /// The host set the registers: none holds a byte from memory.
+    pub fn forget_regs(&mut self) {
+        if let Some(c) = self.s.cp.as_deref_mut() {
+            c.regs = [None; 3];
+        }
     }
 
     /// `machine[addr]` from the host.
@@ -386,6 +397,9 @@ impl Core {
     fn decode<H: Host>(&mut self, h: &mut H) {
         let fetch = self.t - self.redecode as i64;
         if H::WATCH {
+            if let Some(c) = self.s.cp.as_deref_mut() {
+                c.fetch = fetch;
+            }
             self.watch_decode(fetch);
         }
         if let Some(iec) = &self.s.iec {
@@ -602,6 +616,11 @@ impl Core {
         if let Some(r) = self.s.rec.as_deref_mut() {
             r.note(addr as u16, self.s.ram[addr], true, None);
         }
+        if H::WATCH {
+            if let Some(c) = self.s.cp.as_deref_mut() {
+                c.wrote(addr as u16);
+            }
+        }
         if H::SEG {
             if let Some(g) = self.s.seg.as_deref_mut() {
                 g.write(addr as u16, value);
@@ -760,6 +779,9 @@ impl Core {
                 let operand = self.s.rd(h, self.cpu.pc.wrapping_add(1));
                 let value = (self.cpu.a | ANE_MAGIC) & self.cpu.x & operand;
                 self.cpu.a = value;
+                if let Some(c) = self.s.cp.as_deref_mut() {
+                    c.regs[0] = None;
+                }
                 let p = self.cpu.p() & 0x7D | value & 0x80 | if value == 0 { 0x02 } else { 0 };
                 self.cpu.set_p(p);
                 self.cpu.pc = self.cpu.pc.wrapping_add(2);
@@ -794,7 +816,8 @@ impl Core {
 
     /// Run the CPU and the chips up to cycle `limit`.
     pub fn run<H: Host>(&mut self, h: &mut H, limit: i64) {
-        let watching = self.s.wp.as_deref().is_some_and(wp::Watchpoints::any);
+        let watching =
+            self.s.wp.as_deref().is_some_and(wp::Watchpoints::any) || self.s.cp.is_some();
         match (self.s.seg.is_some(), watching) {
             (false, false) => self.cycles(h, limit),
             (true, false) => self.cycles(&mut Profiled(h), limit),
@@ -981,7 +1004,16 @@ impl Core {
                 w.begin(self.op_pc, self.layout as u8, &self.cpu);
             }
         }
+        let copying = H::WATCH && self.s.cp.is_some();
+        if copying {
+            if let Some(c) = self.s.cp.as_deref_mut() {
+                c.begin(self.layout as u8, self.cpu.a, self.cpu.x);
+            }
+        }
         self.cpu.step(&mut BusRef { s: &mut self.s, h });
+        if copying {
+            copies::end(&mut self.s, self.op_pc, self.layout as u8);
+        }
         let s = &mut self.s;
         if self.rmw {
             if let Some(&(addr, _)) = s.pending.front() {

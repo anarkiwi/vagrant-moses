@@ -6,6 +6,7 @@ use std::sync::Arc;
 use jennings_core::Bus;
 
 use crate::cia::Cia;
+use crate::copies::Copies;
 use crate::inputs::Inputs;
 use crate::lines::{Lines, REU};
 use crate::reu::{Port, Reu};
@@ -39,7 +40,8 @@ pub enum SidDev {
 pub trait Host {
     /// The run feeds the segment profiler ([`crate::seg::Profiled`]).
     const SEG: bool = false;
-    /// The run checks the CPU's accesses against the watchpoints ([`crate::wp::Watched`]).
+    /// The run checks the CPU's accesses against the watchpoints and tracks copy provenance
+    /// ([`crate::wp::Watched`]).
     const WATCH: bool = false;
     fn sid_read(&mut self, dev: usize, cycle: i64, reg: u8) -> u8;
     fn sid_write(&mut self, dev: usize, cycle: i64, reg: u8, value: u8);
@@ -143,6 +145,8 @@ pub struct Sys {
     pub iec: Option<crate::bus::Iec>,
     /// The data watchpoints, once one was set.
     pub wp: Option<Box<Watchpoints>>,
+    /// The copy provenance recorder, when armed.
+    pub cp: Option<Box<Copies>>,
 }
 
 impl Sys {
@@ -179,6 +183,7 @@ impl Sys {
             inputs,
             iec: _,
             wp: _,
+            cp,
         } = self;
         if rec.is_some() {
             return None;
@@ -231,6 +236,7 @@ impl Sys {
             inputs: inputs.clone(),
             iec: None,
             wp: None,
+            cp: cp.clone(),
         })
     }
 
@@ -611,6 +617,56 @@ impl<H: Host> Bus for BusRef<'_, H> {
 
     #[inline(always)]
     fn write(&mut self, addr: u16, v: u8) {
+        self.noted(addr, false);
+        self.put(addr, v)
+    }
+
+    #[inline(always)]
+    fn load(&mut self, addr: u16) -> u8 {
+        if H::WATCH {
+            if let Some(c) = self.s.cp.as_deref_mut() {
+                c.notes.load = Some(addr);
+            }
+        }
+        self.read(addr)
+    }
+
+    #[inline(always)]
+    fn store(&mut self, addr: u16, v: u8) {
+        self.noted(addr, true);
+        self.put(addr, v)
+    }
+
+    #[inline(always)]
+    fn stack_read(&mut self, addr: u16) -> u8 {
+        if H::WATCH {
+            if let Some(c) = self.s.cp.as_deref_mut() {
+                c.notes.pull = Some(addr);
+            }
+        }
+        self.read(addr)
+    }
+
+    #[inline(always)]
+    fn stack_write(&mut self, addr: u16, v: u8) {
+        self.noted(addr, true);
+        self.put(addr, v)
+    }
+}
+
+impl<H: Host> BusRef<'_, H> {
+    /// A CPU write the copy provenance recorder notes: `data` a store or push of a register.
+    #[inline(always)]
+    fn noted(&mut self, addr: u16, data: bool) {
+        if H::WATCH {
+            if let Some(c) = self.s.cp.as_deref_mut() {
+                c.notes.write(addr, data);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn put(&mut self, addr: u16, v: u8) {
         let s = &mut *self.s;
         if H::WATCH && !s.io_mapped(addr) && s.wp.as_deref().is_some_and(|w| w.writes(addr)) {
             let old = s.ram[addr as usize];
