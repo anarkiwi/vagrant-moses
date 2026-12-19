@@ -212,3 +212,54 @@ def test_a_trap_stop_ends_run_until_lines_as_stopped(c64):
     c64.set_trap(lambda m: False, set())
     why, cycle, _ = c64.run_until_lines("srq", limit)
     assert why == "limit" and cycle >= limit
+
+
+PCS = [0xC005, 0xC000, 0xC009, 0xC002, 0xC008, 0xC005, 0xC000] * 3
+# (cycles, next pc) of each instruction; STA and INC write on their bus cycles 3 and 5.
+SET_PC = {
+    0xC000: (2, 0xC002),
+    0xC002: (4, 0xC005),
+    0xC005: (6, 0xC008),
+    0xC008: (2, 0xC009),
+    0xC009: (3, 0xC000),
+}
+
+
+def _set_pc_steps(m, boundary, watched):
+    """The machine with its screen blanked and IRQs masked, ``LDA #1; STA $C100; INC $C100;
+    NOP; JMP $C000`` at ``$C000``: ``(cycles, pc, stop)`` of a run to one past ``cycle``
+    after each move of pc, and whether a run to ``cycle`` left it be."""
+    m.run(m.cycle + 2_000_000, boundary=True)
+    m.ram[0xC000:0xC00C] = bytes.fromhex("a9018d00c1ee00c1ea4c00c0")
+    m.io_write(0xD011, 0x0B)
+    m.mpu.p |= 0x04
+    m.run(m.cycle + 200, boundary=True)
+    if watched:
+        m.watchpoint(0xC100, 0xC100, "w")
+        m.breakpoint(0xC000)
+    steps, idle = [], []
+    for pc in PCS:
+        m.mpu.pc = pc
+        cycle = m.cycle
+        m.run(cycle)
+        idle.append((m.cycle, m.mpu.pc, m.moved()) == (cycle, pc, True))
+        m.run(cycle + 1, boundary=boundary)
+        stop = m.last_stop and (m.last_stop.reason, m.last_stop.cycle - cycle)
+        steps.append((m.cycle - cycle, m.mpu.pc, stop))
+    return steps, all(idle)
+
+
+@pytest.mark.parametrize("watched", [False, True])
+def test_a_run_after_the_host_moves_pc_runs_the_instruction_there(real, dos, watched):
+    """With or without a drive, each run to one past ``cycle`` after the host sets pc runs
+    the instruction at the new pc, and a run to ``cycle`` runs nothing."""
+    plain, plain_idle = _set_pc_steps(
+        Machine(roms=real, backend="native"), True, watched
+    )
+    assert plain_idle
+    stops = {0xC002: ("watch", 2), 0xC005: ("watch", 4), 0xC009: ("break", 2)}
+    assert plain == [(*SET_PC[pc], stops.get(pc) if watched else None) for pc in PCS]
+    for boundary in (True, False):
+        m = Machine(roms=real, backend="native")
+        m.attach_drive(8, "1541", None, rom=dos)
+        assert _set_pc_steps(m, boundary, watched) == (plain, True)

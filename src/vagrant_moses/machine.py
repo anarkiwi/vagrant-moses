@@ -943,6 +943,10 @@ class Machine(Bus, Inputs):
         """None waiting: watchpoints are native only."""
         return 0
 
+    def pending_break(self) -> Optional[int]:
+        """None owed: breakpoints are native only."""
+        return None
+
     def drop_hits(self) -> None:
         """Nothing to drop: watchpoints are native only."""
 

@@ -397,6 +397,7 @@ m.run(limit)
 m.last_stop     # Stop(reason, pc, addr, value, old, target, cycle, dummy, targets, write,
                 #      chip) or None
 m.pending_hits()  # hits waiting for a decode to stop at
+m.pending_break() # id of the breakpoint owed at this decode, or None
 m.drop_hits()
 m.watchpoints() # [Watchpoint(id, lo, hi, kind, value, mask, changed, dummy), ...]
 m.breakpoints() # [Breakpoint(id, addr), ...]
@@ -468,7 +469,9 @@ m.clear_breakpoint(b)
   with the oldest hit, each later `run` returns at once with the next, then the `run` after
   the last hit returns at once with the breakpoint, `cycle` unchanged. The `run` after that
   moves on. The decode hook and trap do not run again for these stops. `pending_hits()`
-  counts only the hits, never the owed breakpoint. A `run` to a `limit` at or before `cycle`
+  counts only the hits, never the owed breakpoint; `pending_break()` gives the owed
+  breakpoint's id (the oldest set at its address), `None` when none is owed at this decode
+  (the Python `Machine` always returns `None`). A `run` to a `limit` at or before `cycle`
   keeps the breakpoint owed.
 - A `run` delivers an owed breakpoint only if it starts at that same decode: the same
   `cycle`, `m.mpu.pc` at the breakpoint's address, and a breakpoint still set there.

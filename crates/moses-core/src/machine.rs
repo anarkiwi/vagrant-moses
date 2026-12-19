@@ -381,13 +381,15 @@ impl Core {
         self.s.ln.check()
     }
 
-    /// Fetch the opcode at PC (`fetchNextOpcode`) and lay out its cycles.
+    /// Fetch the opcode at PC (`fetchNextOpcode`) and lay out its cycles; a re-decode keeps
+    /// the cycle its opcode was fetched on.
     fn decode<H: Host>(&mut self, h: &mut H) {
+        let fetch = self.t - self.redecode as i64;
         if H::WATCH {
-            self.watch_decode();
+            self.watch_decode(fetch);
         }
         if let Some(iec) = &self.s.iec {
-            self.stop |= iec.started(self.t);
+            self.stop |= iec.started(fetch);
             if self.s.cia[0].icr_mask() & 0x10 != 0 {
                 self.s.srq_poll();
             }
@@ -801,11 +803,11 @@ impl Core {
         }
     }
 
-    /// A decode on cycle `t`: the opcode fetch's cycle, and a stop at the oldest hit waiting.
+    /// A decode of the opcode fetched on cycle `fetch`, and a stop at the oldest hit waiting.
     #[inline(always)]
-    fn watch_decode(&mut self) {
+    fn watch_decode(&mut self, fetch: i64) {
         if let Some(w) = self.s.wp.as_deref_mut() {
-            w.fetch(self.t);
+            w.fetch(fetch);
             if let Some(hit) = w.hits.pop_front() {
                 self.last_stop = Some(wp::Stop::Watch(hit));
                 self.stop = true;
@@ -877,6 +879,15 @@ impl Core {
     /// The cycle the next instruction to run starts on: its opcode fetch.
     pub fn start(&self) -> i64 {
         self.t - self.boundary() as i64
+    }
+
+    /// The breakpoint whose stop is owed at this decode, delivered by a run after the hits
+    /// waiting.
+    pub fn pending_break(&self) -> Option<u32> {
+        if !self.boundary() || self.layout == BRK_LAYOUT {
+            return None;
+        }
+        self.s.wp.as_deref()?.owed_at(self.t - 1, self.cpu.pc)
     }
 
     /// Whether the host moved `pc` since the CPU stopped at a decode.
