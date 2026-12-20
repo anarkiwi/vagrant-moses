@@ -56,6 +56,7 @@ class _Session:
                 if over and return_sp is None and op == 0x20:
                     return_sp = (sp - 2) & 255
                 returning = return_sp == sp and op in (0x60, 0x40)
+            fetching = stepping and m.reset_pending
             start = m.cycle
             m.run(start + 1 if stepping else deadline, boundary=True)
             stop = m.last_stop
@@ -69,7 +70,7 @@ class _Session:
             if m.jammed:
                 self.event(_JAM)
                 return
-            if stepping and m.cycle > start:
+            if stepping and not fetching and m.cycle > start:
                 if returning:
                     return_sp = None
                 if return_sp is None:
@@ -115,9 +116,7 @@ class _Session:
                 if mode:
                     for unit in m.drives:
                         m._monitor_reset_drive(unit)
-                m[0], m[1] = 0x2F, 0x37
-                m.reset(m[0xFFFC] | m[0xFFFD] << 8, m.cycle)
-                m.run(m.cycle, boundary=True)
+                m.reset(cycle=m.cycle)
             elif mode in m.drives:
                 m._monitor_reset_drive(mode)
             else:

@@ -170,9 +170,9 @@ impl<H: Host> Lagger for Lead<'_, H> {
     fn run(&mut self, until: u64, wires: &Wires) -> u64 {
         let core = &mut *self.core;
         let until = until as i64;
-        while !(core.boundary() && core.start() >= until) && !core.jammed && !self.h.failed() {
+        while !(core.fetched() && core.start() >= until) && !core.jammed && !self.h.failed() {
             let t = core.t;
-            let target = until + core.boundary() as i64;
+            let target = until + core.fetched() as i64;
             core.run(self.h, target.max(t + 1));
             if core.stop || core.jammed || self.h.failed() {
                 let at = core.start() as u64;
@@ -380,7 +380,7 @@ impl Bus {
     pub fn run<H: Host>(&mut self, core: &mut Core, h: &mut H, limit: i64) {
         core.last_stop = None;
         self.begin_run();
-        if core.boundary() && core.start() >= limit - 1 || core.jammed {
+        if core.boundary() && core.t >= limit || core.jammed {
             return;
         }
         let stops = self.stops();

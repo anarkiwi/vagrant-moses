@@ -81,16 +81,6 @@ pub struct Goal {
     pub step: bool,
 }
 
-/// Whether the instruction the CPU last ran, at `last` (`-1`: none this run, `before`
-/// then), was followed by an interrupt sequence: the step left `op` 0 and the opcode was
-/// not a BRK.
-pub(super) fn entered(cpu: &Cpu, last: i64, before: bool, probe: &Probe) -> bool {
-    if last < 0 {
-        return before;
-    }
-    cpu.op == 0 && !cpu.jammed && probe.peek(last as u16, cpu.cycles) != 0
-}
-
 /// `inner` with each data access the CPU makes checked against the watchpoints `w`.
 pub(super) struct WatchBus<'a, B: Bus> {
     pub inner: &'a mut B,
