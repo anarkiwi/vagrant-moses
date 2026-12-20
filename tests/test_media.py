@@ -14,7 +14,8 @@ import zipfile
 import pytest
 
 from mediagen import LOCKED_PRG, PRG, SEQ, build_disk, build_t64
-from vagrant_moses import cli, media
+from vagrant_moses import cartridge, cli, media
+from vagrant_moses import tape as cassette
 from vagrant_moses.media import (
     GEOMETRIES,
     GEOMETRY_BY_SIZE,
@@ -362,3 +363,25 @@ def test_unreadable_flux_and_imd_images_are_media_errors():
     assert dict(iter_prgs("SCPLOAD", b"SCP" + bytes(10))) == {
         "SCPLOAD": b"SCP" + bytes(10)
     }
+
+
+def test_whole_cartridge_and_tape_leaves():
+    chip = cartridge.Chip(cartridge.ROM, 0, 0x8000, bytes([1]) * 8192)
+    crt = cartridge.write_crt(
+        cartridge.Cartridge(cartridge.NORMAL, 0, 1, "CART", (chip,))
+    )
+    program = prg(0x801, 17, 0)
+    tap = cassette.write_tap(cassette.kernal_tape(program, b"PROGRAM"))
+    for kind, data in (("crt", crt), ("tap", tap)):
+        with pytest.raises(MediaError):
+            read_t64(data)
+        for path, payload, expected in (
+            ("raw", data, "raw"),
+            ("raw.gz", gzip.compress(data), "raw"),
+            ("z", zipped([("raw.gz", gzip.compress(data))]), "z/raw"),
+        ):
+            assert list(media.iter_leaves(path, payload)) == [(expected, data, kind)]
+    assert list(iter_prgs("cart", crt)) == [("cart", crt)]
+    assert list(iter_prgs("tape", tap)) == [("tape/PROGRAM", program)]
+    t64 = build_t64([("REAL", program, 0)])
+    assert list(media.iter_leaves("t64", t64)) == [("t64/REAL", program, "prg")]
