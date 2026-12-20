@@ -109,7 +109,7 @@ pub static EFFECTS: [[u8; 3]; 256] = effects();
 pub static SOURCES: [u8; 256] = sources();
 
 /// Where a byte was loaded from: its address and the chip the load reached ([`wp::CHIPS`]).
-pub type Origin = Option<(u16, u8)>;
+pub type Origin = Option<(u16, u8, u16)>;
 
 /// A store of a byte with an origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +123,8 @@ pub struct Entry {
     pub chip: u8,
     /// What the load of the byte reached.
     pub src_chip: u8,
+    pub src_mapping: u16,
+    pub dst_mapping: u16,
 }
 
 impl Entry {
@@ -237,12 +239,12 @@ fn source(op: u8, regs: &[Origin; 3], a: u8, x: u8) -> Origin {
 /// Opcode `op` at `pc` ran since [`Copies::begin`]: carry the origins and log its store.
 #[cold]
 #[inline(never)]
-pub fn end(s: &mut Sys, pc: u16, op: u8) {
+pub fn end(s: &mut Sys, pc: u16, op: u8, mapping: u16) {
     let Some(c) = s.cp.as_deref() else {
         return;
     };
     let notes = c.notes;
-    let load = notes.load.map(|a| (a, wp::chip(s, a, false)));
+    let load = notes.load.map(|a| (a, wp::chip(s, a, false), mapping));
     let chips = notes.writes.map(|(addr, _)| wp::chip(s, addr, true));
     let Some(c) = s.cp.as_deref_mut() else {
         return;
@@ -254,7 +256,7 @@ pub fn end(s: &mut Sys, pc: u16, op: u8) {
         if addr >> 8 == 1 {
             c.stack[addr as u8 as usize] = carried;
         }
-        if let (true, true, Some((from, src_chip))) = (data, logged, carried) {
+        if let (true, true, Some((from, src_chip, src_mapping))) = (data, logged, carried) {
             let e = Entry {
                 cycle: c.fetch,
                 pc,
@@ -262,6 +264,8 @@ pub fn end(s: &mut Sys, pc: u16, op: u8) {
                 src: from,
                 chip,
                 src_chip,
+                src_mapping,
+                dst_mapping: mapping,
             };
             c.push(e);
         }
@@ -402,13 +406,13 @@ mod tests {
 
     #[test]
     fn sax_copies_only_a_byte_both_registers_hold_from_one_origin() {
-        let regs = [Some((0x1000, 0)), Some((0x1000, 0)), None];
-        assert_eq!(source(0x8F, &regs, 5, 5), Some((0x1000, 0)));
+        let regs = [Some((0x1000, 0, 0)), Some((0x1000, 0, 0)), None];
+        assert_eq!(source(0x8F, &regs, 5, 5), Some((0x1000, 0, 0)));
         assert_eq!(source(0x8F, &regs, 5, 4), None);
-        let apart = [Some((0x1000, 0)), Some((0x1001, 0)), None];
+        let apart = [Some((0x1000, 0, 0)), Some((0x1001, 0, 0)), None];
         assert_eq!(source(0x8F, &apart, 5, 5), None);
         assert_eq!(source(0x8C, &regs, 5, 5), None);
-        assert_eq!(source(0x48, &regs, 5, 5), Some((0x1000, 0)));
+        assert_eq!(source(0x48, &regs, 5, 5), Some((0x1000, 0, 0)));
     }
 
     #[test]
@@ -420,6 +424,8 @@ mod tests {
             src: 0,
             chip: 0,
             src_chip: 0,
+            src_mapping: 0,
+            dst_mapping: 0,
         };
         let (mut c, mut none) = (Copies::new(2), Copies::new(0));
         for t in 0..5 {
@@ -437,7 +443,7 @@ mod tests {
         }
         .under_io());
         assert!(!Entry { chip: 1, ..e(0) }.under_io());
-        c.stack[5] = Some((1, 0));
+        c.stack[5] = Some((1, 0, 0));
         c.wrote(0x0105);
         c.wrote(0x0206);
         assert_eq!(c.stack[5], None);

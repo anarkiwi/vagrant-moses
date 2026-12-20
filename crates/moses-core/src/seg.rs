@@ -112,6 +112,7 @@ pub fn regs(c: &Cpu) -> u64 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Key {
     pub entry: u64,
+    pub mapping: u16,
     pub reads: u64,
     pub n: u32,
 }
@@ -123,7 +124,10 @@ impl Key {
 
     #[inline(always)]
     fn digest(&self) -> u64 {
-        mix(self.reads ^ self.entry.rotate_left(29), self.n as u64)
+        mix(
+            self.reads ^ self.entry.rotate_left(29),
+            self.n as u64 | (self.mapping as u64) << 32,
+        )
     }
 }
 
@@ -239,6 +243,7 @@ pub struct Segs {
     pub src: u64,
     pub open: bool,
     entry: u64,
+    mapping: u16,
     t0: i64,
     reads: u64,
     n: u32,
@@ -284,6 +289,7 @@ impl Batch {
 /// the first source any was seen in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Top {
+    pub mapping: u16,
     pub pc: u16,
     pub keys: u64,
     pub n: u64,
@@ -316,6 +322,7 @@ impl Segs {
             src: 0,
             open: false,
             entry: 0,
+            mapping: 0,
             t0: 0,
             reads: SEED,
             n: 0,
@@ -408,6 +415,11 @@ impl Segs {
 
     /// Open a segment at entry state `entry` at cycle `t`.
     pub fn open(&mut self, entry: u64, t: i64) {
+        self.open_mapped(entry, t, 0);
+    }
+
+    pub fn open_mapped(&mut self, entry: u64, t: i64, mapping: u16) {
+        self.mapping = mapping;
         self.open = true;
         (self.entry, self.t0, self.cut) = (entry, t, 0);
         (self.reads, self.n, self.writes) = (SEED, 0, SEED);
@@ -444,6 +456,7 @@ impl Segs {
         (h[0], h[1]) = (h[0] + 1, h[1] + cycles);
         let key = Key {
             entry: self.entry,
+            mapping: self.mapping,
             reads: m.reads,
             n: m.n,
         };
@@ -504,13 +517,14 @@ impl Segs {
         tot.saved[0] += own;
         tot.saved[1] += own;
         let (mut distinct, mut global, mut recurrent) = (0, 0, 0);
-        let mut pcs: HashMap<u16, Top> = HashMap::new();
+        let mut pcs: HashMap<(u16, u16), Top> = HashMap::new();
         let mut visit = |k: &Key, e: &Ent, n: u64, first: u64| {
             let c = e.cycles as u64;
             distinct += 1;
             global += (n - 1) * c;
             recurrent += if n > 1 { n * c } else { 0 };
-            let t = pcs.entry(k.pc()).or_insert(Top {
+            let t = pcs.entry((k.pc(), k.mapping)).or_insert(Top {
+                mapping: k.mapping,
                 pc: k.pc(),
                 first,
                 ..Top::default()
@@ -533,7 +547,7 @@ impl Segs {
             }
         }
         let mut top_pcs: Vec<Top> = pcs.into_values().collect();
-        top_pcs.sort_unstable_by_key(|t| (std::cmp::Reverse(t.saved), t.pc));
+        top_pcs.sort_unstable_by_key(|t| (std::cmp::Reverse(t.saved), t.pc, t.mapping));
         top_pcs.truncate(top);
         Summary {
             tot,
