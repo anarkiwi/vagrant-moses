@@ -192,6 +192,7 @@ def test_screen_snapshot():
         client.mem_set(0x0400, b"\x01", bank="ram")
         cycle = machine.cycle
         snap = parse_screen_response(client.screen_get())
+        assert snap == binmon.screen(machine)
         assert (snap.screen_addr, snap.charset_addr, snap.charset_kind) == (
             0x400,
             0x1800,
@@ -207,6 +208,7 @@ def test_screen_snapshot():
         client.mem_set(0xD018, b"\x28", bank="io")
         client.mem_set(0x6000, b"\xaa", bank="ram")
         snap = parse_screen_response(client.screen_get())
+        assert snap == binmon.screen(machine)
         assert (snap.vic_bank, snap.screen_addr, snap.bitmap_addr) == (
             1,
             0x4800,

@@ -4,6 +4,8 @@ import select
 import socket
 import struct
 
+from vice_driver.screen import parse_screen_response
+
 from . import __version__, _monitor_memory, kernal
 from ._checkpoints import Checkpoints
 
@@ -15,6 +17,11 @@ _MAX_BODY = 65536 + 8
 _JAM, _STOPPED, _RESUMED = 0x61, 0x62, 0x63
 _ADVANCE, _KEYBOARD, _RETURN = 0x71, 0x72, 0x73
 _EXIT, _QUIT, _RESET = 0xAA, 0xBB, 0xCC
+
+
+def screen(machine):
+    """The stopped native machine as a vice-driver ScreenSnapshot."""
+    return parse_screen_response(_monitor_memory.screen_packet(machine))
 
 
 def _read(sock, size):
