@@ -7,6 +7,7 @@
 //! loop paused) may touch the machine.
 
 mod drive;
+mod lift;
 mod tape;
 
 use std::cell::UnsafeCell;
@@ -168,6 +169,7 @@ fn watch_all(py: Python<'_>) -> PyResult<&Py<WatchAll>> {
 
 /// The Python side of a run: devices, sink and hooks, called with the GIL re-acquired.
 struct PyHost<'a> {
+    lift: Option<lift::Step>,
     devs: &'a [HostDev],
     sink: Option<&'a Py<PyAny>>,
     on_io: Option<&'a Py<PyAny>>,
@@ -187,6 +189,7 @@ impl<'a> PyHost<'a> {
     /// A host with the devices `devs` and no sink, `on_io` or hooks.
     fn new(devs: &'a [HostDev], active: &'a AtomicPtr<Core>) -> Self {
         PyHost {
+            lift: None,
             devs,
             sink: None,
             on_io: None,
@@ -224,6 +227,18 @@ impl<'a> PyHost<'a> {
 }
 
 impl Host for PyHost<'_> {
+    fn execute(&mut self, cpu: &mut jennings_core::Cpu, s: &mut moses_core::sys::Sys) {
+        let step = self.lift;
+        let mut bus = moses_core::sys::BusRef { s, h: self };
+        if let Some(step) = step {
+            if let Err(e) = lift::execute(step, cpu, &mut bus) {
+                self.fail(e);
+            }
+        } else {
+            cpu.step(&mut bus);
+        }
+    }
+
     fn sid_read(&mut self, dev: usize, cycle: i64, reg: u8) -> u8 {
         if self.err.is_some() {
             return 0;
@@ -1776,12 +1791,21 @@ impl Machine {
 
     /// Run the CPU and the chips up to cycle `limit`, with the GIL released; `boundary` runs
     /// on to the first decode at or after it, the CPU at an instruction boundary.
-    #[pyo3(signature = (limit, boundary = false))]
-    fn run(slf: &Bound<'_, Self>, limit: i64, boundary: bool) -> PyResult<()> {
+    /// An optional absolute path to a trusted native translation supplies instruction
+    /// semantics through the moses_step_v1 ABI. It runs with the process's privileges.
+    #[pyo3(signature = (limit, boundary = false, *, translation=None))]
+    fn run(
+        slf: &Bound<'_, Self>,
+        limit: i64,
+        boundary: bool,
+        translation: Option<std::path::PathBuf>,
+    ) -> PyResult<()> {
+        let library = translation.map(lift::open).transpose()?;
         let me = slf.get();
         let py = slf.py();
         let _claims = me.claim()?;
         let mut host = me.host();
+        host.lift = library.as_ref().map(|(_, step)| *step);
         host.me = Some(slf.clone().unbind());
         host.hooks = me.hooks().clone_ref(py);
         // SAFETY: claimed above; the claim is dropped only after the run returns.
@@ -2848,6 +2872,13 @@ impl Machine {
             return Err(PyValueError::new_err("the watched range is empty"));
         }
         Ok(self.rec(self.core()?)?.watch(lo, hi, limit))
+    }
+
+    fn smc_bus_watch(&self, lo: u16, hi: u16, limit: usize) -> PyResult<usize> {
+        if lo > hi {
+            return Err(PyValueError::new_err("the watched range is empty"));
+        }
+        Ok(self.rec(self.core()?)?.bus_watch(lo, hi, limit))
     }
 
     /// Watch log `i`'s writes as `WRITE` rows, emptied, and how many were dropped so far.

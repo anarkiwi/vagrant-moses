@@ -23,8 +23,8 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install VICE c1541 (media cross-check) and clang-format
-        run: sudo apt-get update && sudo apt-get install -y vice clang-format
+      - name: Install clang-format
+        run: sudo apt-get update && sudo apt-get install -y clang-format
       - name: Install package + dev deps + native core
         run: |
           python -m pip install --upgrade pip

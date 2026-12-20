@@ -7,7 +7,6 @@ import gzip
 import io
 import os
 import random
-import shutil
 import subprocess
 import zipfile
 from pathlib import Path
@@ -30,7 +29,7 @@ from vagrant_moses.media import (
 )
 
 GEOM = {g.name: g for g in GEOMETRIES}
-C1541 = shutil.which("c1541")
+C1541 = Path(__file__).resolve().parents[1] / "tools/dev/c1541"
 
 
 def prg(load: int, size: int, seed: int) -> bytes:
@@ -195,10 +194,8 @@ def run_c1541(*args, cwd):
 
 
 C1541_FILES = {f"f{i}": prg(0x0800 + i, 1500 * i + 3, 20 + i) for i in range(1, 9)}
-needs_c1541 = pytest.mark.skipif(C1541 is None, reason="VICE c1541 not installed")
 
 
-@needs_c1541
 @pytest.mark.parametrize("kind", ["d64", "d71", "d81"])
 def test_reads_c1541_images(tmp_path, kind):
     """Images formatted and written by VICE read back natively."""
@@ -211,7 +208,6 @@ def test_reads_c1541_images(tmp_path, kind):
     assert {f.name.lower(): f.data for f in read_disk(img)} == C1541_FILES
 
 
-@needs_c1541
 @pytest.mark.parametrize("geom", GEOMETRIES, ids=lambda g: g.name)
 @pytest.mark.parametrize("error_block", [False, True])
 def test_c1541_reads_ours(tmp_path, geom, error_block):
@@ -405,9 +401,8 @@ def test_write_c1541_images(kind, repeats, free, tmp_path):
         args.extend(["-write", name, name])
     fixture = Path(__file__).with_name("data") / f"c1541.{kind}.gz"
     assert img == gzip.decompress(fixture.read_bytes())
-    if C1541:
-        run_c1541(*args, cwd=tmp_path)
-        assert img == (tmp_path / ("test." + kind)).read_bytes()
+    run_c1541(*args, cwd=tmp_path)
+    assert img == (tmp_path / ("test." + kind)).read_bytes()
     assert media.read_disk(img) == files
     directory = media.read_directory(img)
     assert directory.blocks_free == free - sum(

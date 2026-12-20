@@ -198,6 +198,7 @@ pub fn io_target(addr: u16) -> u8 {
 
 /// A bounded log of the writes to `lo..=hi`, the latest `limit` kept.
 pub struct WatchLog {
+    bus: bool,
     lo: u16,
     hi: u16,
     limit: usize,
@@ -535,7 +536,7 @@ impl Recorder {
     #[inline(always)]
     fn watched(&mut self, w: Write) {
         for log in &mut self.watches {
-            if (log.lo..=log.hi).contains(&w.1) {
+            if (!log.bus || w.6 == W_DMA) && (log.lo..=log.hi).contains(&w.1) {
                 log.push(w);
             }
         }
@@ -544,6 +545,7 @@ impl Recorder {
     /// Log the writes to `lo..=hi` from now, the latest `limit` kept; its index.
     pub fn watch(&mut self, lo: u16, hi: u16, limit: usize) -> usize {
         self.watches.push(WatchLog {
+            bus: false,
             lo,
             hi,
             limit,
@@ -551,6 +553,24 @@ impl Recorder {
             dropped: 0,
         });
         self.watches.len() - 1
+    }
+
+    /// Observe individual bus transfers (including both stores of a read-modify-write).
+    pub fn bus_watch(&mut self, lo: u16, hi: u16, limit: usize) -> usize {
+        let i = self.watch(lo, hi, limit);
+        self.watches[i].bus = true;
+        i
+    }
+
+    pub fn transfer(&mut self, t: i64, addr: u16, value: u8, old: u8, io: bool, push: bool) {
+        for log in &mut self.watches {
+            if log.bus && (log.lo..=log.hi).contains(&addr) {
+                let (pc, op) = self.prev.map_or((0, 0), |p| (p.pc, p.op));
+                let kind = if push { self.entry } else { W_CPU };
+                let target = if io { io_target(addr) } else { T_RAM };
+                log.push((t, addr, pc, value, old, op, kind, target));
+            }
+        }
     }
 
     /// Last writer in the current store view, including the I/O window when selected.

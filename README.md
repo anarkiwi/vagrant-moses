@@ -70,6 +70,7 @@ vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $lo
 ## Docs
 
 - [The machine model: memory map, bus, ROMs, chips, machine, REU, VICE snapshots, KERNAL (boot, load, typing) and IRQ dispatch](docs/c64.md)
+- [VIC-II scanout, pixel provenance and VICE comparisons](docs/raster.md)
 - [Devices: the libresidfp SID, canonical device state, external inputs, the datasette and TAP images, cartridges, and the jennings device](docs/devices.md)
 - [The native machine: Rust port, hooks, clone, state digest, driver programs and batched forks, the segment profiler, the call-stack profiler, the SMC recorder, native call queue and interrupt frames with budgets, threading, verification](docs/native.md)
 - [VICE binary monitor over TCP, drive checkpoints and CPU history](docs/binmon.md)

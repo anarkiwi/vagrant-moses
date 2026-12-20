@@ -1,0 +1,21 @@
+#!/bin/bash
+# Run the pinned VICE utility with its matching dynamic linker and libraries.
+set -euo pipefail
+image=anarkiwi/headlessvice:v3.10.0@sha256:4bd12efcce47e8bd70af51a94afc5a4481d6daa80c179ceeb7fa1c225e3dc004
+root="$(cd "$(dirname "$0")/../.." && pwd)/build"
+bundle="$root/c1541-flat-${image##*:}"
+if [[ ! -d $bundle ]]; then
+    mkdir -p "$root"
+    (
+        flock 9
+        [[ ! -d $bundle ]] || exit 0
+        tmp=$(mktemp -d "$root/c1541.XXXXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
+        docker run --rm --entrypoint bash "$image" -ec '
+            libs=$(ldd /usr/local/bin/c1541 | grep -oE "/[^ ]+")
+            tar -chf - --transform="s|.*/||" /usr/local/bin/c1541 $libs
+        ' | tar -xf - -C "$tmp" --no-same-owner
+        mv "$tmp" "$bundle"
+    ) 9>"$root/c1541.lock"
+fi
+exec "$bundle"/ld-linux* --library-path "$bundle" "$bundle/c1541" "$@"
