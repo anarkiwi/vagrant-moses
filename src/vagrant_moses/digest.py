@@ -154,6 +154,8 @@ def _cpu(m, out: bytearray) -> None:
 
     mpu = m.mpu
     layout = _BRK if m.ents is BRK_ENTRIES else m.base >> 3
+    if m.reset_pending:
+        layout = _BRK + 1
     out += struct.pack(
         "<BBBBBHHiii???HHHH??",
         mpu.a,

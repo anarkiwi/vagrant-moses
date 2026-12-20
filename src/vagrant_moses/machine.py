@@ -39,6 +39,7 @@ DP, DA = 18, 19
 FETCHES = frozenset((F, CLI, SEI, RTI, FN))
 _READS = (R, X2, DP, DA)
 BRK_ENTRIES = (BRK0, PUSHPCH, LOWPC, PUSHSR, VECLO, VECHI, FN)
+RESET_ENTRIES = (FN,)
 _ANE_MAGIC = 0xEF
 _CLI_BASE, _SEI_BASE = 0x58 << 3, 0x78 << 3
 _IRQ_I = 0x04
@@ -864,7 +865,8 @@ class Machine(Bus, Inputs):
             self.iflag = True
             mpu.p |= _IRQ_I
         elif kind == FN:
-            mpu.pc = self.target
+            if not self.reset_pending:
+                mpu.pc = self.target
             self._decode()
         elif kind == HALT:
             self.jammed = True
@@ -899,7 +901,10 @@ class Machine(Bus, Inputs):
         """Whether the host moved ``mpu.pc`` since the CPU stopped at a decode: the next run
         decodes again there first."""
         return (
-            self.ents is not BRK_ENTRIES and self.idx == 0 and self.mpu.pc != self.op_pc
+            self.ents is not BRK_ENTRIES
+            and not self.reset_pending
+            and self.idx == 0
+            and self.mpu.pc != self.op_pc
         )
 
     def touch(self, addr: int) -> int:
@@ -944,9 +949,16 @@ class Machine(Bus, Inputs):
             t += 1
         self.t = t
 
-    def reset(self, entry: int, cycle: Optional[int] = None) -> int:
+    @property
+    def reset_pending(self) -> bool:
+        """Whether the first opcode fetch after reset is still due."""
+        return self.ents is RESET_ENTRIES
+
+    def reset(self, entry: Optional[int] = None, cycle: Optional[int] = None) -> int:
         """Bring the chips to ``cycle`` (:func:`boot_cycle`) and start the CPU at ``entry``.
 
+        By default the PC comes from the reset vector. It is ready immediately,
+        with the opcode fetch due on the first run.
         The CPU port is set to ``$2F``/``$37`` and the registers cleared, as
         sidplayfp's reset leaves them; RAM is whatever the caller wrote to it.
         """
@@ -957,9 +969,12 @@ class Machine(Bus, Inputs):
         self[mm.CPU_DDR], self[mm.CPU_PORT] = mm.DDR_DEFAULT, mm.BANK_DEFAULT
         mpu = self.mpu
         mpu.sp, mpu.p, mpu.a, mpu.x, mpu.y = 0xFF, 0, 0, 0, 0
-        self.target = entry
-        self.ents, self.idx, self.base, self.cc = BRK_ENTRIES, 6, 0, 6
-        self._parked = False
+        if entry is None:
+            vector = mm.CPU_RESET_VECTOR
+            entry = self[vector] | self[vector + 1] << 8
+        mpu.pc = self.target = self.op_pc = entry
+        self.ents, self.idx, self.base, self.cc = RESET_ENTRIES, 0, 6, 6
+        self._parked = self.jammed = self.stop = False
         return cycle
 
     def resume(

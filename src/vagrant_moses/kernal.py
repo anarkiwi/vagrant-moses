@@ -183,8 +183,7 @@ def boot(machine, budget: int = BOOT_BUDGET):
     # pylint: disable-next=import-outside-toplevel
     from .program import Program
 
-    vector = machine[mm.CPU_RESET_VECTOR] | machine[mm.CPU_RESET_VECTOR + 1] << 8
-    machine.reset(vector)
+    machine.reset()
     out = machine.run_program(Program(budget).run_to(READY))
     if out.status != "halt":
         raise KernalHostError(f"the KERNAL did not reach READY: {out}")

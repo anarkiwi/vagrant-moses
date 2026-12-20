@@ -48,6 +48,8 @@ pub const DA: u8 = 19;
 pub const BRK_ENTRIES: [u8; 7] = [BRK0, PUSHPCH, LOWPC, PUSHSR, VECLO, VECHI, FN];
 /// Index of [`BRK_ENTRIES`] in the layout table.
 pub const BRK_LAYOUT: usize = 256;
+/// A reset boundary with PC valid and the opcode fetch still due.
+const RESET_LAYOUT: usize = BRK_LAYOUT + 1;
 
 /// The addressing an opcode's [`DA`] read derives from (`Machine._decode`).
 pub const M_NONE: u8 = 0;
@@ -247,6 +249,10 @@ impl Core {
             ents: BRK_ENTRIES.to_vec(),
             ..Layout::default()
         });
+        layouts.push(Layout {
+            ents: vec![FN],
+            ..Layout::default()
+        });
         Core {
             cpu: Cpu::new(),
             s,
@@ -357,7 +363,7 @@ impl Core {
     }
 
     /// Bring the chips to `cycle` and start the CPU at `entry` (`Machine.reset`).
-    pub fn reset<H: Host>(&mut self, h: &mut H, entry: u16, cycle: i64) {
+    pub fn reset<H: Host>(&mut self, h: &mut H, entry: impl Into<Option<u16>>, cycle: i64) {
         self.s.run_sched(cycle << 1);
         self.s.sched.now = cycle << 1 | PHI2;
         self.s.flush(h);
@@ -373,7 +379,20 @@ impl Core {
         (cpu.sp, cpu.a, cpu.x, cpu.y) = (0xFF, 0, 0, 0);
         cpu.set_p(0);
         self.forget_regs();
-        self.restart(entry);
+        let pc = entry.into().unwrap_or_else(|| {
+            u16::from_le_bytes([self.s.look(h, 0xFFFC), self.s.look(h, 0xFFFD)])
+        });
+        self.cpu.pc = pc;
+        self.target = pc;
+        self.op_pc = pc;
+        self.layout = RESET_LAYOUT;
+        self.idx = 0;
+        self.base = 6;
+        self.s.ln.cc = self.base;
+        self.ikind = K_NONE;
+        self.redecode = false;
+        self.last_stop = None;
+        self.stop = false;
         self.jammed = false;
         self.parked = false;
     }
@@ -662,7 +681,7 @@ impl Core {
     /// instruction owns its writes.
     pub fn arm(&mut self, rec: Box<smc::Recorder>) {
         self.s.rec = Some(rec);
-        if self.boundary() && !self.moved() {
+        if self.fetched() && !self.moved() {
             self.record();
         }
     }
@@ -891,6 +910,7 @@ impl Core {
                 self.s.ln.iflag = true;
                 self.cpu.i = 1;
             }
+            FN if self.layout == RESET_LAYOUT => self.decode(h),
             FN => {
                 self.cpu.pc = self.target;
                 if H::WATCH {
@@ -1073,21 +1093,30 @@ impl Core {
         }
     }
 
-    /// Whether the CPU stands at an instruction's first cycle: its opcode fetched on the
-    /// cycle before `t`, nothing else of it run.
+    /// Whether the CPU stands at an instruction boundary, including reset.
     pub fn boundary(&self) -> bool {
         self.idx == 0
     }
 
+    /// Whether the first opcode fetch after reset is still due.
+    pub fn reset_pending(&self) -> bool {
+        self.layout == RESET_LAYOUT
+    }
+
+    /// A boundary whose opcode or interrupt fetch took place on the previous cycle.
+    pub(crate) fn fetched(&self) -> bool {
+        self.boundary() && !self.reset_pending()
+    }
+
     /// The cycle the next instruction to run starts on: its opcode fetch.
     pub fn start(&self) -> i64 {
-        self.t - self.boundary() as i64
+        self.t - self.fetched() as i64
     }
 
     /// The breakpoint whose stop is owed at this decode, delivered by a run after the hits
     /// waiting.
     pub fn pending_break(&self) -> Option<u32> {
-        if !self.boundary() || self.layout == BRK_LAYOUT {
+        if !self.boundary() || self.layout >= BRK_LAYOUT {
             return None;
         }
         self.s.wp.as_deref()?.owed_at(self.t - 1, self.cpu.pc)
@@ -1095,12 +1124,12 @@ impl Core {
 
     /// A monitor edit can change the opcode, effective address or branch decision.
     pub fn monitor_edit(&mut self) {
-        self.redecode = self.boundary() && self.layout != BRK_LAYOUT;
+        self.redecode = self.boundary() && self.layout < BRK_LAYOUT;
     }
 
     /// Whether the host moved `pc` since the CPU stopped at a decode.
     pub fn moved(&self) -> bool {
-        self.layout != BRK_LAYOUT && self.idx == 0 && self.cpu.pc != self.op_pc
+        self.layout < BRK_LAYOUT && self.idx == 0 && self.cpu.pc != self.op_pc
     }
 
     fn cycles<H: Host>(&mut self, h: &mut H, limit: i64) {
@@ -1114,7 +1143,7 @@ impl Core {
                 self.redecode = true;
                 self.decode(h);
                 self.redecode = false;
-            } else if H::WATCH && self.idx == 0 && self.layout != BRK_LAYOUT {
+            } else if H::WATCH && self.idx == 0 && self.layout < BRK_LAYOUT {
                 let (fetch, pc) = (self.t - 1, self.cpu.pc);
                 if let Some(stop) = self.s.wp.as_deref_mut().and_then(|w| w.resume(fetch, pc)) {
                     self.last_stop = Some(stop);
@@ -1157,7 +1186,7 @@ impl Core {
                     continue;
                 }
             }
-            if self.history.enabled() && self.idx == 0 && self.layout != BRK_LAYOUT {
+            if self.history.enabled() && self.idx == 0 && self.layout < BRK_LAYOUT {
                 let pc = self.cpu.pc;
                 let operand = |offset| {
                     let addr = pc.wrapping_add(offset);

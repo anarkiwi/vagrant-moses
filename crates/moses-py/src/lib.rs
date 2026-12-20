@@ -1731,7 +1731,10 @@ impl Machine {
             // SAFETY: as above; the pointees outlive this closure.
             let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
             match bus {
-                // A staged reset fetch precedes the first bus instruction.
+                // The first fetch leaves the bus at the reset instruction's start.
+                Some(_) if core.reset_pending() && limit == core.t + 1 => {
+                    core.run_boundary(&mut host, limit)
+                }
                 Some(_) if boundary && limit == core.t && !core.boundary() => {
                     core.run_boundary(&mut host, limit)
                 }
@@ -2017,9 +2020,15 @@ impl Machine {
         Ok(Some(d))
     }
 
-    /// Bring the chips to `cycle` (default: the power-on delay) and start the CPU at `entry`.
-    #[pyo3(signature = (entry, cycle=None))]
-    fn reset(slf: &Bound<'_, Self>, entry: u16, cycle: Option<i64>) -> PyResult<i64> {
+    /// Whether the first opcode fetch after reset is still due.
+    #[getter]
+    fn reset_pending(&self) -> PyResult<bool> {
+        Ok(self.core()?.reset_pending())
+    }
+
+    /// Set PC to `entry` (default: reset vector) at `cycle` (default: power-on delay).
+    #[pyo3(signature = (entry=None, cycle=None))]
+    fn reset(slf: &Bound<'_, Self>, entry: Option<u16>, cycle: Option<i64>) -> PyResult<i64> {
         let py = slf.py();
         let me = slf.get();
         let cycle = match cycle {
