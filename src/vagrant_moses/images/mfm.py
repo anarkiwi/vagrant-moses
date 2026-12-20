@@ -523,10 +523,12 @@ def build_track(specs, lead, payloads=None):
     return out.arrays()
 
 
-def encode_track(specs, lead=LEAD, n=TRACK_BYTES):
+def encode_track(specs, lead=LEAD, n=TRACK_BYTES, *, allow_long=False):
     """Media ``(data, mark)`` of a layout, ``$4E`` to the index; any byte values."""
     media, mark, _, _ = build_track(specs, lead)
     if len(media) > n:
+        if allow_long:
+            return media, mark
         raise ValueError(f"layout of {len(media)} bytes exceeds {n}")
     pad = n - len(media)
     return (

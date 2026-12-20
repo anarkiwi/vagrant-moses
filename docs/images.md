@@ -4,6 +4,8 @@
 media the native drives run on: `drive.Disk` (GCR cells by `(side, halftrack)`) and
 `drive.MfmDisk` (1581 bytes by `(cylinder, head)`). It needs the `images` extra (numba
 for the NBZ, P64 and CRC kernels, tqdm for progress bars).
+See [1581 disk maps](mfm-map.md), [synthetic flux](flux-synthesis.md) and [listing files from a loaded disk](media.md#listing-and-mounting-one-capture).
+
 
 ```python
 from vagrant_moses import images

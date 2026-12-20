@@ -1,8 +1,8 @@
-"""Format-independent GCR disk captures: sniffing loader, analysis and conversion.
+"""Format-independent disk captures: sniffing loader, analysis and conversion.
 
 Every GCR format (:data:`disks.GCR_KINDS`) loads into a :class:`DiskImage`: per track
 key (halftrack, with ``SIDE1`` for the second side) a list of :class:`Capture` bit
-streams. MFM images load with :func:`mfmcap.load_disk`.
+streams. MFM images load as :class:`mfmcap.MfmDisk`.
 """
 
 import os
@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 from tqdm import tqdm
 
-from . import disks
+from . import disks, mfmcap
 from .capture import framed_capture, segments
 from .convert import (
     d64_to_g64,
@@ -291,7 +291,7 @@ def _from_parsed(kind, parsed, options):
         return from_d64(parsed)
     if kind == "d71":
         return from_d71(parsed)
-    raise ValueError(f"{kind} holds MFM tracks: read it with mfmcap.load_disk")
+    return mfmcap.from_image(kind, parsed, options.get("progress", False))
 
 
 def loads(buf, name="", **options):

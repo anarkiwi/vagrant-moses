@@ -1,4 +1,10 @@
 {
+ "mfm": {
+  "mode": 5,
+  "bit_rate": 250000,
+  "gap_slip": 1,
+  "interleave": 1
+ },
  "linear": {
   "sync_short": 11.0,
   "sync_long": 678.0,

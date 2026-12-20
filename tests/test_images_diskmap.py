@@ -142,7 +142,7 @@ def test_extra_captures_add_revolutions():
 
 def test_thresholds_load(tmp_path):
     thr = load_thresholds()
-    assert set(thr) == {"linear", "circular"}
+    assert set(thr) == {"linear", "circular", "mfm"}
     assert thr["circular"]["fill_classes"] and np.isfinite(thr["linear"]["sync_long"])
     (tmp_path / "summary.json").write_text(json.dumps({"thresholds": thr}))
     assert load_thresholds(tmp_path / "summary.json") == thr

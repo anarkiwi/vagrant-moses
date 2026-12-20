@@ -6,7 +6,7 @@ import zipfile
 
 import numpy as np
 import pytest
-from imagegen import random_d64, random_d71, simulate_capture, simulate_flux, track_bits
+from imagegen import random_d64, random_d71, simulate_capture, track_bits
 
 from vagrant_moses.images import (
     G64,
@@ -20,6 +20,7 @@ from vagrant_moses.images import (
     gcr,
     image as images,
     kryoflux,
+    simulate_flux,
     write_d64,
     write_d71,
     write_g64,
@@ -362,13 +363,12 @@ def test_bit_captures_without_flux_go_to_p64_through_their_best_revolution():
     assert images.track_name(3 | SIDE1) == "1.5"
 
 
-def test_d71_loads_and_mfm_kinds_refuse():
+def test_d71_and_empty_imd_load():
     d71 = random_d71(5)
     image = loads(write_d71(d71))
     assert image.kind == "d71" and any(k & SIDE1 for k in image.tracks)
     assert np.array_equal(g64_to_d71(to_g64(image), progress=False).data, d71.data)
-    with pytest.raises(ValueError, match="MFM"):
-        loads(b"IMD 1.18\x1a")
+    assert loads(b"IMD 1.18\x1a").kind == "imd"
 
 
 def test_kryoflux_zip_and_stream_names_load(tmp_path):

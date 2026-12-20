@@ -302,9 +302,15 @@ def mfm_track_stats(data, flags=None, cylinder=0, head=0):
     rec["cylinder"], rec["head"] = cylinder, head
     for name in mfm.SECTOR_DTYPE.names:
         rec[name] = dec[name]
-    row = np.zeros(1, MFM_TRACK_DTYPE)
-    row["cylinder"], row["head"], row["bytes"] = cylinder, head, len(data)
+    row = mfm_summary(rec, cylinder, head, len(data))
     row["marks"], row["weak"] = np.count_nonzero(flags & 1), np.count_nonzero(flags & 2)
+    return row, rec
+
+
+def mfm_summary(rec, cylinder, head, length, dtype=MFM_TRACK_DTYPE):
+    """Summarise decoded sector records in a track row."""
+    row = np.zeros(1, dtype)
+    row["cylinder"], row["head"], row["bytes"] = cylinder, head, length
     row["records"], row["expected"] = len(rec), mfm.SECTORS
     row["kind"] = TrackKind.FORMATTED if len(rec) else TrackKind.UNFORMATTED
     has_id = rec["id_pos"] >= 0
@@ -317,7 +323,7 @@ def mfm_track_stats(data, flags=None, cylinder=0, head=0):
         row[name] = np.count_nonzero(rec["error"] == err)
     for name, flag in _MFM_FLAGS:
         row[name] = np.count_nonzero(rec["flags"] & flag)
-    return row, rec
+    return row
 
 
 def mfm_stats(disk, progress=False):

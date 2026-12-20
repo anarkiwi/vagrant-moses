@@ -307,21 +307,10 @@ def test_unreadable_gcr_images_are_media_errors():
 
 
 def _flux_tracks(disk):
-    """``{scp track: FluxTrack}`` of a GCR disk read for two revolutions at 40 MHz."""
-    # pylint: disable=import-outside-toplevel
-    import numpy as np
-    from imagegen import simulate_flux
+    """Two indexed revolutions of each track at 40 MHz."""
+    from vagrant_moses.images import synthesize_flux
 
-    from vagrant_moses.images import FluxTrack, gcr
-
-    out = {}
-    for (side, half), track in disk.tracks.items():
-        zone = gcr.density(len(track.cells), disk.rpm)
-        times, index = simulate_flux(track.cells, zone, 2)
-        samples = np.rint(times * 40e6).astype(np.int64)
-        intervals = np.diff(np.concatenate(([0], samples)))
-        out[half - 2 + side] = FluxTrack(intervals, np.rint(index * 40e6), 40e6)
-    return out
+    return synthesize_flux(disk, 2).tracks
 
 
 def test_flux_and_imd_images_read_through_their_decoded_sectors():

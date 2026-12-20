@@ -166,7 +166,7 @@ def _best(tracks):
 
 
 def track_from_decodes(key, tracks):
-    """:class:`ImdTrack` (250 kbps MFM) of the decodes of one ``(cylinder, head)``;
+    """:class:`ImdTrack` of the decodes of one ``(cylinder, head)``;
     None without a readable ID. ID CRC errors are left out, as ImageDisk cannot read them.
     """
     chosen = _best(tracks)
@@ -197,7 +197,7 @@ def from_decodes(decodes, header=None):
     return Imd(header or default_header(), [t for t in tracks if t is not None])
 
 
-def specs(track):
+def specs(track, *, analysis=False):
     """:class:`mfm.SectorSpec` layout of an IMD track: data errors as bad CRCs,
     unavailable data as a missing data field, gap3 shrunk (to at least
     :data:`MIN_GAP`, the WD1772 minimum) when the sectors overflow the track."""
@@ -219,6 +219,8 @@ def specs(track):
     )
     room = (mfm.TRACK_BYTES - used) // max(len(out), 1)
     gap3 = min(mfm.GAP3, room)
+    if analysis:
+        gap3 = max(MIN_GAP, gap3)
     if gap3 < MIN_GAP:
         raise ValueError(f"cylinder {track.cylinder}: sectors exceed the track")
     for spec in out:
@@ -226,11 +228,13 @@ def specs(track):
     return out
 
 
-def to_tracks(image):
+def to_tracks(image, *, analysis=False):
     """Media ``{(cylinder, head): (data, mark)}`` of an IMD's MFM tracks."""
     out = {}
     for track in image.tracks:
-        if track.mode != MODE_MFM_250:
+        if not analysis and track.mode != MODE_MFM_250:
             raise ValueError(f"IMD mode {track.mode} is not 250 kbps MFM")
-        out[(track.cylinder, track.head)] = mfm.encode_track(specs(track))
+        out[(track.cylinder, track.head)] = mfm.encode_track(
+            specs(track, analysis=analysis), allow_long=analysis
+        )
     return out

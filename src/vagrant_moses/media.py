@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from itertools import accumulate
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
+from .drive import Disk, MfmDisk
+
 SECTOR_SIZE = 256
 FILE_TYPES = ("DEL", "SEQ", "PRG", "USR", "REL")
 TYPE_PRG = 2
@@ -227,28 +229,25 @@ def _is_mfm(data: bytes) -> bool:
 
 def gcr_sectors(data) -> bytes:
     """The D64 (or, for a two-sided image, D71) of a GCR or flux image's decoded
-    sectors; ``data`` is the image's bytes, or a KryoFlux stream set
-    (``{name: bytes}``)."""
-    from .images import disks  # pylint: disable=import-outside-toplevel
-
+    sectors. Accepts an already decoded Disk, image bytes or KryoFlux streams."""
     try:
-        kind, image = disks.parse(data)
-        disk = disks.to_disk(kind, image)
-        sides = {side for side, _ in disk.tracks}
-        return disks.from_disk(disk, "d71" if sides - {0} else "d64")
+        disk = data if isinstance(data, Disk) else Disk.from_image(data)
+        return disk.to_image("d71" if any(side for side, _ in disk.tracks) else "d64")
     except ValueError as exc:
         raise MediaError(f"unreadable GCR image: {exc}") from exc
 
 
-def mfm_sectors(data: bytes) -> bytes:
-    """The D81 of an MFM (IMD) image's decoded sectors."""
+def mfm_sectors(data: bytes | MfmDisk) -> bytes:
+    """The D81 of a decoded MfmDisk or IMD image."""
     from .images import disks  # pylint: disable=import-outside-toplevel
 
     try:
+        if isinstance(data, MfmDisk):
+            return data.to_image()
         kind, image = disks.parse(data)
         if kind not in disks.MFM_KINDS:
             raise ValueError(f"{kind} is not an MFM image")
-        return disks.from_disk(disks.to_disk(kind, image), "d81")
+        return disks.to_disk(kind, image).to_image()
     except ValueError as exc:
         raise MediaError(f"unreadable MFM image: {exc}") from exc
 
@@ -281,12 +280,16 @@ def _disk_prgs(name: str, data: bytes, on_error: ErrorHandler):
 
 
 def iter_prgs(
-    name: str, data: bytes, on_error: ErrorHandler = None, disks: bool = True
+    name: str,
+    data: bytes | Disk | MfmDisk,
+    on_error: ErrorHandler = None,
+    disks: bool = True,
 ) -> Iterator[Tuple[str, bytes]]:
     """``(path, bytes)`` for every leaf reached through gzip/zip/disk/t64/p00 nesting.
 
-    Containers are detected by content (disk images by size or signature, or by
-    extension when truncated); KryoFlux stream files in a zip are read as one disk per
+    A loaded Disk or MfmDisk uses its current tracks, yielding the sector image
+    with ``disks=False``. Containers are detected by content (disk images by size or
+    signature, or by extension when truncated); KryoFlux stream files in a zip are read as one disk per
     set (``prefix/FILE`` paths); paths join names with ``/``; ``disks=False`` yields
     disk images (and stream files) whole.
     ``on_error(path, exc)`` receives unreadable members and truncated disk files, and
@@ -294,7 +297,13 @@ def iter_prgs(
     """
     low = name.lower()
     try:
-        if data[:2] == b"\x1f\x8b":
+        if isinstance(data, (Disk, MfmDisk)):
+            sectors = gcr_sectors(data) if isinstance(data, Disk) else mfm_sectors(data)
+            if disks:
+                yield from _disk_prgs(name, sectors, on_error)
+            else:
+                yield name, sectors
+        elif data[:2] == b"\x1f\x8b":
             inner = name[:-3] if low.endswith(".gz") else name
             yield from iter_prgs(inner, gzip.decompress(data), on_error, disks)
         elif data[:4] == b"PK\x03\x04":
