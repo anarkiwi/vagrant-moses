@@ -17,7 +17,7 @@ use crate::reu::Reu;
 use crate::sched::{Sched, PHI2};
 use crate::seg::{self, Profiled, END_EVENT, END_IRQ};
 use crate::smc;
-use crate::sys::{BusRef, Host, SidDev, Sys, RAM};
+use crate::sys::{Host, SidDev, Sys, RAM};
 use crate::vic::Vic;
 use crate::wire::Wire;
 use crate::wp::{self, Watched};
@@ -1263,7 +1263,7 @@ impl Core {
                 c.begin(self.layout as u8, self.cpu.a, self.cpu.x);
             }
         }
-        self.cpu.step(&mut BusRef { s: &mut self.s, h });
+        h.execute(&mut self.cpu, &mut self.s);
         if copying {
             copies::end(&mut self.s, self.op_pc, self.layout as u8, mapping);
         }

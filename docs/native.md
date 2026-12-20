@@ -937,3 +937,31 @@ Fetches carry address, mapping and byte. Indexed pairs carry base and index,
 or the pointer address and effective address for `(zp,X)`. Optional
 `track_operands((pc, addr))` samples the visible byte just before each
 execution at that PC, with None where an I/O read would have side effects.
+
+### Native instruction translations
+
+On the native machine, `run(limit, translation=absolute_path)` loads a trusted
+shared library for that run. Loading executes native code with the process's
+privileges. Only use libraries you trust. The entry point has this C ABI.
+
+```c
+typedef struct {
+  uint16_t pc;
+  uint8_t a, x, y, sp, p;
+} Registers;
+typedef uint8_t (*Access)(void *, uint8_t, uint16_t, uint8_t);
+uint32_t moses_step_v1(Registers *, uint8_t opcode, void *ctx, Access bus);
+```
+
+The scheduler owns opcode fetch, interrupt sequencing, bus stalls, dummy
+cycles, BRK, JAM and ANE. At the scheduled execution point the translation
+receives the current registers and opcode. It sets the next PC and registers,
+and returns the nominal cycle count including instruction penalties.
+A zero result stops the run with an error. The native scheduler determines
+elapsed cycles from the instruction and machine state.
+
+Call `bus(ctx, kind, address, value)` synchronously for each access, in order.
+Kinds 0 through 5 are operand fetch, data load, data store, stack read,
+stack write and indirect control read. The value argument supplies the byte
+for writes. Reads return the byte. Neither pointer nor the callback may be
+retained, shared between threads or used after the step returns.

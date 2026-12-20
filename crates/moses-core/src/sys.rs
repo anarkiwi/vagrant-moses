@@ -43,6 +43,13 @@ pub enum SidDev {
 
 /// The Python side of the machine: SID devices, the event sink and the hooks.
 pub trait Host {
+    /// Execute the decoded instruction on this machine’s bus at its scheduled cycle.
+    fn execute(&mut self, cpu: &mut jennings_core::Cpu, s: &mut Sys)
+    where
+        Self: Sized,
+    {
+        cpu.step(&mut BusRef { s, h: self });
+    }
     /// The run feeds the segment profiler ([`crate::seg::Profiled`]).
     const SEG: bool = false;
     /// The run checks the CPU's accesses against the watchpoints and tracks copy provenance
