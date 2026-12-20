@@ -207,6 +207,14 @@ def test_a_step_into_an_interrupt_handler_runs_its_entry_with_the_instruction():
     assert m.drive_step(8) == _step(back, cycle + 10)
 
 
+def test_brk_is_an_instruction_step_even_at_the_irq_vector():
+    m = _machine(roms=(_rom({0xC000: [0x00]}),))
+    pc, *_, sp, _, cycle = m.drive_cpu(8)
+    assert pc == 0xC000
+    assert m.drive_step(8) == _step(0xC000, cycle + 7)
+    assert m.drive_read(8, 0x0100 + ((sp - 2) & 0xFF), 1)[0] & 0x10
+
+
 def test_irq_after_a_store_that_replaces_its_opcode_with_brk():
     parts = {**TIMED, 0xC014: [0x78], 0xC015: [0x6C, 0x00, 0x02]}
     m = _machine(roms=())
