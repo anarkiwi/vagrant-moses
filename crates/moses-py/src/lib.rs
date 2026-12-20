@@ -2352,7 +2352,32 @@ impl Machine {
         tape::press(self.core()?, moses_core::tape::Button::Stop)
     }
 
-    /// The key held, `"stop"`, `"play"` or `"record"`; `None` without a tape.
+    /// Wind to the start immediately and hold REWIND.
+    fn tape_rewind(&self) -> PyResult<()> {
+        tape::press(self.core()?, moses_core::tape::Button::Rewind)
+    }
+
+    /// Wind to the end immediately and hold FAST FORWARD.
+    fn tape_forward(&self) -> PyResult<()> {
+        tape::press(self.core()?, moses_core::tape::Button::Forward)
+    }
+
+    /// Seek to the start of pulse `pulse` (zero based), or `tape_length` for the end.
+    /// The button, motor and write log are preserved.
+    fn tape_seek(&self, pulse: i64) -> PyResult<()> {
+        let core = self.core()?;
+        if core.s.tape.is_none() {
+            return Err(PyRuntimeError::new_err("no tape is inserted"));
+        }
+        if !usize::try_from(pulse).is_ok_and(|pos| core.tape_seek_at(pos, core.t)) {
+            return Err(PyValueError::new_err(
+                "pulse must be between 0 and tape_length",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The key held, `"stop"`, `"play"`, `"record"`, `"rewind"` or `"forward"`; `None` without a tape.
     #[getter]
     fn tape_button(&self) -> PyResult<Option<&'static str>> {
         Ok(self.core()?.s.tape.as_deref().map(|t| tape::name(t.button)))

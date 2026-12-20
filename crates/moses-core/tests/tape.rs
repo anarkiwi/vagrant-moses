@@ -110,3 +110,29 @@ fn a_fork_runs_its_tape_alike() {
         moses_core::digest::digest(&f, None)
     );
 }
+
+#[test]
+fn seeking_replaces_the_pending_edge_and_winding_cancels_it() {
+    let mut c = idle();
+    assert!(!c.tape_seek_at(0, c.t));
+    c.insert_tape(vec![100, 200, 300]);
+    c.poke(1, 0x17);
+    c.tape_button(Button::Play);
+    c.run(&mut Quiet, 2050);
+    assert!(c.tape_seek_at(1, c.t));
+    assert!(!c.tape_seek_at(4, c.t));
+    c.run(&mut Quiet, 2250);
+    assert!(!flagged(&c));
+    c.run(&mut Quiet, 2251);
+    assert!(flagged(&c));
+    assert_eq!(c.s.tape.as_ref().unwrap().pos, 2);
+    c.s.io_get(&mut Quiet, 0xDC0D);
+    c.tape_button(Button::Rewind);
+    c.run(&mut Quiet, 3000);
+    assert!(!flagged(&c));
+    assert_eq!(c.s.tape.as_ref().unwrap().pos, 0);
+    c.tape_button(Button::Forward);
+    c.run(&mut Quiet, 4000);
+    assert!(!flagged(&c));
+    assert_eq!(c.s.tape.as_ref().unwrap().pos, 3);
+}

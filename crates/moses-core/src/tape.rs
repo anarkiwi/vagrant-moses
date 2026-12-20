@@ -24,6 +24,8 @@ pub enum Button {
     Stop = 0,
     Play = 1,
     Record = 2,
+    Rewind = 3,
+    Forward = 4,
 }
 
 /// The datasette and its tape.
@@ -82,7 +84,7 @@ impl Tape {
 
     /// Whether the tape moves under the head.
     pub fn moving(&self) -> bool {
-        self.motor && self.button != Button::Stop
+        self.motor && matches!(self.button, Button::Play | Button::Record)
     }
 
     /// Whether the tape moves with RECORD held.
@@ -99,6 +101,28 @@ impl Tape {
         } else {
             Some(self.left)
         }
+    }
+
+    /// Move to the start of a pulse or the end of the tape, preserving the controls.
+    pub fn seek(&mut self, pulse: usize, t: i64, inputs: &mut Inputs) -> bool {
+        if pulse > self.pulses.len() {
+            return false;
+        }
+        self.pos = pulse;
+        self.left = self.pulses.get(pulse).map_or(0, |&p| p as i64);
+        self.arm(t, inputs);
+        true
+    }
+
+    /// A wind key positions the tape immediately and holds the sense line low.
+    pub fn press(&mut self, button: Button, t: i64, inputs: &mut Inputs) {
+        let target = match button {
+            Button::Rewind => 0,
+            Button::Forward => self.pulses.len(),
+            _ => return self.set(self.motor, button, t, inputs),
+        };
+        self.button = button;
+        self.seek(target, t, inputs);
     }
 
     /// Set the motor and the keys at cycle `t`, stopping or starting the tape.
@@ -138,9 +162,7 @@ impl Tape {
 
     /// The edge due at cycle `t` passes the head: whether it reaches FLAG (PLAY held).
     pub fn edge(&mut self, t: i64, inputs: &mut Inputs) -> bool {
-        self.pos += 1;
-        self.left = self.pulses.get(self.pos).map_or(0, |&p| p as i64);
-        self.arm(t, inputs);
+        self.seek(self.pos + 1, t, inputs);
         self.button == Button::Play
     }
 
@@ -169,13 +191,26 @@ impl crate::Core {
         self.s.tape.take()
     }
 
+    /// Seek at cycle `t`; false without a tape or beyond its end.
+    pub fn tape_seek_at(&mut self, pulse: usize, t: i64) -> bool {
+        let s = &mut self.s;
+        s.tape
+            .as_deref_mut()
+            .is_some_and(|tape| tape.seek(pulse, t, &mut s.inputs))
+    }
+
     /// Hold `button` (STOP releases the keys) from the machine's cycle on; false without a
     /// tape.
     pub fn tape_button(&mut self, button: Button) -> bool {
-        let (t, s) = (self.t, &mut self.s);
+        self.tape_button_at(button, self.t)
+    }
+
+    /// Hold `button` from cycle `t`; false without a tape.
+    pub fn tape_button_at(&mut self, button: Button, t: i64) -> bool {
+        let s = &mut self.s;
         match s.tape.as_deref_mut() {
             Some(tape) => {
-                tape.set(tape.motor, button, t, &mut s.inputs);
+                tape.press(button, t, &mut s.inputs);
                 true
             }
             None => false,

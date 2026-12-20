@@ -146,7 +146,15 @@ def test_a_kernal_tape_lays_out_header_and_data():
 
 def test_the_python_machine_has_no_datasette():
     m = Machine(backend="python")
-    for call in (lambda: m.insert_tape([8]), m.tape_play, m.tape_record, m.tape_stop):
+    for call in (
+        lambda: m.insert_tape([8]),
+        m.tape_play,
+        m.tape_record,
+        m.tape_stop,
+        m.tape_rewind,
+        m.tape_forward,
+        lambda: m.tape_seek(0),
+    ):
         with pytest.raises(NotImplementedError):
             call()
     assert not m.eject_tape() and m.tape_written() == []
@@ -239,6 +247,76 @@ def test_the_tape_stands_while_the_motor_is_off_or_stop_is_held():
     assert m.tape_position == 10
 
 
+@native
+def test_wind_keys_hold_sense_and_preserve_the_inserted_tape():
+    m, seen = _poll(tape.write_tap([400, 800, 1600]), 600)
+    assert len(seen) == m.tape_position == 1
+    m[1] = 0x37
+    m.tape_rewind()
+    assert (m.tape_button, m.tape_position, m.tape_length) == ("rewind", 0, 3)
+    assert not m.tape_motor and not m[1] & 0x10
+    m[1] = 0x17
+    m.run(m.cycle + 3000)
+    assert m.tape_motor and m.tape_position == 0
+    m.tape_forward()
+    assert (m.tape_button, m.tape_position) == ("forward", 3)
+    assert not m[1] & 0x10
+    m.tape_seek(1)
+    assert m.tape_button == "forward"
+    m.tape_play()
+    m.run(m.cycle + 600)
+    assert m.tape_position == 1
+    m.run(m.cycle + 400)
+    assert m.tape_position == 2
+    m.tape_stop()
+    assert m[1] & 0x10
+
+
+@native
+def test_seek_preserves_recording_and_resets_the_partial_pulse():
+    m = Machine(backend="native")
+    m.ram[0xC000:0xC003] = b"\x4c\x00\xc0"
+    m.reset(0xC000)
+    m.insert_tape([200, 800])
+    m[1] = 0x17
+    m.tape_record()
+    m[1] = 0x1F
+    log = m.tape_written()
+    assert log
+    m.run(m.cycle + 600)
+    m.tape_seek(1)
+    assert m.tape_button == "record" and m.tape_written() == log
+    clone = m.clone()
+    m.run(m.cycle + 600)
+    assert m.tape_position == 1
+    m.run(m.cycle + 400)
+    clone.run(m.cycle)
+    assert m.tape_position == 2 and clone.digest() == m.digest()
+    m.tape_rewind()
+    m.tape_forward()
+    assert m.tape_written() == log
+
+
+@native
+def test_seek_range_and_keys_without_a_tape():
+    m = Machine(backend="native")
+    for call in (m.tape_rewind, m.tape_forward, lambda: m.tape_seek(0)):
+        with pytest.raises(RuntimeError, match="no tape"):
+            call()
+    m.insert_tape([])
+    m.tape_seek(0)
+    m.tape_forward()
+    assert m.tape_position == 0
+    m.insert_tape([100])
+    m.tape_seek(m.tape_length)
+    assert m.tape_position == 1 and m.tape_button == "stop"
+    before = m.digest()
+    for pulse in (-1, 2):
+        with pytest.raises(ValueError, match="pulse"):
+            m.tape_seek(pulse)
+        assert m.digest() == before
+
+
 def _turbo(data=DATA, drive=False):
     m = Machine(backend="native")
     if drive:
@@ -269,6 +347,20 @@ def test_a_turbo_loader_loads_byte_exact_at_a_fixed_cycle():
     assert done == TURBO_DONE and not m.tape_motor
     again, _, _ = _turbo()
     assert _finish(again, labels) == done and again.digest() == m.digest()
+
+
+@native
+def test_seek_to_the_second_program_skips_the_first():
+    m = Machine(backend="native")
+    labels = tapegen.place_loader(m.ram)
+    first = tapegen.turbo_tape(0x2000, b"first")
+    second = tapegen.turbo_tape(0x2000, DATA)
+    m.insert_tape(tape.write_tap(np.concatenate((first, second))))
+    m.tape_seek(len(first))
+    m.tape_play()
+    m.reset(labels["start"])
+    assert _finish(m, labels) == TURBO_DONE
+    assert bytes(m.ram[0x2000 : 0x2000 + len(DATA)]) == DATA
 
 
 @native

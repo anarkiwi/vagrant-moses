@@ -222,6 +222,9 @@ from vagrant_moses import tape
 m.insert_tape(open("game.tap", "rb").read())   # or pulses: cycles between falling edges
 m.tape_play()                                  # tape_record(), tape_stop()
 m.tape_button, m.tape_position, m.tape_length, m.tape_motor
+m.tape_forward()                              # hold FAST FORWARD at the end
+m.tape_rewind()                               # hold REWIND at the start
+m.tape_seek(0)                                # position the head, leave the keys alone
 m.eject_tape()
 m.insert_tape(tape.kernal_tape(prg, b"NAME"))  # a PRG as the KERNAL's SAVE writes it
 m.insert_tape([]); m.tape_record()             # then SAVE; m.tape_written() logs the write line
@@ -236,9 +239,20 @@ start of its cycle, before the chips' events of that cycle: ICR bit 4 is set for
 that cycle and, enabled, raises the IRQ as any CIA source does. With RECORD held the tape
 moves past its pulses without reaching FLAG. Past the last pulse no edge falls.
 
+**Positioning.** REWIND and FAST FORWARD move immediately to pulse zero or
+`tape_length`, even with the motor off. The key stays down (`tape_button` is
+`"rewind"` or `"forward"`) until another key is pressed. Winding generates no
+FLAG edges. The model omits spool travel time and leaves the motor line under
+CPU control.
+
+`tape_seek(n)` positions the head at the start of zero-based pulse `n`. The
+range includes `tape_length` for the end. Seeking preserves the keys, motor
+and recording log. During playback the next edge is due after the full
+duration of pulse `n`, even when seeking to the current pulse.
+
 **The port.** `$01` bit 5 runs the motor while it is an output driven low or an input (the
-C64's motor driver then pulls it low): `ddr & data & 0x20 == 0`. Bit 4 reads low while PLAY
-or RECORD is held and the bit is an input. Bit 3 is the write line, high when driven high or
+C64's motor driver then pulls it low): `ddr & data & 0x20 == 0`. Bit 4 reads low while a key is held
+and the bit is an input. Bit 3 is the write line, high when driven high or
 not driven: `(~ddr | data) & 0x08`. A CPU store to `$00`/`$01` moves the lines on its write
 cycle (a read-modify-write on its last), a host's `m[1] = v` on the machine's cycle, and
 `tape_play` and the other keys act on the machine's cycle. A real datasette's motor takes
