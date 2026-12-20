@@ -5,7 +5,8 @@ import hashlib
 
 import numpy as np
 import pytest
-from imagegen import BAM, formatted_d81, random_d64, random_d71, simulate_capture
+from imagegen import BAM, formatted_d81, random_d64, random_d71
+from vagrant_moses.images.synth import simulate_capture
 
 from vagrant_moses.images import (
     D64,

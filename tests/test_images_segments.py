@@ -29,7 +29,7 @@ from vagrant_moses.images.sector import (
     decode_track,
     format_track,
 )
-from imagegen import byte_capture, simulate_capture
+from vagrant_moses.images.synth import byte_capture, simulate_capture
 
 CAPTURE_BYTES = 31 * 256
 

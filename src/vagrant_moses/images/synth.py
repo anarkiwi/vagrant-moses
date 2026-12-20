@@ -7,6 +7,8 @@ from tqdm import tqdm
 
 from ..drive import Disk
 from . import gcr, p64
+from .capture import SYNC_ERROR_BITS, ByteCapture
+from .gcr import SYNC_MIN_BITS, runs_of_ones
 from .convert import d64_to_g64
 from .d64 import D64
 from .g64 import FIRST_HALFTRACK, G64, SIDE1, G64Track
@@ -22,10 +24,12 @@ def _validate(revolutions, jitter, rpm):
         raise ValueError("rpm must be finite and positive")
 
 
-def simulate_flux(track_bits, zone, revolutions, jitter=0.0, rpm=300.0, rng=None):
+def simulate_flux(
+    track_bits, zone, revolutions, jitter=0.0, rpm=300.0, rng=None, *, phase=0.25
+):
     """Transition and index times in seconds of a bit track written at 300 rpm.
 
-    Pulses sit a quarter cell into each one cell plus Gaussian jitter (standard
+    Pulses sit phase cells into each one cell plus Gaussian jitter (standard
     deviation in cells). The rng argument accepts a seed or NumPy generator.
     """
     _validate(revolutions, jitter, rpm)
@@ -34,7 +38,7 @@ def simulate_flux(track_bits, zone, revolutions, jitter=0.0, rpm=300.0, rng=None
     ones = np.flatnonzero(track_bits)
     starts = len(track_bits) * np.arange(revolutions)
     cells = (starts[:, None] + ones).ravel()
-    times = (cells + 0.25 + jitter * rng.standard_normal(len(cells))) * cell
+    times = (cells + phase + jitter * rng.standard_normal(len(cells))) * cell
     return np.sort(times), len(track_bits) * cell * np.arange(revolutions + 1)
 
 
@@ -155,3 +159,55 @@ def synthesize_flux(
         )
         capture.tracks[number] = _capture(pulses, pitch, revolutions, jitter, rpm, rng)
     return capture
+
+
+def simulate_capture(track_bits, length, start=0, noise=0.0, weak=None, rng=None):
+    """``length`` bits of a circular track read from bit ``start``, each flipped with
+    probability ``noise``; ``weak`` ``(offset, size)`` reads fresh random bits."""
+    rng = np.random.default_rng(rng)
+    track_bits = np.asarray(track_bits, dtype=np.uint8)
+    pos = (start + np.arange(length)) % len(track_bits)
+    out = track_bits[pos]
+    if weak is not None:
+        offset, size = weak
+        region = (pos - offset) % len(track_bits) < size
+        out[region] = rng.integers(0, 2, int(region.sum()), dtype=np.uint8)
+    return out ^ (rng.random(length) < noise).astype(np.uint8)
+
+
+def _syncs(stream, start):
+    """Complete sync runs ``(starts, lengths)`` after the capture starts, and that start."""
+    starts, lengths = runs_of_ones(stream)
+    whole = starts + lengths < len(stream)
+    starts, lengths = starts[whole], lengths[whole]
+    if start != "sync":
+        return starts, lengths, 0
+    frame = int(starts[starts > 0][0] + lengths[starts > 0][0])
+    keep = starts >= frame
+    return starts[keep], lengths[keep], frame
+
+
+def byte_capture(stream, nbytes, start="sync", sync_error=SYNC_ERROR_BITS, rng=None):
+    """What byte ready latches from a bit stream, with syncs measured to ``±sync_error``.
+
+    Each sync restarts byte framing; bytes complete until SYNC asserts on the
+    tenth one. ``start="sync"`` begins after the first complete sync.
+    """
+    rng = np.random.default_rng(rng)
+    stream = np.asarray(stream, np.uint8)
+    starts, lengths, frame = _syncs(stream, start)
+    frames = np.concatenate(([frame], starts + lengths))
+    counts = np.append(starts + SYNC_MIN_BITS - 1, len(stream)) - frames
+    counts = np.maximum(counts, 0) // 8
+    idx = np.concatenate([f + np.arange(8 * c) for f, c in zip(frames, counts)])
+    data = np.packbits(stream[idx.astype(np.int64)])
+    positions = np.cumsum(counts)[:-1]
+    keep = positions < min(nbytes, len(data))
+    error = rng.integers(-sync_error, sync_error + 1, int(keep.sum()))
+    return ByteCapture(
+        data[:nbytes],
+        positions[keep],
+        np.maximum(lengths[keep] + error, SYNC_MIN_BITS),
+        start,
+        sync_error,
+    )

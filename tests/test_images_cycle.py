@@ -13,7 +13,7 @@ from vagrant_moses.images.cycle import (
     lag_window,
 )
 from vagrant_moses.images.sector import SectorError, decode_track, format_track
-from imagegen import simulate_capture
+from vagrant_moses.images.synth import simulate_capture
 
 NIB_BITS = 0x2000 * 8
 

@@ -6,7 +6,8 @@ import zipfile
 
 import numpy as np
 import pytest
-from imagegen import random_d64, random_d71, simulate_capture, track_bits
+from imagegen import random_d64, random_d71, track_bits
+from vagrant_moses.images.synth import simulate_capture
 
 from vagrant_moses.images import (
     G64,

@@ -6,7 +6,8 @@ from urllib.parse import urlparse
 import gcr
 import numpy as np
 import pytest
-from imagegen import formatted_d81, random_d64, random_d71, simulate_capture
+from imagegen import formatted_d81, random_d64, random_d71
+from vagrant_moses.images.synth import simulate_capture
 
 from vagrant_moses import images, media, roms
 from vagrant_moses.drive import (
