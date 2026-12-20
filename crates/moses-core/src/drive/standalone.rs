@@ -171,6 +171,14 @@ impl Standalone {
         self.tick(0)
     }
 
+    /// Has any completed cycle sampled the wires at or after `at`?
+    pub fn sampled_since(&self, at: u64) -> bool {
+        self.drives.iter().enumerate().any(|(i, d)| {
+            let cycles = d.cpu().cycles;
+            cycles > 0 && self.wires.access_tick(i, cycles - 1) >= at
+        })
+    }
+
     /// Run every drive to its first instruction boundary at or after tick `limit`, or until
     /// a line in `mask` changes: the tick of the change. A change the run went past, as
     /// when an instruction that starts before `limit` makes it after `limit`, counts.

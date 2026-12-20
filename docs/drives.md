@@ -471,8 +471,8 @@ would reach the wires at or after its last poll's read, as before an output.
 - `after=result` starts this table at that result's time, mark and held lines: a header
   call (go, the SYNC wait, found) then the burst's body, or SYNC slices looped from Python.
   `resume` and `after` exclude each other. Without either, `at_us` (default: now) is the
-  origin, and the host starts with the lines it holds then; one behind now returns
-  `"late"` at once.
+  origin, and the host starts with the lines it holds then. An origin behind now
+  returns `"late"` if a drive has already sampled the bus at or after that time.
 - `cut=(byte, outputs)`: from the start of that byte of the transfer (0: armed from the first
   op), `outputs` more outputs are made and the next is not; `cut_ops` counts those made.
 - `follow=[(when, then), ...]`: whenever the host holds a line of `when`, it also holds

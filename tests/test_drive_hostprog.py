@@ -282,6 +282,23 @@ def test_a_first_call_can_start_at_a_time_ahead():
     assert late.why == "late" and late.data == b""
 
 
+def test_host_can_start_after_the_last_sample_before_a_cycle_ends():
+    leader, reader = drive(), drive()
+    leader.write(CODE, b"\xea")
+    reader.write(CODE, b"\xad\x00\x18")
+    leader.call(CODE)
+    reader.call(CODE)
+    bus = Drives([leader, reader])
+    edge = leader.now_us + 1.75
+    bus.run_until((), until_us=edge)
+    assert reader.now_us < edge < leader.now_us
+    ops = [(hp.OUT, DATA, 0)]
+    assert reader.run_host(ops, 1, at_us=edge - 0.25).why == "late"
+    assert reader.run_host(ops, 1, at_us=edge).why == "done"
+    bus.run(4)
+    assert reader.a & 1
+
+
 def test_a_wait_past_its_budget_stops():
     d = drive()
     r = d.run_host([hp.wait(ATN, ATN, 0, 6)], 3, budget=5_000)
