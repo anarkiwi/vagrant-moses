@@ -26,8 +26,8 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "jennings-core"
-version = "0.51.0"
-source = "git+https://github.com/anarkiwi/jennings?tag=v0.51.0#d71ae06072d2a7a985e8d3ec048c69fed073efc2"
+version = "0.51.1"
+source = "git+https://github.com/anarkiwi/jennings?tag=v0.51.1#bbbc2d6d5c34880ec19784816e59e31fa680c6d3"
 
 [[package]]
 name = "libc"
@@ -37,7 +37,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "moses-core"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "cc",
  "jennings-core",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "moses-py"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "jennings-core",
  "moses-core",

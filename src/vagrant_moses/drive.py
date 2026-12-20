@@ -139,8 +139,9 @@ class Disk:
 
     @classmethod
     def from_image(cls, data_or_path, kind=None, **kw) -> "Disk":
-        """The disk of a D64/D71/G64/G71/NIB/NB2/NBZ/P64 image (bytes or a path);
-        ``kind`` None sniffs it. ``kw``: ``rpm``, ``seed``, ``write_protect``."""
+        """The disk of a D64/D71/G64/G71/NIB/NB2/NBZ/P64/SCP image or KryoFlux stream set
+        (bytes or a path); ``kind`` None sniffs it. ``kw``: ``rpm``, ``seed``,
+        ``write_protect``."""
         from .images import disks  # pylint: disable=import-outside-toplevel
 
         return _loaded_as(disks.load(data_or_path, kind, **kw), cls)
@@ -190,7 +191,8 @@ class MfmDisk:
 
     @classmethod
     def from_image(cls, data_or_path, kind=None, **kw) -> "MfmDisk":
-        """The disk of a D81 image (bytes or a path), its error bytes as bad sectors."""
+        """The disk of a D81 or IMD image (bytes or a path), D81 error bytes as bad
+        sectors."""
         from .images import disks  # pylint: disable=import-outside-toplevel
 
         return _loaded_as(disks.load(data_or_path, kind, **kw), cls)

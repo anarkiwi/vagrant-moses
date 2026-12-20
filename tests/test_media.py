@@ -304,3 +304,72 @@ def test_unreadable_gcr_images_are_media_errors():
     assert all(isinstance(e[1], MediaError) for e in errors)
     with pytest.raises(MediaError, match="unreadable GCR image"):
         list(iter_prgs("a.g64", b"GCR-1571\0"))
+
+
+def _flux_tracks(disk):
+    """``{scp track: FluxTrack}`` of a GCR disk read for two revolutions at 40 MHz."""
+    # pylint: disable=import-outside-toplevel
+    import numpy as np
+    from imagegen import simulate_flux
+
+    from vagrant_moses.images import FluxTrack, gcr
+
+    out = {}
+    for (side, half), track in disk.tracks.items():
+        zone = gcr.density(len(track.cells), disk.rpm)
+        times, index = simulate_flux(track.cells, zone, 2)
+        samples = np.rint(times * 40e6).astype(np.int64)
+        intervals = np.diff(np.concatenate(([0], samples)))
+        out[half - 2 + side] = FluxTrack(intervals, np.rint(index * 40e6), 40e6)
+    return out
+
+
+def test_flux_and_imd_images_read_through_their_decoded_sectors():
+    # pylint: disable=import-outside-toplevel
+    from vagrant_moses.drive import MARK
+    from vagrant_moses.images import SCP, disks, imd, write_scp, write_stream
+    from vagrant_moses.images.mfmcap import MfmDisk
+
+    img, _ = build_disk(GEOM["d64"], SAMPLE)
+    flux = _flux_tracks(disks.load(bytes(img)))
+    want = {n: d for n, d, t in SAMPLE if t & 0x0F == 2}
+    scp = write_scp(SCP(flux))
+    assert dict(iter_prgs("x.scp", scp)) == {f"x.scp/{n}": d for n, d in want.items()}
+    assert dict(iter_prgs("x", scp)) == {f"x/{n}": d for n, d in want.items()}
+    assert dict(iter_prgs("x", scp, disks=False)) == {"x": scp}
+    streams = [(f"dump/t{t // 2:02d}.0.raw", write_stream(f)) for t, f in flux.items()]
+    packed = zipped(streams + [("readme.txt", b"hi")])
+    got = dict(iter_prgs("r.zip", packed))
+    assert got == {f"r.zip/dump/t/{n}": d for n, d in want.items()} | {
+        "r.zip/readme.txt": b"hi"
+    }
+    assert len(dict(iter_prgs("r.zip", packed, disks=False))) == len(streams) + 1
+
+    img81, _ = build_disk(GEOM["d81"], SAMPLE)
+    mfm_disk = disks.load(bytes(img81))
+    decodes = MfmDisk.from_media(
+        "d81", {k: (t.data, t.flags & MARK > 0) for k, t in mfm_disk.tracks.items()}
+    ).tracks
+    raw = imd.write_imd(imd.from_decodes(decodes))
+    assert dict(iter_prgs("y.imd", raw)) == {f"y.imd/{n}": d for n, d in want.items()}
+    assert dict(iter_prgs("y", raw, disks=False)) == {"y": raw}
+
+
+def test_unreadable_flux_and_imd_images_are_media_errors():
+    errors = []
+    bad_set = zipped([("t00.0.raw", b"\x0d\x02\x0c\x00\x00")])
+    for name, data in (
+        ("a.scp", b"SCP"),
+        ("b.imd", b"IMD 1.18\x1a\x05"),
+        ("c.zip", bad_set),
+    ):
+        assert not list(iter_prgs(name, data, lambda *a: errors.append(a)))
+    assert [e[0] for e in errors] == ["a.scp", "b.imd", "c.zip/t"]
+    assert all(isinstance(e[1], MediaError) for e in errors)
+    with pytest.raises(MediaError, match="d64 is not an MFM image"):
+        list(iter_prgs("x.imd", bytes(174848)))
+    with pytest.raises(MediaError, match="unreadable GCR image"):
+        list(iter_prgs("c.zip", bad_set))
+    assert dict(iter_prgs("SCPLOAD", b"SCP" + bytes(10))) == {
+        "SCPLOAD": b"SCP" + bytes(10)
+    }

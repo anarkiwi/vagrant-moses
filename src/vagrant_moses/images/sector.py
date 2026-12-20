@@ -175,8 +175,9 @@ def valid_headers(hdr, valid):
     )
 
 
-def _windows(bits, starts, width):
-    return bits[(starts[:, None] + np.arange(width)) % len(bits)]
+def windows(bits, starts, width):
+    """``bits[start:start + width]`` for each start, wrapping around the revolution."""
+    return bits[(np.asarray(starts, np.int64)[:, None] + np.arange(width)) % len(bits)]
 
 
 def _read_errors(hdr, hvalid, blk, bvalid, blk_is_hdr, disk_id):
@@ -206,8 +207,8 @@ def _read_blocks(bits, ends, track, sectors, disk_id):
     Returns ``(headers, blocks, errors)``; syncs that do not start a header
     of a sector of this track get error 0.
     """
-    hdr, hvalid = decode_bits(_windows(bits, ends, 8 * HEADER_GCR_BYTES))
-    blk, bvalid = decode_bits(_windows(bits, ends, 8 * DATA_GCR_BYTES))
+    hdr, hvalid = decode_bits(windows(bits, ends, 8 * HEADER_GCR_BYTES))
+    blk, bvalid = decode_bits(windows(bits, ends, 8 * DATA_GCR_BYTES))
     is_hdr = (hdr[:, 0] == HEADER_ID) & hvalid[:, 0]
     nxt = np.roll(np.arange(len(ends)), -1)
     err = _read_errors(hdr, hvalid, blk[nxt], bvalid[nxt], is_hdr[nxt], disk_id)
@@ -302,7 +303,7 @@ def sync_headers(bits, circular=False):
         ends = ends[ends + 80 <= len(bits)]
         if len(ends) == 0:
             return empty
-    hdr, valid = decode_bits(_windows(bits, ends, 80))
+    hdr, valid = decode_bits(windows(bits, ends, 80))
     ok = valid_headers(hdr, valid)
     return ends[ok], hdr[ok]
 

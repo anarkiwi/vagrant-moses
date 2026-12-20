@@ -8,6 +8,7 @@ import sys
 sys.modules["jennings"] = None
 sys.modules["vagrant_moses._core"] = None
 from vagrant_moses.images import convert, d64, d71, d81, g64, nbz, nib, p64, stats
+from vagrant_moses.images import image, imd, kryoflux, mfmcap, scp
 from vagrant_moses.drive import Disk, MfmDisk
 print("ok")
 """

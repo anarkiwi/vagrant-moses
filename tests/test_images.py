@@ -371,6 +371,7 @@ def test_drive_models_name_each_kind_drive():
         "d71",
         "g71",
         "d81",
+        "imd",
     }
     assert disks.DRIVE_MODELS["d81"] == "1581" and disks.DRIVE_MODELS["g71"] == "1571"
     assert set(disks.DRIVE_MODELS.values()) <= set(MODELS)
