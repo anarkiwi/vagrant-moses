@@ -70,6 +70,7 @@ class PyNativeSid:
         model: str,
         on_read: Optional[Callable[[int, int], int]] = None,
         rows: bool = True,
+        pc: bool = False,
     ):
         if model not in BUS_TTL:
             raise ValueError("model must be '6581' or '8580'")
@@ -78,7 +79,8 @@ class PyNativeSid:
             on_read = self._chip_read
         self.model, self.on_read, self._keep_rows = model, on_read, rows
         self._ttl_model = BUS_TTL[model]
-        self._writes: List[Write] = []
+        self._pc = pc
+        self._writes: list[Write | tuple[int, int, int, int]] = []
         self._rows: List[Write] = []
         self._last = bytearray(32)
         self._bus = self._ttl = self._clock = 0
@@ -93,14 +95,16 @@ class PyNativeSid:
     def _drive(self, value: int) -> None:
         self._bus, self._ttl = value, self._ttl_model
 
-    def write(self, cycle: int, reg: int, value: int) -> None:
+    def write(self, cycle: int, reg: int, value: int, pc: int = -1) -> None:
         """Log a write; ``drain_rows`` keeps those that change the register (``rows``)."""
         if not 0 <= value <= 0xFF:
             raise ValueError("byte must be in range(0, 256)")
         reg &= 0x1F
         self._age(cycle)
         self._drive(value)
-        self._writes.append((cycle, reg, value))
+        self._writes.append(
+            (cycle, reg, value, pc) if self._pc else (cycle, reg, value)
+        )
         if self._chip is not None:
             self._chip.write(cycle, reg, value)
         if self._last[reg] != value:
@@ -163,15 +167,18 @@ class PyNativeSid:
             out.on_read = out._chip_read
         return out
 
-    def drain_writes(self) -> List[Write]:
-        """Every write since the last drain as ``(cycle, reg, value)``."""
+    def drain_writes(self) -> list[Write | tuple[int, int, int, int]]:
+        """Every write since the last drain as ``(cycle, reg, value)``, plus PC with ``pc=True``."""
         out, self._writes = self._writes, []
         return out
 
     def drain_packed(self) -> bytes:
-        """:meth:`drain_writes` as little-endian int64 ``(cycle, reg, value)`` triples."""
+        """:meth:`drain_writes` as little-endian int64 fields."""
         out = self.drain_writes()
-        return struct.pack(f"<{3 * len(out)}q", *itertools.chain.from_iterable(out))
+        return struct.pack(
+            f"<{(4 if self._pc else 3) * len(out)}q",
+            *itertools.chain.from_iterable(out),
+        )
 
     def drain_rows(self) -> List[Write]:
         """The writes since the last drain that changed their register."""

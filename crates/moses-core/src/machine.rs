@@ -726,7 +726,7 @@ impl Core {
                         let old = peek_io(&self.s, addr).unwrap_or(self.s.ram[addr as usize]);
                         self.watch_now(addr, value, Some(old), dummy);
                     }
-                    self.s.io_write(h, addr, value);
+                    self.s.cpu_write(h, addr, value, self.op_pc);
                 }
             }
             X2 => {

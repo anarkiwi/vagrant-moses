@@ -468,6 +468,11 @@ impl Sys {
         v
     }
 
+    pub(crate) fn cpu_write<H: Host>(&mut self, h: &mut H, addr: u16, value: u8, pc: u16) {
+        self.observe(h, addr, value, true);
+        self.io_put_at(h, addr, value, i32::from(pc));
+    }
+
     /// A CPU or DMA write of the I/O byte `addr`, observed.
     pub fn io_write<H: Host>(&mut self, h: &mut H, addr: u16, value: u8) {
         self.observe(h, addr, value, true);
@@ -534,6 +539,9 @@ impl Sys {
 
     /// A write of the I/O byte `addr` as the chips take it.
     pub fn io_put<H: Host>(&mut self, h: &mut H, addr: u16, value: u8) {
+        self.io_put_at(h, addr, value, -1)
+    }
+    fn io_put_at<H: Host>(&mut self, h: &mut H, addr: u16, value: u8, pc: i32) {
         let page = addr >> 8;
         if page == 0xDF && (self.reu.is_some() || self.dma) {
             if let Some(r) = self.reu.as_mut() {
@@ -552,7 +560,9 @@ impl Sys {
                     h.sid_write(dev, cycle, reg, value);
                 }
                 // SAFETY: serialised by the machine's run claim; no reference outlives the call.
-                Some(SidDev::Logged(state, _)) => unsafe { state.state() }.write(cycle, reg, value),
+                Some(SidDev::Logged(state, _)) => {
+                    unsafe { state.state() }.write_at(cycle, reg, value, pc)
+                }
             }
         } else if page < 0xDC {
             self.colour[(addr & 0x3FF) as usize] = value & 0x0F;

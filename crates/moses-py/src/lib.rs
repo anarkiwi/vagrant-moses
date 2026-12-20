@@ -2882,8 +2882,14 @@ impl NativeSid {
     }
 
     #[new]
-    #[pyo3(signature = (model, on_read=None, rows=true))]
-    fn new(py: Python<'_>, model: &str, on_read: Option<Py<PyAny>>, rows: bool) -> PyResult<Self> {
+    #[pyo3(signature = (model, on_read=None, rows=true, pc=false))]
+    fn new(
+        py: Python<'_>,
+        model: &str,
+        on_read: Option<Py<PyAny>>,
+        rows: bool,
+        pc: bool,
+    ) -> PyResult<Self> {
         if !matches!(model, "6581" | "8580") {
             return Err(PyValueError::new_err("model must be '6581' or '8580'"));
         }
@@ -2895,7 +2901,9 @@ impl NativeSid {
         .into();
         let on_read = on_read.unwrap_or_else(|| py.None());
         // SAFETY: the state is not shared yet.
-        unsafe { shared.state() }.keep_rows = rows;
+        let state = unsafe { shared.state() };
+        state.keep_rows = rows;
+        state.pcs = pc.then(Vec::new);
         Ok(NativeSid {
             shared: Arc::new(shared),
             on_read,
@@ -2909,8 +2917,10 @@ impl NativeSid {
         &self.model
     }
 
-    fn write(&self, cycle: i64, reg: i64, value: i64) -> PyResult<()> {
-        self.state()?.write(cycle, (reg & 0x1F) as u8, byte(value)?);
+    #[pyo3(signature=(cycle,reg,value,pc=-1))]
+    fn write(&self, cycle: i64, reg: i64, value: i64, pc: i32) -> PyResult<()> {
+        self.state()?
+            .write_at(cycle, (reg & 0x1F) as u8, byte(value)?, pc);
         Ok(())
     }
 
@@ -2924,19 +2934,34 @@ impl NativeSid {
         Ok(v)
     }
 
-    /// Every write since the last drain as `(cycle, reg, value)`.
-    fn drain_writes(&self) -> PyResult<Vec<(i64, u8, u8)>> {
-        Ok(std::mem::take(&mut self.state()?.writes))
+    /// Writes as (cycle, register, value), with a fourth instruction PC if pc=True.
+    fn drain_writes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let state = self.state()?;
+        let writes = std::mem::take(&mut state.writes);
+        if let Some(pcs) = &mut state.pcs {
+            let rows = writes
+                .into_iter()
+                .zip(std::mem::take(pcs))
+                .map(|((c, r, v), pc)| (c, r, v, pc));
+            return Ok(PyList::new(py, rows)?.into_any());
+        }
+        Ok(writes.into_pyobject(py)?.into_any())
     }
 
-    /// :meth:`drain_writes` as little-endian `i64` `(cycle, reg, value)` triples.
+    /// Little-endian i64 fields in drain_writes order.
     fn drain_packed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let w = std::mem::take(&mut self.state()?.writes);
-        let b: Vec<u8> = w
-            .iter()
-            .flat_map(|&(c, r, v)| [c, r as i64, v as i64])
-            .flat_map(i64::to_le_bytes)
-            .collect();
+        let state = self.state()?;
+        let mut b =
+            Vec::with_capacity(state.writes.len() * if state.pcs.is_some() { 32 } else { 24 });
+        for (i, &(c, r, v)) in state.writes.iter().enumerate() {
+            for x in [c, i64::from(r), i64::from(v)] {
+                b.extend(x.to_le_bytes());
+            }
+            if let Some(pcs) = &state.pcs {
+                b.extend(i64::from(pcs[i]).to_le_bytes());
+            }
+        }
+        state.clear_writes();
         Ok(PyBytes::new(py, &b))
     }
 
