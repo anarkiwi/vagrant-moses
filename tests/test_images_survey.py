@@ -12,6 +12,7 @@ from vagrant_moses.images.cycle import TrackKind
 from vagrant_moses.images.diskmap import Kind, disk_map, load_thresholds
 from vagrant_moses.images.image import loads, to_g64
 from vagrant_moses.images.sector import GAP_BYTE, SectorError
+from vagrant_moses.images.scenarios import ILLEGAL_FILL, derive, neighbour, scenarios
 from vagrant_moses.images.samples import survey_track, survey_nib, weak_nb2
 
 DISK_ID = b"AB"
