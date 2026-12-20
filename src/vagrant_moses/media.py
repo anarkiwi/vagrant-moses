@@ -1,7 +1,7 @@
 """Native extraction of C64 files from release media.
 
 :func:`iter_prgs` walks zip/gzip nesting down to disk images (GCR, flux and IMD ones
-through their decoded sectors, KryoFlux stream sets inside a zip), ``.t64`` tapes and
+through their decoded sectors, KryoFlux stream sets inside a zip), TAP and T64 tapes and
 ``.p00`` wrappers. Disk images are recognised by size (35/40/42-track d64, d71, d81,
 each with or without an error-info block) and read by one CBM DOS directory walk.
 :data:`CHARSETS` render bytes as ASCII, PETSCII or screen codes for a hex dump.
@@ -17,6 +17,7 @@ from itertools import accumulate
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from .drive import Disk, MfmDisk
+from .tape import SIGNATURE as TAP_SIGNATURE
 
 SECTOR_SIZE = 256
 FILE_TYPES = ("DEL", "SEQ", "PRG", "USR", "REL")
@@ -182,6 +183,24 @@ def read_disk(data: bytes, geom: Optional[Geometry] = None) -> List[MediaFile]:
     return files
 
 
+def read_tap(data: bytes) -> List[MediaFile]:
+    """Standard KERNAL programs and unreadable sections in tape order.
+
+    A header without readable data retains the load address and an error.
+    Unidentified sections have no name or data and an error giving their pulse range.
+    """
+    from . import _tap, tape
+
+    try:
+        pulses = tape.read_tap(data, ntsc=False)
+    except ValueError as exc:
+        raise MediaError(str(exc)) from exc
+    return [
+        MediaFile(name.decode("latin-1"), prg, error=error)
+        for name, prg, error in _tap.programs(pulses)
+    ]
+
+
 def read_t64(data: bytes) -> List[MediaFile]:
     """Every normal file on a ``.t64`` tape image, load address prepended.
 
@@ -285,7 +304,7 @@ def iter_prgs(
     on_error: ErrorHandler = None,
     disks: bool = True,
 ) -> Iterator[Tuple[str, bytes]]:
-    """``(path, bytes)`` for every leaf reached through gzip/zip/disk/t64/p00 nesting.
+    """``(path, bytes)`` for every leaf reached through gzip/zip/disk/tap/t64/p00 nesting.
 
     A loaded Disk or MfmDisk uses its current tracks, yielding the sector image
     with ``disks=False``. Containers are detected by content (disk images by size or
@@ -318,6 +337,14 @@ def iter_prgs(
                     if info.filename not in in_sets:
                         member = f"{name}/{info.filename}"
                         yield from iter_prgs(member, zf.read(info), on_error, disks)
+        elif data.startswith(TAP_SIGNATURE) or low.endswith(".tap"):
+            for f in read_tap(data):
+                path = f"{name}/{f.name}" if f.name else name
+                if f.error:
+                    if on_error:
+                        on_error(path, MediaError(f.error))
+                else:
+                    yield path, f.data
         elif not disks and (
             len(data) in GEOMETRY_BY_SIZE
             or low.endswith(DISK_EXTS + GCR_EXTS + MFM_EXTS)
