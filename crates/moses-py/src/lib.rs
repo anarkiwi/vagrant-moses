@@ -28,7 +28,7 @@ use moses_core::reu::{geometry, REGS, SIZES};
 use moses_core::seg::{Segs, EARLY, ENDS, MAX_CAP};
 use moses_core::smc::{Budget, STOPS, STOP_JAM, STOP_NONE};
 use moses_core::tape::Button;
-use moses_core::trace::{Facts, Scan, Tracer};
+use moses_core::trace::{Facts, Operand, Operands, Pair, Scan, Tracer};
 use moses_core::wp::{self, Stop, Watchpoint, Watchpoints, CHIPS};
 use moses_core::{
     device, smc, Config, Core, Host, Layout, Recorder, SidDev, SidShared, SidState, Watch,
@@ -2953,6 +2953,42 @@ impl Machine {
     /// calls, ascending.
     fn smc_trace_facts(&self) -> PyResult<FactsOut> {
         Ok(facts_out(self.tracer(self.core()?)?.facts()))
+    }
+
+    /// Start a new mapped operand log, optionally sampling a cell before a PC.
+    #[pyo3(signature = (sample=None))]
+    fn smc_operands(&self, sample: Option<(u16, u16)>) -> PyResult<()> {
+        let tr = self.tracer(self.core()?)?;
+        if !tr.facts {
+            return Err(PyValueError::new_err("operand trace requires facts"));
+        }
+        let mut ops = Box::<Operands>::default();
+        ops.sample = sample;
+        tr.operands = Some(ops);
+        Ok(())
+    }
+
+    /// Mapped fetches, values, indexed pairs and requested cell samples.
+    #[allow(clippy::type_complexity)]
+    fn smc_operand_facts(
+        &self,
+    ) -> PyResult<(
+        Vec<(u16, u16, u8)>,
+        Vec<Operand>,
+        Vec<Pair>,
+        Vec<(u16, Option<u8>)>,
+    )> {
+        let ops = self
+            .tracer(self.core()?)?
+            .operands
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("operand trace not armed"))?;
+        Ok((
+            ops.fetches.iter().copied().collect(),
+            ops.values.iter().copied().collect(),
+            ops.bases.iter().copied().collect(),
+            ops.sampled.iter().copied().collect(),
+        ))
     }
 
     /// Arm the native call queue: `queue` holds 4 bytes per call, `(phase, pc lo, pc hi, a)`

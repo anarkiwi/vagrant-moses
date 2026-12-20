@@ -923,3 +923,17 @@ python tools/vice_reu.py --programs 48 --write-fixture   # REU programs vs VICE 
 python tools/bench_machine.py --seconds 20
 python tools/bench_forks.py --forks 4000 --frames 2
 ```
+
+### Mapped CPU operands
+
+`Tracer.track_operands()` starts fresh sets for subsequent CALL phases.
+`Tracer.operands()` reports the CPU's actual data bus values and addresses
+ordered within each instruction by slot. Pointer bytes precede the data
+operand. Read-modify-write uses separate read and write slots. Stack
+pushes and pulls are separate from operand slots. The mapping belongs to
+the instruction at decode, including a store that changes the mapping.
+
+Fetches carry address, mapping and byte. Indexed pairs carry base and index,
+or the pointer address and effective address for `(zp,X)`. Optional
+`track_operands((pc, addr))` samples the visible byte just before each
+execution at that PC, with None where an I/O read would have side effects.
