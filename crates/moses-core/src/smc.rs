@@ -1,4 +1,4 @@
-//! The self-modifying-code recorder: each RAM byte's last writer, and every fetch or control
+//! The self-modifying-code recorder: RAM and I/O writers, and every fetch or control
 //! read whose byte departs from the image armed at lift time, as deduplicated event keys.
 //!
 //! A decode attributes the writes made since the previous decode to the instruction that made
@@ -292,6 +292,7 @@ pub(crate) fn peek(s: &Sys, addr: u16) -> (u8, u8) {
 pub struct Recorder {
     base: Box<[u8; 0x10000]>,
     owners: Box<[Owner]>,
+    io_writers: Box<[Writer]>,
     table: [u8; 256],
     banked: bool,
     pub call: i32,
@@ -352,6 +353,7 @@ impl Recorder {
         Recorder {
             base,
             owners: vec![Owner::default(); 0x10000].into_boxed_slice(),
+            io_writers: vec![(W_NONE, 0, 0, -1); IO_WINDOW.len()].into_boxed_slice(),
             table,
             banked,
             call: -1,
@@ -551,7 +553,16 @@ impl Recorder {
         self.watches.len() - 1
     }
 
-    /// The last writer of `addr`, the pending instruction's writes attributed first.
+    /// Last writer in the current store view, including the I/O window when selected.
+    pub fn mapped_writer(&self, addr: u16, io: bool) -> Writer {
+        if io && IO_WINDOW.contains(&addr) {
+            self.io_writers[(addr & 0xfff) as usize]
+        } else {
+            self.writer(addr)
+        }
+    }
+
+    /// The last RAM writer of `addr`, the pending instruction's writes attributed first.
     pub fn writer(&self, addr: u16) -> Writer {
         let o = &self.owners[addr as usize];
         match o.kind {
@@ -564,6 +575,14 @@ impl Recorder {
     pub fn settle(&mut self, s: &Sys, t: i64) {
         if let Some(p) = self.prev {
             self.attribute(s, p, t);
+        }
+    }
+
+    pub(crate) fn host_mapped(&mut self, addr: u16, bits: i32, io: bool) {
+        if io && IO_WINDOW.contains(&addr) {
+            self.io_writers[(addr & 0xfff) as usize] = (W_HOST, 0, 0, -1);
+        } else {
+            self.host(addr, bits);
         }
     }
 
@@ -662,17 +681,18 @@ impl Recorder {
     fn attribute(&mut self, s: &Sys, p: Prev, t: i64) {
         for i in 0..std::mem::take(&mut self.nwin) {
             let (addr, old, push, io) = self.win[i];
-            let value = s.ram[addr as usize];
             let kind = if !push { W_CPU } else { self.entry };
             let (op, when) = if kind == W_CPU { (p.op, p.t) } else { (0, t) };
-            if !self.watches.is_empty() {
-                let (shown, before, target) = match io {
-                    Some((v, reg)) => (v, reg, io_target(addr)),
-                    None => (value, old, T_RAM),
-                };
-                self.watched((when, addr, p.pc, shown, before, op, kind, target));
+            let (value, before, target) = match io {
+                Some((v, reg)) => (v, reg, io_target(addr)),
+                None => (s.ram[addr as usize], old, T_RAM),
+            };
+            self.watched((when, addr, p.pc, value, before, op, kind, target));
+            if value == before {
+                continue;
             }
-            if value == old {
+            if io.is_some() {
+                self.io_writers[(addr & 0xfff) as usize] = (kind, p.pc, op, when);
                 continue;
             }
             if kind == W_NONE {

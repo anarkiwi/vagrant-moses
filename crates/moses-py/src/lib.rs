@@ -2731,9 +2731,8 @@ impl Machine {
         let me = slf.get();
         let core = me.core()?;
         let addr = (addr & 0xFFFF) as u16;
-        core.poke(addr, byte(value)?);
-        let bits = core.s.bits;
-        me.rec(core)?.host(addr, bits);
+        me.rec(core)?;
+        moses_core::calls::host_write(core, addr, byte(value)?);
         Self::port_hook(slf, core)
     }
 
@@ -2824,10 +2823,12 @@ impl Machine {
     /// The last writer of each byte of `lo..=hi`: `WRITER` rows (`docs/native.md`), the
     /// writes made since the last decode attributed first.
     fn smc_writers<'py>(&self, py: Python<'py>, lo: u16, hi: u16) -> PyResult<Bound<'py, PyBytes>> {
-        let r = self.settled(self.core()?)?;
+        let core = self.core()?;
+        let io = core.s.io;
+        let r = self.settled(core)?;
         let mut out = Vec::with_capacity((hi.saturating_sub(lo) as usize + 1) * 12);
         for a in lo..=hi {
-            let (kind, pc, op, t) = r.writer(a);
+            let (kind, pc, op, t) = r.mapped_writer(a, io);
             out.extend(t.to_le_bytes());
             out.extend(pc.to_le_bytes());
             out.extend([op, kind]);

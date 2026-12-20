@@ -729,6 +729,11 @@ writer), `pc` (`<u2`), `op` (`u1`) and `kind` (`u1`, an index of `smc.WRITERS`: 
 `cpu`, `irq_push`, `nmi_push`, `brk_push`, `reu_dma`, `cpu_port`, `reset`, `host`).
 `writer(addr)` returns `Writer(kind, pc, op, cycle)` or None when nothing but the host wrote
 the byte since arming. A byte's writer is the last write that changed it.
+For `$D000-$DFFF`, the recorder keeps separate writers for I/O and underlying
+RAM. Both queries use the current store mapping. For example, `$01 = $35`
+selects I/O and `$01 = $34` selects RAM on a standard C64. Changing the mapping
+preserves both writers. The I/O comparison uses the same old byte as the
+watch log, even when no watch is armed.
 
 `watch(lo, hi, limit=4096)` logs every CPU store, interrupt or BRK push and DMA write to
 `lo..hi` from then on, a store of the value already held included, keeping the latest `limit`
@@ -739,8 +744,8 @@ counts the writes the watch has dropped since it was set. `target` indexes `smc.
 `ram`, or the chip a store in the I/O window reached (`vic`, `sid`, `colour`, `cia1`, `cia2`,
 `io1`, `io2`). For an I/O store `value` is the byte stored and `old` the register as a read
 just before it would have returned; SID and the expansion areas have no such read, so their
-`old` is the RAM byte under them. Host writes are not logged. Watches cost one
-range check per write while any is set; stops at an address are jennings' breakpoints, not
+`old` is the RAM byte under them. Host writes are not logged. Each watch costs one
+range check per write; stops at an address are jennings' breakpoints, not
 these.
 
 ## Trace
