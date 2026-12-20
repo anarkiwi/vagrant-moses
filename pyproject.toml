@@ -47,7 +47,7 @@ dev = [
     "pytest>=7",
     "pytest-cov>=4",
     "pytest-timeout>=2",
-    "pytest-xdist>=3",
+    "pytest-xdist>=3.2.1",
     "vice-driver>=0.7.1",
 ]
 
@@ -65,8 +65,12 @@ where = ["src"]
 [tool.pytest.ini_options]
 minversion = "7.0"
 testpaths = ["tests"]
-addopts = "-ra -n auto -m 'not roms'"
-markers = ["roms: real C64 ROM download + checksum (needs network)"]
+addopts = "-ra -n auto --dist=worksteal -m 'not roms'"
+markers = [
+    "roms: real C64 ROM download + checksum (needs network)",
+    "corpus: high-volume reference comparisons",
+    "timing: performance assertions requiring an idle runner",
+]
 
 [tool.coverage.run]
 branch = true

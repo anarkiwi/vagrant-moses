@@ -23,7 +23,6 @@ from cloudchaymber.isa import OPCODES  # pylint: disable=wrong-import-position
 def _one(args):
     op, count = args
     found = Counter()
-    harte.cases(op)
     for case in harte.cases(op, count):
         found.update(harte.check(case))
     return op, found
@@ -32,6 +31,9 @@ def _one(args):
 def main():
     """Check ``--cases`` cases of every opcode (or ``--ops``)."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--fetch-only", action="store_true", help="populate the case cache"
+    )
     parser.add_argument("--cases", type=int, default=100)
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--ops", type=lambda s: [int(o, 16) for o in s.split(",")])
@@ -39,6 +41,11 @@ def main():
     ops = args.ops or harte.OPS
     bad = 0
     with Pool(args.jobs) as pool:
+        if args.fetch_only:
+            paths = pool.imap_unordered(harte.cached_path, ops)
+            for _ in tqdm(paths, total=len(ops), unit="op"):
+                pass
+            return
         work = pool.imap_unordered(_one, [(op, args.cases) for op in ops])
         for op, found in tqdm(work, total=len(ops), unit="op"):
             if found:

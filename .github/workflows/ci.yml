@@ -43,10 +43,16 @@ jobs:
         with:
           path: .harte-cache
           key: harte-2f6980a2d957-v2
-      - name: Bus cycles against SingleStepTests 6502
-        run: python tools/harte_cycles.py --cases 100
+      - name: Populate SingleStepTests 6502 cache
+        run: python tools/harte_cycles.py --fetch-only
       - name: pytest + coverage (> 85%)
-        run: pytest --cov=vagrant_moses --cov-report=term-missing --cov-fail-under=85
+        run: >-
+          pytest -p no:pysayme -m 'not (roms or corpus or timing)' --durations=15
+          --cov=vagrant_moses --cov-report=term-missing --cov-fail-under=85
+      - name: Exhaustive decimal, SingleStepTests and VICE REU comparisons
+        run: pytest -p no:pysayme -m 'corpus and not roms' --durations=15
+      - name: Isolated timing checks
+        run: pytest -p no:pysayme -n 0 -m 'timing and not roms' --durations=3
       - name: Differential run, Python vs native machine
         run: python tools/diff_machines.py --programs 100 --cycles 1000000
 

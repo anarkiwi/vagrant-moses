@@ -228,6 +228,7 @@ def test_random_programs_agree_with_the_python_machine(seed, logged):
     assert machine_diff.compare(seed, 300_000, logged) is None
 
 
+@pytest.mark.timing
 def test_the_gil_is_released_and_machines_run_in_parallel():
     code, _ = assemble("l: INC $C000\n  JMP l\n", ORG)
 

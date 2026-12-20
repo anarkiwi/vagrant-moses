@@ -46,8 +46,8 @@ def _trim(case: dict) -> dict:
     }
 
 
-def cases(op: int, count: int = 0, cache: Path = CACHE) -> List[dict]:
-    """The first ``count`` cases of ``op`` (all fetched: see :func:`want`), cached trimmed."""
+def cached_path(op: int, cache: Path = CACHE) -> Path:
+    """Fetch and trim a missing opcode corpus and return its path."""
     path = cache / SHA[:12] / f"{op:02x}.json.gz"
     if not path.exists():
         with urllib.request.urlopen(URL.format(sha=SHA, op=op), timeout=120) as resp:
@@ -57,7 +57,12 @@ def cases(op: int, count: int = 0, cache: Path = CACHE) -> List[dict]:
         with gzip.open(tmp, "wt") as out:
             json.dump([_trim(c) for c in data[: want(op)]], out)
         tmp.replace(path)
-    with gzip.open(path, "rt") as src:
+    return path
+
+
+def cases(op: int, count: int = 0, cache: Path = CACHE) -> List[dict]:
+    """The first ``count`` cases of ``op`` (all fetched: see :func:`want`), cached trimmed."""
+    with gzip.open(cached_path(op, cache), "rt") as src:
         return json.load(src)[: count or None]
 
 
