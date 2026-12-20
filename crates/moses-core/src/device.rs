@@ -490,6 +490,9 @@ impl C64 {
         if s.reu.is_some() {
             return Err("a machine with an REU is not a device");
         }
+        if s.tape.is_some() {
+            return Err("a machine with a tape is not a device");
+        }
         let specs0 = specs(&s.sids).into();
         let mut dev = C64 {
             s,

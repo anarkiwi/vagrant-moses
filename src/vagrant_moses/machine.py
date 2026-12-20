@@ -1010,6 +1010,34 @@ class Machine(Bus, Inputs):
         """None dropped: copy provenance is native only."""
         return 0
 
+    def insert_tape(self, tape) -> None:
+        """The datasette is native only (``docs/devices.md``, Tape)."""
+        raise NotImplementedError("the datasette needs the native backend")
+
+    def eject_tape(self) -> bool:
+        """No tape to take out: the datasette is native only."""
+        return False
+
+    def tape_play(self) -> None:
+        """The datasette is native only (``docs/devices.md``, Tape)."""
+        raise NotImplementedError("the datasette needs the native backend")
+
+    tape_record = tape_stop = tape_play
+
+    tape_button = tape_position = tape_length = property(
+        lambda self: None, doc="``None``: no tape (the datasette is native only)."
+    )
+
+    @property
+    def tape_motor(self) -> bool:
+        """Whether ``$01`` runs the datasette's motor (bit 5 driven low or not driven)."""
+        return not self.port_dir & self.port_data & 0x20
+
+    def tape_written(self, take: bool = False) -> List[Tuple[int, bool]]:
+        """None logged: the datasette is native only."""
+        del take
+        return []
+
 
 __all__ = [
     "NATIVE",

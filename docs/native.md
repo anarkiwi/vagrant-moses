@@ -111,6 +111,8 @@ them, so a write through a view the caller holds never reaches another machine. 
   boundaries and nothing recorded.
 - Drives on the serial bus are copied with it, each with its disk, and run apart from the
   original's ([drives.md](drives.md)).
+- A tape in the datasette is copied with its position, keys and write log
+  ([devices.md](devices.md#tape)).
 - It is refused with `RuntimeError` while the machine runs (also from its own hooks or
   sink) or while the SMC recorder is armed.
 
@@ -139,7 +141,7 @@ kept relative to it: scheduled events and inputs, the beam's clock, the CIA time
 ICR access windows, the SID bus's time to live. Machines a whole number of frames apart in the
 same state digest equal and run alike; a cycle apart, their beams differ and so do the digests.
 Left out as well: the ROMs and the SID devices' objects (machines compared share them), the
-event log, the write logs, hooks, watches, watchpoints, the recorder and profiler, and the driver's parked
+event log, the write logs (the tape's too), hooks, watches, watchpoints, the recorder and profiler, and the driver's parked
 flag (`Program` state, not the machine's).
 
 The layout, version 1, all little-endian (`bool` one byte):
@@ -159,6 +161,7 @@ The layout, version 1, all little-endian (`bool` one byte):
 | padding | zeros to a multiple of 16 bytes |
 | memories | the REU's RAM (if any), the colour RAM (1 KiB), the RAM (64 KiB) |
 | serial bus | only with a drive attached, below; zero-padded to a multiple of 16 bytes |
+| tape | only with a tape inserted: `TAPE`, the pulses' hash `u128` (`digest_bytes` of them as `u32` each), their count and the position `u64`, the cycles of motion to the next edge `i64` (0 past the last), `motor write bool`, the key `u8` (stop 0, play 1, record 2); zero-padded to a multiple of 16 bytes |
 
 A chip's events are listed as `(index, trigger - now)` in firing order, padded with `(0xFF, 0)`
 to one slot each (`sched::put_relative`). Event ids: VIC-II 0, badline 1, raster edge 2, IRQ

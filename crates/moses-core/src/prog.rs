@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::machine::{Core, Watch};
 use crate::seg::Batch;
-use crate::sys::{port_read, Host, Sys, IO};
+use crate::sys::{Host, Sys, IO};
 
 /// An operand: a register or an immediate.
 #[derive(Clone, Copy, Debug)]
@@ -194,7 +194,7 @@ pub fn peek_io(s: &Sys, addr: u16) -> Option<u8> {
 pub fn peek(s: &Sys, addr: u16) -> Option<u8> {
     match addr {
         0 => Some(s.port_dir),
-        1 => Some(port_read(s.port_dir, s.port_data)),
+        1 => Some(s.port_in()),
         _ => match s.map[(addr >> 12) as usize] {
             IO => peek_io(s, addr),
             k => Some(s.image(k)[addr as usize]),

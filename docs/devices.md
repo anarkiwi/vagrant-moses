@@ -211,6 +211,74 @@ Reads that are not a function of the chips' state:
 Everything else is a deterministic device. CIA 2's ports read as unconnected, as in
 sidplayfp.
 
+## Tape
+
+The native machine has a datasette (`vagrant_moses.tape`, `crates/moses-core/src/tape.rs`);
+the Python machine raises `NotImplementedError` for it.
+
+```python
+from vagrant_moses import tape
+
+m.insert_tape(open("game.tap", "rb").read())   # or pulses: cycles between falling edges
+m.tape_play()                                  # tape_record(), tape_stop()
+m.tape_button, m.tape_position, m.tape_length, m.tape_motor
+m.eject_tape()
+m.insert_tape(tape.kernal_tape(prg, b"NAME"))  # a PRG as the KERNAL's SAVE writes it
+m.insert_tape([]); m.tape_record()             # then SAVE; m.tape_written() logs the write line
+```
+
+**Pulses.** A tape is a list of pulses, each the cycles from one falling edge of the read
+line to the next. Edge `k` falls once the tape has moved `pulses[0] + ... + pulses[k]`
+cycles from its start (a pulse of 0 counts as 1). The tape moves only while the motor runs
+and PLAY or RECORD is held; stopping either freezes the time left to the next edge, and
+starting both again resumes it. An edge falling with PLAY held reaches CIA 1's FLAG at the
+start of its cycle, before the chips' events of that cycle: ICR bit 4 is set for a read on
+that cycle and, enabled, raises the IRQ as any CIA source does. With RECORD held the tape
+moves past its pulses without reaching FLAG. Past the last pulse no edge falls.
+
+**The port.** `$01` bit 5 runs the motor while it is an output driven low or an input (the
+C64's motor driver then pulls it low): `ddr & data & 0x20 == 0`. Bit 4 reads low while PLAY
+or RECORD is held and the bit is an input. Bit 3 is the write line, high when driven high or
+not driven: `(~ddr | data) & 0x08`. A CPU store to `$00`/`$01` moves the lines on its write
+cycle (a read-modify-write on its last), a host's `m[1] = v` on the machine's cycle, and
+`tape_play` and the other keys act on the machine's cycle. A real datasette's motor takes
+time to come up to speed and to stop; the model starts and stops the tape at once.
+
+**Writing.** While RECORD is held and the motor runs, each change of the write line is
+logged as `(cycle, level)`; `tape_written(take=False)` lists them and
+`tape.written_pulses(edges)` gives the cycles between rising edges, where the KERNAL starts
+each pulse, as pulses `insert_tape` takes back. The log does not change the tape.
+
+**TAP images.** `tape.parse_tap` reads versions 0, 1 and 2 (`C64-TAPE-RAW`, the version at
+`$0C`, platform at `$0D` (C64, VIC-20, C16), video at `$0E`, the data length at `$10`, data
+from `$14`; a length past the image's end is cut to it). A byte `n` is `8n` cycles. A zero
+byte is, in version 0, an overflow of unspecified length, read as `tape.V0_OVERFLOW` (2048
+cycles); in versions 1 and 2 the three bytes after it are a little-endian cycle count.
+Version 2 (C16) stores half waves; `tape.read_tap` sums them in pairs into the full waves
+whose falling edges FLAG sees (a lone last half wave stands alone). Durations are in the
+platform's clock and are rescaled to the C64's (PAL, or NTSC with `ntsc=True`; `None`
+follows the header) when the two differ; a C64 image read for its own video standard is
+taken exactly. `tape.write_tap(durations, version)` writes an image; versions 1 and 2 keep
+every duration exactly.
+
+**KERNAL format.** `tape.kernal_tape(prg, name, kind, leader=..., data_leader=..., gap=...,
+trailer=...)` lays out a header block and a data block, each as a leader of short pulses,
+the block, a gap of 79 shorts, the block's repeat and a trailer of 78 shorts. A block is a
+countdown (`$89`-`$81`, the repeat's `$09`-`$01`), the payload and its XOR checksum, then
+the end-of-data marker (long, short). Each byte is a marker (long, medium), its eight bits
+from the lowest (0 short-medium, 1 medium-short) and an odd-parity bit. Shorts, mediums and
+longs are `$30`, `$42` and `$56` TAP units. The header's payload is the type (1
+relocatable, 3 absolute), start, end and a 16-byte name, padded with spaces to 192 bytes.
+The leader must outlast the KERNAL's wait after it starts the motor, about 4000 shorts.
+`media.iter_prgs` does not decode TAP images.
+
+**Cost, clone and digest.** The next edge's cycle joins the scheduled inputs' (`Inputs`),
+which the run loop already compares each cycle, so a machine without a tape, or with its
+tape standing, runs as fast as before. `clone()` copies the datasette (pulses shared, the
+position, the time to the next edge, the keys, the motor and write lines, the write log).
+With a tape in, the canonical state ends with `TAPE` and the tape's bytes
+([native.md](native.md#digest)). A machine with a tape is not a jennings device.
+
 ## The jennings device
 
 `Machine.device(offset=0, entry=None)` (native machine) returns a `"jennings.device.v1"`

@@ -18,8 +18,10 @@ pub enum Input {
 #[derive(Clone, Debug)]
 pub struct Inputs {
     queue: VecDeque<(i64, Input)>,
-    /// The cycle of the first pending input, `i64::MAX` with none.
+    /// The cycle of the first pending input or tape edge, `i64::MAX` with none.
     pub next: i64,
+    /// The cycle of the tape's next edge ([`crate::tape`]), `i64::MAX` with none.
+    pub tape: i64,
 }
 
 impl Default for Inputs {
@@ -27,6 +29,7 @@ impl Default for Inputs {
         Inputs {
             queue: VecDeque::new(),
             next: i64::MAX,
+            tape: i64::MAX,
         }
     }
 }
@@ -36,13 +39,27 @@ impl Inputs {
     pub fn schedule(&mut self, cycle: i64, input: Input) {
         let at = self.queue.partition_point(|&(c, _)| c <= cycle);
         self.queue.insert(at, (cycle, input));
-        self.next = self.queue[0].0;
+        self.refresh();
+    }
+
+    fn refresh(&mut self) {
+        self.next = self
+            .queue
+            .front()
+            .map_or(i64::MAX, |&(c, _)| c)
+            .min(self.tape);
+    }
+
+    /// The tape's next edge falls at `cycle` (`i64::MAX`: none).
+    pub fn set_tape(&mut self, cycle: i64) {
+        self.tape = cycle;
+        self.refresh();
     }
 
     /// Drop every pending input.
     pub fn clear(&mut self) {
         self.queue.clear();
-        self.next = i64::MAX;
+        self.refresh();
     }
 
     /// The pending inputs in the order they apply.
@@ -52,11 +69,11 @@ impl Inputs {
 
     /// The next input due at or before cycle `t`, removed.
     pub fn pop_due(&mut self, t: i64) -> Option<Input> {
-        if self.next > t {
+        if self.queue.front()?.0 > t {
             return None;
         }
         let (_, input) = self.queue.pop_front()?;
-        self.next = self.queue.front().map_or(i64::MAX, |&(c, _)| c);
+        self.refresh();
         Some(input)
     }
 }
@@ -99,5 +116,14 @@ mod tests {
         q.schedule(5, Input::Restore(true));
         q.clear();
         assert_eq!((q.next, q.pending().count()), (i64::MAX, 0));
+        q.set_tape(40);
+        q.schedule(50, Input::Restore(true));
+        assert_eq!(q.next, 40);
+        assert_eq!(q.pop_due(45), None);
+        q.set_tape(i64::MAX);
+        assert_eq!(q.next, 50);
+        q.clear();
+        q.set_tape(7);
+        assert_eq!(q.next, 7);
     }
 }

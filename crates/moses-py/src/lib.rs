@@ -7,6 +7,7 @@
 //! loop paused) may touch the machine.
 
 mod drive;
+mod tape;
 
 use std::cell::UnsafeCell;
 use std::ffi::{c_int, c_void};
@@ -2049,6 +2050,71 @@ impl Machine {
     /// The copies the log dropped, oldest first, for want of room since it was armed.
     fn copies_dropped(&self) -> PyResult<u64> {
         Ok(self.core()?.s.cp.as_deref().map_or(0, |c| c.dropped))
+    }
+
+    /// Insert `tape` in the datasette at its start, every key up (docs/devices.md, Tape):
+    /// TAP bytes, or pulses in cycles as `vagrant_moses.tape.as_pulses` takes them.
+    fn insert_tape(&self, tape: &Bound<'_, PyAny>) -> PyResult<()> {
+        let pulses = tape::pulses(tape, self.ntsc)?;
+        self.core()?.insert_tape(pulses);
+        Ok(())
+    }
+
+    /// Take the tape out; whether one was in.
+    fn eject_tape(&self) -> PyResult<bool> {
+        Ok(self.core()?.eject_tape().is_some())
+    }
+
+    /// Hold PLAY from the machine's cycle on.
+    fn tape_play(&self) -> PyResult<()> {
+        tape::press(self.core()?, moses_core::tape::Button::Play)
+    }
+
+    /// Hold RECORD (and PLAY) from the machine's cycle on.
+    fn tape_record(&self) -> PyResult<()> {
+        tape::press(self.core()?, moses_core::tape::Button::Record)
+    }
+
+    /// Release the keys (STOP) from the machine's cycle on.
+    fn tape_stop(&self) -> PyResult<()> {
+        tape::press(self.core()?, moses_core::tape::Button::Stop)
+    }
+
+    /// The key held, `"stop"`, `"play"` or `"record"`; `None` without a tape.
+    #[getter]
+    fn tape_button(&self) -> PyResult<Option<&'static str>> {
+        Ok(self.core()?.s.tape.as_deref().map(|t| tape::name(t.button)))
+    }
+
+    /// The edges the tape has passed: the index of the pulse under the head; `None`
+    /// without a tape.
+    #[getter]
+    fn tape_position(&self) -> PyResult<Option<usize>> {
+        Ok(self.core()?.s.tape.as_deref().map(|t| t.pos))
+    }
+
+    /// The tape's pulses; `None` without a tape.
+    #[getter]
+    fn tape_length(&self) -> PyResult<Option<usize>> {
+        Ok(self.core()?.s.tape.as_deref().map(|t| t.pulses().len()))
+    }
+
+    /// Whether `$01` runs the datasette's motor (bit 5 driven low or not driven).
+    #[getter]
+    fn tape_motor(&self) -> PyResult<bool> {
+        let s = &self.core()?.s;
+        Ok(moses_core::tape::motor_on(s.port_dir, s.port_data))
+    }
+
+    /// The write line's changes while recording, `(cycle, level)` oldest first; `take`
+    /// empties the log. Empty without a tape.
+    #[pyo3(signature = (take=false))]
+    fn tape_written(&self, take: bool) -> PyResult<Vec<(i64, bool)>> {
+        Ok(match self.core()?.s.tape.as_deref_mut() {
+            Some(t) if take => std::mem::take(&mut t.written),
+            Some(t) => t.written.clone(),
+            None => Vec::new(),
+        })
     }
 
     /// Arm the SMC recorder over the lift-time whole-address-space `image` with the per-opcode `table`

@@ -14,6 +14,7 @@ use crate::sched::{Sched, E_BADLINE, E_CLEAR_INT, E_EDGE, E_VIC, PHI1};
 use crate::seg::{Segs, END_IO};
 use crate::sid::SidShared;
 use crate::smc::Recorder;
+use crate::tape::{Tape, SENSE};
 use crate::trace::Tracer;
 use crate::vic::Vic;
 use crate::wp::{self, Watchpoints};
@@ -147,6 +148,8 @@ pub struct Sys {
     pub wp: Option<Box<Watchpoints>>,
     /// The copy provenance recorder, when armed.
     pub cp: Option<Box<Copies>>,
+    /// The datasette, once a tape is inserted.
+    pub tape: Option<Box<Tape>>,
 }
 
 impl Sys {
@@ -184,6 +187,7 @@ impl Sys {
             iec: _,
             wp: _,
             cp,
+            tape,
         } = self;
         if rec.is_some() {
             return None;
@@ -237,6 +241,7 @@ impl Sys {
             iec: None,
             wp: None,
             cp: cp.clone(),
+            tape: tape.clone(),
         })
     }
 
@@ -503,7 +508,7 @@ impl Sys {
         } else {
             self.seg_cut::<H>(END_IO);
             if addr != 0 {
-                port_read(self.port_dir, self.port_data)
+                self.port_in()
             } else {
                 self.port_dir
             }
@@ -568,6 +573,31 @@ impl Sys {
             }
             self.remap();
             self.port_dirty = true;
+            if let Some(tape) = self.tape.as_deref_mut() {
+                let t = (self.sched.now >> 1) + 1 + self.rmw as i64;
+                tape.port(self.port_dir, self.port_data, t, &mut self.inputs);
+            }
+        }
+    }
+
+    /// `$01` as the CPU reads it: [`port_read`], the cassette sense low while a key is held.
+    pub fn port_in(&self) -> u8 {
+        let v = port_read(self.port_dir, self.port_data);
+        match &self.tape {
+            Some(t) if t.button != crate::tape::Button::Stop && self.port_dir & SENSE == 0 => {
+                v & !SENSE
+            }
+            _ => v,
+        }
+    }
+
+    /// The tape's edge due at cycle `t` passes the head, falling on FLAG while playing.
+    #[cold]
+    pub fn tape_edge(&mut self, t: i64) {
+        if let Some(tape) = self.tape.as_deref_mut() {
+            if tape.edge(t, &mut self.inputs) {
+                self.cia[0].flag(&mut self.sched, &mut self.ln);
+            }
         }
     }
 }

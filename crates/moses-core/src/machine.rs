@@ -190,6 +190,7 @@ impl Core {
             iec: None,
             wp: None,
             cp: None,
+            tape: None,
         };
         s.remap();
         let mut layouts = cfg.layouts;
@@ -385,7 +386,13 @@ impl Core {
 
     /// `machine[addr] = value` from the host.
     pub fn poke(&mut self, addr: u16, value: u8) {
+        let tape = if addr < 2 { self.s.tape.take() } else { None };
         self.s.wr(addr, value);
+        if let Some(mut tape) = tape {
+            let s = &mut self.s;
+            tape.port(s.port_dir, s.port_data, self.t, &mut s.inputs);
+            s.tape = Some(tape);
+        }
     }
 
     fn check(&self) -> bool {
@@ -815,6 +822,9 @@ impl Core {
         self.s.seg_cut::<H>(END_EVENT);
         while let Some(input) = self.s.inputs.pop_due(t) {
             self.input(input, t);
+        }
+        if self.s.inputs.tape <= t {
+            self.s.tape_edge(t);
         }
     }
 

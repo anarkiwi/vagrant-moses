@@ -101,18 +101,27 @@ fn bodies(core: &Core) -> [&[u8]; 3] {
     [reu, &s.colour[..], &s.ram[..]]
 }
 
-/// `bus`'s canonical bytes, zero-padded to a 16-byte boundary; none without a bus.
+/// `bus`'s canonical bytes, zero-padded to a 16-byte boundary, then the tape's, padded
+/// likewise; none without a bus or a tape.
 fn tail(core: &Core, bus: Option<&mut Bus>) -> Vec<u8> {
     let mut out = Vec::new();
     if let Some(b) = bus {
         b.canon(core, &mut out);
         out.resize(out.len().next_multiple_of(16), 0);
     }
+    if let Some(t) = core.s.tape.as_deref() {
+        out.extend_from_slice(TAPE);
+        t.canon(core.t, &mut out);
+        out.resize(out.len().next_multiple_of(16), 0);
+    }
     out
 }
 
+/// The tag that starts the tape's canonical bytes.
+pub const TAPE: &[u8; 4] = b"TAPE";
+
 /// The canonical bytes of `core` and its serial bus, if any (see the module docs):
-/// [`head`], the memories, then the bus's.
+/// [`head`], the memories, then the bus's and the tape's.
 pub fn canonical(core: &Core, bus: Option<&mut Bus>, out: &mut Vec<u8>) {
     head(core, out);
     for body in bodies(core) {

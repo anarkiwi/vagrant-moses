@@ -21,6 +21,7 @@ pub mod seg;
 pub mod sid;
 pub mod smc;
 pub mod sys;
+pub mod tape;
 pub mod trace;
 pub mod vic;
 pub mod wire;

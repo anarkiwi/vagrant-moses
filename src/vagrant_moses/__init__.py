@@ -28,6 +28,7 @@ from . import (
     reu,
     roms,
     smc,
+    tape,
 )
 from . import vicii
 from .bus import Bus
@@ -79,6 +80,7 @@ __all__ = [
     "reu",
     "Reu",
     "roms",
+    "tape",
     "vicii",
     "media",
     "MediaError",
