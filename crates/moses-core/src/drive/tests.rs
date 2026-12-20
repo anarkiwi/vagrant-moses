@@ -714,3 +714,88 @@ fn a_fork_resumes_past_the_stop_as_its_original() {
     assert_eq!(stop(&mut f, 1000), stop(&mut d, 1000));
     assert_eq!(canon(&mut f), canon(&mut d));
 }
+
+fn step_at(pc: u16, cycle: i64) -> Option<WpStop> {
+    Some(WpStop::Step {
+        pc,
+        cycle,
+        entered: false,
+    })
+}
+
+#[test]
+fn a_step_stops_at_the_next_instruction_start_and_waits_while_cut_short() {
+    let mut d = stopping();
+    assert_eq!(
+        d.step(),
+        Ok(Goal {
+            cycle: 1,
+            step: true
+        })
+    );
+    assert!(d.stops());
+    assert_eq!(stop(&mut d, 1000), (step_at(0x0300, 3), 0x0300, 3));
+    assert!(d.goal().is_none() && !d.stops());
+    d.step().expect("a step");
+    assert_eq!(stop(&mut d, 4), (None, 0x0302, 5));
+    assert_eq!(d.step().map(|g| g.cycle), Ok(4));
+    assert_eq!(stop(&mut d, 1000), (step_at(0x0302, 5), 0x0302, 5));
+    d.wp_mut().add_break(0x0305);
+    d.step().expect("a step");
+    let brk = Some(WpStop::Break {
+        pc: 0x0305,
+        cycle: 11,
+    });
+    assert_eq!(stop(&mut d, 1000), (brk, 0x0305, 11));
+    assert!(d.goal().is_none());
+}
+
+#[test]
+fn a_run_to_a_cycle_stops_at_the_first_instruction_start_at_or_after_it() {
+    let mut d = stopping();
+    assert_eq!(d.until(6).map(|g| g.step), Ok(false));
+    assert_eq!(stop(&mut d, 1000), (step_at(0x0305, 11), 0x0305, 11));
+    assert!(d.until(10).unwrap_err().contains("past 10"));
+    d.until(11).expect("a goal");
+    assert_eq!(stop(&mut d, 1000), (step_at(0x0305, 11), 0x0305, 11));
+    d.until(30).expect("a goal");
+    d.step().expect("a step");
+    assert_eq!(d.goal().map(|g| g.cycle), Some(12));
+    d.drop_goal();
+    assert!(d.goal().is_none());
+    d.set_halted(true);
+    assert!(d.step().unwrap_err().contains("halted"));
+    assert!(d.until(100).is_err());
+}
+
+/// The (cycle, pc) of each instruction start `d`'s history holds, oldest first.
+fn starts(d: &Drive) -> Vec<(u64, u16)> {
+    d.history.rows.iter().map(|r| (r.clock, r.pc)).collect()
+}
+
+#[test]
+fn the_history_keeps_the_latest_instruction_starts_and_changes_nothing() {
+    let (mut d, mut plain) = (stopping(), stopping());
+    d.history = crate::machine::History::new(3);
+    assert_eq!(stop(&mut d, 20), (None, 0x0305, 25));
+    assert_eq!(starts(&d), [(11, 0x0305), (16, 0x0308), (19, 0x0302)]);
+    assert_eq!(d.history.rows[2].bytes, [0xEE, 0x00, 0x04]);
+    plain.run_to(20);
+    assert_eq!(canon(&mut d), canon(&mut plain));
+}
+
+#[test]
+fn the_history_holds_a_stopped_instruction_once_when_it_runs() {
+    let mut d = stopping();
+    d.history = crate::machine::History::new(16);
+    d.wp_mut().add_break(0x0305);
+    assert_eq!(stop(&mut d, 1000).2, 11);
+    assert_eq!(starts(&d), [(0, 0xC000), (3, 0x0300), (5, 0x0302)]);
+    assert_eq!(stop(&mut d, 1000).2, 25);
+    d.step().expect("a step");
+    assert_eq!(stop(&mut d, 1000), (step_at(0x0308, 30), 0x0308, 30));
+    assert_eq!(
+        starts(&d)[3..],
+        [(11, 0x0305), (16, 0x0308), (19, 0x0302), (25, 0x0305)]
+    );
+}

@@ -120,7 +120,10 @@ class Stop(NamedTuple):
     (``docs/drives.md``, Stops), its ``cycle`` that CPU's and ``chip`` a name of
     ``DRIVE_CHIPS``; ``None`` for the C64's. ``bank`` is the cartridge bank the access
     reached through ``"roml"``/``"romh"``, or the breakpoint's pc lies in (``docs/devices.md``,
-    Cartridges); ``None`` otherwise."""
+    Cartridges); ``None`` otherwise. A drive's step or run to a drive cycle
+    (``docs/drives.md``, Drive steps) stops as a breakpoint does, ``"step"``, or
+    ``"interrupt"`` when the CPU entered an interrupt handler after the instruction before.
+    """
 
     reason: str
     pc: int
@@ -139,6 +142,22 @@ class Stop(NamedTuple):
 
 DRIVE_CHIPS = ("ram", "via1", "via2", "cia", "wd", "rom", "open")
 """The chips a drive's ``Stop.chip`` names (``moses_core::drive::CHIPS``)."""
+
+
+class Instruction(NamedTuple):
+    """An instruction start a drive's history recorded (native ``Machine.drive_history``,
+    ``docs/drives.md``, Drive steps): its drive ``cycle``, ``pc``, the registers as it
+    started, and the three bytes from ``pc`` on (its opcode and operands, and what follows).
+    """
+
+    cycle: int
+    pc: int
+    a: int
+    x: int
+    y: int
+    sp: int
+    p: int
+    bytes: bytes
 
 
 class Copy(NamedTuple):
@@ -1000,6 +1019,24 @@ class Machine(Bus, Inputs):
 
     def drive_breakpoint(self, *_args, **_kwargs):
         """Disk drives run on the native machine only (``docs/drives.md``, Stops)."""
+        raise NotImplementedError("disk drives need the native backend")
+
+    def drive_step(self, *_args, **_kwargs):
+        """Disk drives run on the native machine only (``docs/drives.md``, Drive steps)."""
+        raise NotImplementedError("disk drives need the native backend")
+
+    def run_until_drive(self, *_args, **_kwargs):
+        """Disk drives run on the native machine only (``docs/drives.md``, Drive steps)."""
+        raise NotImplementedError("disk drives need the native backend")
+
+    def pending_step(self, unit: int) -> Optional[int]:
+        """Disk drives run on the native machine only (``docs/drives.md``, Drive steps)."""
+        raise NotImplementedError(
+            f"no drive {unit}: disk drives need the native backend"
+        )
+
+    def drive_history_arm(self, *_args, **_kwargs):
+        """Disk drives run on the native machine only (``docs/drives.md``, Drive steps)."""
         raise NotImplementedError("disk drives need the native backend")
 
     @property

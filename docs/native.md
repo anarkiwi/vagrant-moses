@@ -516,6 +516,9 @@ m.clear_breakpoint(b)
   `pending_hits(unit)`, `pending_break(unit)` and `drop_hits(unit)` give and drop that
   drive's (`unit=None`, the default, the C64's). C64 and drive stops come in time order.
   `last_stop` is the C64's stop, else the stop of the drive that ended the run.
+  `drive_step(unit)` and `run_until_drive(unit, cycle)` stop a run at that drive's next
+  instruction start, or its first at or after its cycle `cycle`
+  ([drives.md](drives.md#drive-steps)).
 
 ## Copy provenance
 

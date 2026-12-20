@@ -219,6 +219,7 @@ fn a_breakpoint_stops_at_its_decode_behind_the_hits_waiting_there() {
         got.push(match &c.last_stop {
             Some(Stop::Watch(h)) => (h.addr, h.targets.clone(), c.t),
             Some(Stop::Break { pc, cycle }) => (*pc, vec![], *cycle),
+            Some(Stop::Step { .. }) => unreachable!("a C64 never steps"),
             None => break,
         });
         if c.s.wp.as_deref().unwrap().owed.is_some() {

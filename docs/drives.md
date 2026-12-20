@@ -61,7 +61,9 @@ m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise fo
 - `smc.DriveTracer(m, unit, table=None, sentinel=0xFFF0, sp0=None)` (`smc.DRIVES`; see
   [Drive smc trace](#drive-smc-trace)) traces that drive's CPU.
 - `drive_breakpoint(unit, addr)` and `drive_watchpoint(unit, lo, hi, ...)` stop a run at
-  that drive's CPU ([Drive stops](#drive-stops)).
+  that drive's CPU ([Drive stops](#drive-stops)); `drive_step(unit)` and
+  `run_until_drive(unit, cycle)` run it an instruction, or to one of its cycles, and stop
+  there ([Drive steps](#drive-steps)).
 
 ### Drive smc trace
 
@@ -136,6 +138,11 @@ m.pending_hits(8), m.pending_break(8), m.drop_hits(8)   # unit=None: the C64's
   pending (`pending_hits(unit) == 0`) for the clone to replay every stop.
 - Setting or clearing a drive stop is refused (`RuntimeError`) from a hook while the machine
   runs; the run fences on the stops set when it starts.
+- A replay from an earlier checkpoint to the C64 cycle a drive stop left (`run(m.cycle)`)
+  does not reproduce the stop: the C64 ends at an instruction start after the drive's,
+  so the drives run on to the C64's time. A clone taken at the stop is a valid replay start;
+  to land on the stop from earlier, set the same stop again and run, or run to the stop's
+  drive cycle ([Drive steps](#drive-steps)).
 
 How: a drive's run checks its stops at each instruction start (`Watchpoints::start`, as
 the C64's decode does), and steps its CPU through `WatchBus`, which reports each data
@@ -151,6 +158,71 @@ each drive up to the C64 an instruction at a time in start order, checking its s
 instruction start, so stops add no catch-ups. With no stop set on any drive nothing
 changes: the drive's run loop without them (`Drive::run_with::<false>`) and the bus run
 watching the C64's STOP line alone are as before.
+
+### Drive steps
+
+```python
+m.drive_step(8, limit=None)      # Stop("step", pc, ..., cycle, unit=8): the next instruction
+m.run_until_drive(8, cycle, limit=None)   # "reached", "stopped" or "limit"
+m.pending_step(8)                # the drive cycle a step or run waits for, or None
+m.drive_history_arm(8, limit=4096); m.drive_history(8, take=False)  # [Instruction, ...]
+m.drive_history_armed(8); m.drive_history_disarm(8)
+```
+
+- `drive_step(unit)` runs until that drive's CPU starts its next instruction, and stops
+  there as a [drive breakpoint](#drive-stops) does: the drive before the instruction, the C64
+  at its first instruction start after it, every other drive within one of its
+  instructions. It returns the stop the run ended at (`last_stop`): `Stop.reason` `"step"`,
+  `pc` and `cycle` the instruction start's (`drive_cpu(unit)[0]` and `[6]`). From a drive
+  stopped at a stop it runs the instruction stopped before; from one not stopped (after a
+  run without stops), the instruction it stands before.
+- An interrupt the drive takes is entered by the step of the instruction it follows: a
+  drive's CPU (jennings' `Cpu::step`) runs the interrupt sequence in the step of that
+  instruction, and has no instruction start between them, where the C64 stops at the
+  sequence as at a decode of its own. The step then stops at the handler's first
+  instruction with `Stop.reason` `"interrupt"` (an IRQ or NMI; a BRK is an instruction, its
+  step `"step"`), its cycle the instruction's cycles and the sequence's 7 after the last.
+- `run_until_drive(unit, cycle)` runs until the drive stands at its first instruction start
+  at or after its own cycle `cycle` (`drive_cpu(unit)[6]`), stopped there as a breakpoint
+  there stops it: `"reached"`. `cycle` before the drive's is refused (`ValueError`);
+  at it, the run stops at once where the drive stands.
+- A step and a run to a cycle wait for their instruction start (`pending_step(unit)`, its
+  cycle) until a run reaches it. A stop met first, of the C64's or any drive's, in time
+  order as [stops](#drive-stops) come, ends the run there (`drive_step` returns it,
+  `run_until_drive` gives `"stopped"`), as does the C64 reaching `limit` (its next
+  instruction starting on or after it: `None`, `"limit"`); the next run of any kind, a
+  plain `run` included, stops at the instruction start waited for. `drive_step` with a step
+  waiting runs on to it rather than wait for another; `run_until_drive` replaces what
+  waits. `drop_hits(unit)` drops it with the hits.
+- With hits waiting or a breakpoint owed where the drive stopped, a step delivers them
+  first, one stop a call, the drive not moving (they stand at its instruction start, before
+  the next), and runs it on the call after the last: `drop_hits(unit)` first steps at once.
+  Where a hit or breakpoint stops the drive at the instruction start a step or run waits for,
+  that stop is the one reported, and the step or run is done (`pending_step(unit)` `None`).
+- A step's or run's stop is a drive stop: `Stop.unit` the drive's, it changes nothing the
+  machine does, a clone taken there replays the original, and `run_until_lines` ends there
+  with `"stopped"`. Stepping a halted drive (`Drive.call`'s return) is refused
+  (`RuntimeError`), as are both from a hook while the machine runs; a clone carries no step
+  or run waiting.
+- Replay to a drive stop: from a checkpoint (a clone) taken before it, with no hits waiting,
+  `run_until_drive(stop.unit, stop.cycle)` stands the machine where the stop stood it, the
+  same `digest()` as the original at the stop and as a clone taken there; `last_stop` is
+  the step's.
+- `drive_history_arm(unit, limit)` records the latest `limit` instruction starts the drive
+  runs, for stepping back (replay from a checkpoint to the cycle before): `drive_history`
+  gives them oldest first as `machine.Instruction(cycle, pc, a, x, y, sp, p, bytes)`, the
+  registers as the instruction started and `bytes` the three bytes from `pc` on. An
+  instruction a stop or step parks the drive before is recorded once, when it runs: the
+  rows are the instruction starts the drive ran, the one it stands at not yet among them.
+  It is the history the [binary monitor](binmon.md) serves (`Drive.history`, armed by a
+  monitor client while connected and disarmed when it leaves); a re-arm starts afresh, a
+  clone starts unrecorded. It changes nothing the drive does.
+
+How: a step or a run to a cycle sets a goal on the drive (`Drive::step`, `Drive::until`),
+checked at each instruction start with its breakpoints (`DriveCore::run_with::<true>`), so
+the drive counts as one with stops set and the run fences on its halt line as for a
+breakpoint; the goal is cleared where it is met. Nothing is set per address. With no goal
+the drive runs as before.
 
 ## Standalone
 

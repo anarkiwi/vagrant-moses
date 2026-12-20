@@ -38,7 +38,7 @@ pub use faults::Fault;
 use faults::{FaultHooks, Faults};
 use mech::{Byte, Mech, Surface};
 use via::{Via, NEVER};
-pub use watch::CHIPS;
+pub use watch::{Goal, CHIPS};
 use wd1770::{Wd, FORCE};
 pub use wd1772::{MfmDisk, WdConfig};
 
@@ -1142,6 +1142,10 @@ pub struct Drive {
     pub last_stop: Option<WpStop>,
     /// The instruction start (cycle, pc) it last stopped at, until it runs that instruction.
     parked: Option<(u64, u16)>,
+    /// The instruction start a step or a run to a cycle waits for.
+    goal: Option<Goal>,
+    /// Whether an interrupt sequence followed the last instruction it ran.
+    entered: bool,
 }
 
 // SAFETY: the memory and state the raw pointers own move with the drive and are reached
@@ -1302,6 +1306,8 @@ impl Drive {
             last_stop: None,
             history: Default::default(),
             parked: None,
+            goal: None,
+            entered: false,
         })
     }
 
@@ -1773,9 +1779,57 @@ impl Drive {
         self.wp.get_or_insert_with(Box::default)
     }
 
-    /// Whether a watchpoint or breakpoint is set on it.
+    /// Whether a watchpoint, a breakpoint or a goal ([`Drive::step`], [`Drive::until`]) is
+    /// set on it.
     pub fn stops(&self) -> bool {
-        self.wp.as_deref().is_some_and(Watchpoints::any)
+        self.goal.is_some() || self.wp.as_deref().is_some_and(Watchpoints::any)
+    }
+
+    /// The instruction start a step or a run to a cycle waits for, until a run reaches it.
+    pub fn goal(&self) -> Option<Goal> {
+        self.goal
+    }
+
+    /// Drop the goal waiting, if any.
+    pub fn drop_goal(&mut self) {
+        self.goal = None;
+    }
+
+    fn running(&self) -> Result<(), String> {
+        if self.halted {
+            return Err(format!("drive {} is halted", self.unit));
+        }
+        Ok(())
+    }
+
+    /// Wait for the first instruction start after the one the CPU stands at, or for the
+    /// step's waiting already: the goal (docs/drives.md, Drive steps). Refused while halted.
+    pub fn step(&mut self) -> Result<Goal, String> {
+        self.running()?;
+        let g = match self.goal {
+            Some(g) if g.step => g,
+            _ => Goal {
+                cycle: self.cpu.cycles + 1,
+                step: true,
+            },
+        };
+        self.goal = Some(g);
+        Ok(g)
+    }
+
+    /// Wait for the first instruction start at or after `cycle`, in place of any goal.
+    /// Refused while halted or past `cycle`.
+    pub fn until(&mut self, cycle: u64) -> Result<Goal, String> {
+        self.running()?;
+        if cycle < self.cpu.cycles {
+            return Err(format!(
+                "drive {} is at cycle {}, past {cycle}",
+                self.unit, self.cpu.cycles
+            ));
+        }
+        let g = Goal { cycle, step: false };
+        self.goal = Some(g);
+        Ok(g)
     }
 
     /// The breakpoint whose stop is owed at the instruction start the CPU stands at,
@@ -1922,7 +1976,7 @@ impl Drive {
         if let Some((_, h)) = self.media_hash.filter(|&(at, _)| at == v) {
             d.media_hash = Some((d.media_version(), h));
         }
-        d.parked = self.parked;
+        (d.parked, d.entered) = (self.parked, self.entered);
         Ok(d)
     }
 
@@ -2105,9 +2159,10 @@ impl DriveCore<'_> {
         let mut dev = DevBus::new(&mut bus, &mut d.machine);
         let cpu = &mut d.cpu;
         let mut smc = d.smc.as_deref_mut();
-        let wp: *mut Watchpoints = match d.wp.as_deref_mut() {
-            Some(w) if WATCH => w,
-            _ => std::ptr::null_mut(),
+        let wp: *mut Watchpoints = if WATCH {
+            &mut **d.wp.get_or_insert_with(Box::default)
+        } else {
+            std::ptr::null_mut()
         };
         let probe = watch::Probe {
             mem,
@@ -2133,7 +2188,19 @@ impl DriveCore<'_> {
             if WATCH {
                 let at = (cpu.cycles, cpu.pc);
                 // SAFETY: the drive's watchpoints, which only this run reaches.
-                let stop = unsafe { (*wp).start(at.0 as i64, at.1, d.parked == Some(at)) };
+                let mut stop = unsafe { (*wp).start(at.0 as i64, at.1, d.parked == Some(at)) };
+                if d.goal.is_some_and(|g| at.0 >= g.cycle) {
+                    d.goal = None;
+                    if stop.is_none() {
+                        // SAFETY: between instructions nothing else holds the state.
+                        let last = unsafe { (*st).pc };
+                        stop = Some(WpStop::Step {
+                            pc: at.1,
+                            cycle: at.0 as i64,
+                            entered: watch::entered(cpu, last, d.entered, &probe),
+                        });
+                    }
+                }
                 if let Some(stop) = stop {
                     (d.last_stop, d.parked) = (Some(stop), Some(at));
                     // SAFETY: between instructions nothing else holds the state.
@@ -2182,6 +2249,7 @@ impl DriveCore<'_> {
         }
         // SAFETY: the run is over.
         unsafe {
+            d.entered = watch::entered(cpu, (*st).pc, d.entered, &probe);
             (*st).pc = -1;
             (*st).wp = std::ptr::null_mut();
             (*st).flush(cpu.cycles.saturating_sub(1));

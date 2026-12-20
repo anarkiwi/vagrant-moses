@@ -422,10 +422,15 @@ fn stop_out<'py>(
             );
             cls.call(args, Some(&banked(py, h.bank)?))
         }
-        Stop::Break { pc, cycle } => {
+        Stop::Break { pc, cycle } | Stop::Step { pc, cycle, .. } => {
+            let reason = match stop {
+                Stop::Step { entered: true, .. } => "interrupt",
+                Stop::Step { .. } => "step",
+                _ => "break",
+            };
             let none = || None::<u8>;
             let args = (
-                "break",
+                reason,
                 pc,
                 None::<u16>,
                 none(),
@@ -724,6 +729,35 @@ impl Machine {
             return Err(PyRuntimeError::new_err("the machine is running"));
         }
         self.attached(unit)
+    }
+
+    /// Run the C64 and its drives as `run_until_lines` does, until a line of `mask` changes
+    /// or the C64's next instruction starts on or after `limit` (`None`: no limit).
+    fn run_bus(slf: &Bound<'_, Self>, mask: u32, limit: Option<i64>) -> PyResult<Until> {
+        let me = slf.get();
+        let py = slf.py();
+        // SAFETY: read under the GIL; only an attach, under its claim, changes it.
+        if unsafe { &*me.bus.get() }.is_none() {
+            return Err(PyValueError::new_err("no drive is attached"));
+        }
+        let _claims = me.claim()?;
+        let mut host = me.host();
+        host.me = Some(slf.clone().unbind());
+        host.hooks = me.hooks().clone_ref(py);
+        // SAFETY: claimed above; the claim is dropped only after the run returns.
+        let core = CorePtr(unsafe { &mut **me.core.get() });
+        // SAFETY: as for the core.
+        let bus = BusPtr(unsafe { &mut *me.bus.get() });
+        let (why, err) = py.detach(|| {
+            let (core, bus) = (core, bus);
+            // SAFETY: as above; the pointees outlive this closure.
+            let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
+            let bus = bus.as_mut().expect("a bus");
+            let limit = limit.unwrap_or(i64::MAX);
+            let why = bus.run_until(core, &mut host, mask, limit);
+            (why, host.err.take())
+        });
+        err.map_or(Ok(why), Err)
     }
 
     /// The hook a port write dispatches to, once the write is made.
@@ -1287,7 +1321,7 @@ impl Machine {
     }
 
     /// Discard the watchpoint hits waiting, and a breakpoint stop owed behind them: the
-    /// C64's, or with `unit` that drive's.
+    /// C64's, or with `unit` that drive's, and its step or run to a cycle waiting.
     #[pyo3(signature = (unit=None))]
     fn drop_hits(&self, unit: Option<u8>) -> PyResult<()> {
         match unit {
@@ -1296,9 +1330,110 @@ impl Machine {
                     w.drop_hits();
                 }
             }
-            Some(u) => self.attached(u)?.wp_mut().drop_hits(),
+            Some(u) => {
+                let d = self.attached(u)?;
+                d.wp_mut().drop_hits();
+                d.drop_goal();
+            }
         }
         Ok(())
+    }
+
+    /// Run until drive `unit`'s CPU starts its next instruction, stopping the whole machine
+    /// there as a drive breakpoint does (docs/drives.md, Drive steps), or at a stop met
+    /// first, the step then waiting for the next run; or until the C64's next instruction
+    /// starts on or after `limit`. The stop the run ended at (`last_stop`), `None` at the
+    /// limit.
+    #[pyo3(signature = (unit, limit=None))]
+    fn drive_step<'py>(
+        slf: &Bound<'py, Self>,
+        unit: u8,
+        limit: Option<i64>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let me = slf.get();
+        me.stopping(unit)?.step().map_err(PyRuntimeError::new_err)?;
+        Self::run_bus(slf, 0, limit)?;
+        me.last_stop(slf.py())
+    }
+
+    /// Run until drive `unit`'s CPU stands at its first instruction start at or after its
+    /// cycle `cycle`, stopped there as a drive breakpoint leaves it (docs/drives.md, Drive
+    /// steps): `"reached"`; `"stopped"` at a stop met first, `"limit"` when the C64's next
+    /// instruction starts on or after `limit` first, the goal waiting for the next run.
+    #[pyo3(signature = (unit, cycle, limit=None))]
+    fn run_until_drive(
+        slf: &Bound<'_, Self>,
+        unit: u8,
+        cycle: u64,
+        limit: Option<i64>,
+    ) -> PyResult<&'static str> {
+        let me = slf.get();
+        me.stopping(unit)?
+            .until(cycle)
+            .map_err(PyValueError::new_err)?;
+        let why = Self::run_bus(slf, 0, limit)?;
+        Ok(if me.attached(unit)?.goal().is_none() {
+            "reached"
+        } else if why == Until::Stopped {
+            "stopped"
+        } else {
+            "limit"
+        })
+    }
+
+    /// The drive cycle drive `unit`'s step or run to a cycle waits for (the first
+    /// instruction start at or after it), or `None`.
+    fn pending_step(&self, unit: u8) -> PyResult<Option<u64>> {
+        Ok(self.attached(unit)?.goal().map(|g| g.cycle))
+    }
+
+    /// Record drive `unit`'s latest `limit` instruction starts from now, in the history the
+    /// binary monitor serves (docs/drives.md, Drive steps); a re-arm starts afresh.
+    #[pyo3(signature = (unit, limit=4096))]
+    fn drive_history_arm(&self, unit: u8, limit: usize) -> PyResult<()> {
+        if limit == 0 {
+            return Err(PyValueError::new_err("a history of no instructions"));
+        }
+        self.stopping(unit)?.history = moses_core::machine::History::new(limit);
+        Ok(())
+    }
+
+    /// Stop recording drive `unit`'s instruction starts, dropping them.
+    fn drive_history_disarm(&self, unit: u8) -> PyResult<()> {
+        self.stopping(unit)?.history = moses_core::machine::History::default();
+        Ok(())
+    }
+
+    /// Whether drive `unit`'s instruction starts are recorded.
+    fn drive_history_armed(&self, unit: u8) -> PyResult<bool> {
+        Ok(self.attached(unit)?.history.enabled())
+    }
+
+    /// Drive `unit`'s latest instruction starts recorded, oldest first, as
+    /// `vagrant_moses.machine.Instruction(cycle, pc, a, x, y, sp, p, bytes)`; `take` empties
+    /// the record. Empty while not recording.
+    #[pyo3(signature = (unit, take=false))]
+    fn drive_history<'py>(
+        &self,
+        py: Python<'py>,
+        unit: u8,
+        take: bool,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let cls = machine_tuple(py, "Instruction")?;
+        let h = &mut self.attached(unit)?.history;
+        let out = h
+            .rows
+            .iter()
+            .map(|r| {
+                let [a, x, y, sp, p] = r.regs;
+                let bytes = PyBytes::new(py, &r.bytes);
+                cls.call1((r.clock, r.pc, a, x, y, sp, p, bytes))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        if take {
+            h.rows.clear();
+        }
+        Ok(out)
     }
 
     /// Clear watchpoint `id`, and a hit of it the run has yet to stop at.
@@ -1326,7 +1461,7 @@ impl Machine {
         if let Some(stop) = core.last_stop.clone() {
             let bank = match stop {
                 Stop::Break { pc, .. } => wp::bank(&core.s, wp::chip(&core.s, pc, false)),
-                Stop::Watch(_) => None,
+                Stop::Watch(_) | Stop::Step { .. } => None,
             };
             return stop_out(py, stop, None, bank).map(Some);
         }
@@ -2219,32 +2354,10 @@ impl Machine {
             .getattr("line_mask")?
             .call1((lines,))?
             .extract()?;
+        let why = Self::run_bus(slf, mask, Some(limit))?;
         let me = slf.get();
-        let py = slf.py();
-        // SAFETY: read under the GIL; only an attach, under its claim, changes it.
-        if unsafe { &*me.bus.get() }.is_none() {
-            return Err(PyValueError::new_err("no drive is attached"));
-        }
         let _claims = me.claim()?;
-        let mut host = me.host();
-        host.me = Some(slf.clone().unbind());
-        host.hooks = me.hooks().clone_ref(py);
-        // SAFETY: claimed above; the claim is dropped only after the run returns.
-        let core = CorePtr(unsafe { &mut **me.core.get() });
-        // SAFETY: as for the core.
-        let bus = BusPtr(unsafe { &mut *me.bus.get() });
-        let (why, err) = py.detach(|| {
-            let (core, bus) = (core, bus);
-            // SAFETY: as above; the pointees outlive this closure.
-            let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
-            let bus = bus.as_mut().expect("a bus");
-            let why = bus.run_until(core, &mut host, mask, limit);
-            (why, host.err.take())
-        });
-        if let Some(e) = err {
-            return Err(e);
-        }
-        // SAFETY: the run is over; the claim is still held.
+        // SAFETY: claimed above, so no run holds the core or the bus.
         let (core, bus) = unsafe { (&**me.core.get(), &*me.bus.get()) };
         let low = bus.as_ref().expect("a bus").low(core);
         let why = match why {
