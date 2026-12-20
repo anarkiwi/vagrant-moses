@@ -108,6 +108,10 @@ pub enum Stop {
     Watch(Hit),
     /// A decode of a breakpoint's address: the pc, and the cycle of its opcode fetch.
     Break { pc: u16, cycle: i64 },
+    /// A drive's CPU at the instruction start a step or a run to a drive cycle waited for
+    /// (`docs/drives.md`, Drive steps): its pc and cycle, and whether the CPU entered an
+    /// interrupt handler after the instruction before it (`pc` the handler's first).
+    Step { pc: u16, cycle: i64, entered: bool },
 }
 
 /// The access that met watchpoints.

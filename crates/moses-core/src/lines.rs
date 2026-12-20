@@ -47,6 +47,8 @@ pub struct Lines {
     /// A cartridge holding the NMI line (its canonical bytes are the cartridge's).
     pub nmi_cart: bool,
     pub buf: Vec<(i64, u8)>,
+    /// The CPU's stall cycles, counted from any point (wrapping).
+    pub stalls: u64,
 }
 
 impl Lines {
@@ -65,6 +67,7 @@ impl Lines {
             restore: false,
             nmi_cart: false,
             buf: Vec::new(),
+            stalls: 0,
         }
     }
 

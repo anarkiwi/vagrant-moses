@@ -11,6 +11,7 @@ use crate::copies;
 use crate::frames::{K_BRK, K_NONE};
 use crate::inputs::{Input, Inputs};
 use crate::lines::{self, Lines, MAX};
+use crate::profile::{self, Beam, Profiler};
 use crate::prog::peek_io;
 use crate::reu::Reu;
 use crate::sched::{Sched, PHI2};
@@ -237,6 +238,7 @@ impl Core {
             cp: None,
             tape: None,
             cart: None,
+            pf: None,
         };
         s.remap();
         let mut layouts = cfg.layouts;
@@ -543,6 +545,9 @@ impl Core {
             }
         }
         let op = self.s.look(h, pc) as usize;
+        if H::WATCH && self.s.pf.is_some() {
+            self.profile_decode(h, fetch, op as u8);
+        }
         if H::SEG {
             if let Some(g) = self.s.seg.as_deref_mut() {
                 g.op = op as u8;
@@ -662,6 +667,51 @@ impl Core {
         }
     }
 
+    /// Arm the call-stack profiler afresh: counts start at the instruction to run next, or
+    /// at the current cycle inside one (`docs/native.md`, Call-stack profile).
+    pub fn profile_arm(&mut self) {
+        let vic = &self.s.vic;
+        let beam = Beam {
+            origin: vic.beam_origin(),
+            lines: vic.lines() as usize,
+            cpl: vic.cycles_per_line() as i64,
+        };
+        let op = (self.layout != BRK_LAYOUT).then_some(self.layout as u8);
+        let at = self.t - (op.is_some() && self.boundary()) as i64;
+        let mut p = Profiler::new(beam, at, op, self.s.ln.stalls);
+        if self.moved() {
+            p.via = profile::VIA_MOVED;
+        }
+        self.s.pf = Some(Box::new(p));
+    }
+
+    /// The profiler's look at the decode of opcode `op` fetched on cycle `fetch`.
+    #[inline(never)]
+    fn profile_decode<H: Host>(&mut self, h: &mut H, fetch: i64, op: u8) {
+        let (pc, sp) = (self.cpu.pc, self.cpu.sp);
+        let Some(p) = self.s.pf.as_deref_mut() else {
+            return;
+        };
+        if self.redecode {
+            p.via = profile::VIA_MOVED;
+        }
+        let ret = if matches!(p.via, profile::VIA_RAN | profile::VIA_MOVED) {
+            0
+        } else {
+            let at = |i: u8| 0x100 | sp.wrapping_add(i) as u16;
+            let (lo, hi) = (at(2), at(3));
+            if H::EXT {
+                u16::from_le_bytes([h.ext_read(lo), h.ext_read(hi)])
+            } else {
+                u16::from_le_bytes([self.s.ram[lo as usize], self.s.ram[hi as usize]])
+            }
+        };
+        let stalls = self.s.ln.stalls;
+        if let Some(p) = self.s.pf.as_deref_mut() {
+            p.decode(fetch, pc, sp, op, ret, stalls);
+        }
+    }
+
     /// The SMC recorder's look at the instruction about to be decoded.
     #[inline(always)]
     fn record(&mut self) {
@@ -700,6 +750,7 @@ impl Core {
 
     fn stall(&mut self, cc: i32) {
         let ln = &mut self.s.ln;
+        ln.stalls = ln.stalls.wrapping_add(1);
         if cc == CLI_BASE {
             ln.iflag = false;
             if ln.pin && ln.ic == MAX {
@@ -842,6 +893,11 @@ impl Core {
             }
             FN => {
                 self.cpu.pc = self.target;
+                if H::WATCH {
+                    if let Some(p) = self.s.pf.as_deref_mut() {
+                        p.via = profile::via(self.ikind);
+                    }
+                }
                 self.entered();
                 self.decode(h);
             }
@@ -921,8 +977,9 @@ impl Core {
 
     /// Run the CPU and the chips up to cycle `limit`.
     pub fn run<H: Host>(&mut self, h: &mut H, limit: i64) {
-        let watching =
-            self.s.wp.as_deref().is_some_and(wp::Watchpoints::any) || self.s.cp.is_some();
+        let watching = self.s.wp.as_deref().is_some_and(wp::Watchpoints::any)
+            || self.s.cp.is_some()
+            || self.s.pf.is_some();
         match (self.s.seg.is_some(), watching) {
             (false, false) => self.cycles(h, limit),
             (true, false) => self.cycles(&mut Profiled(h), limit),

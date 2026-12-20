@@ -107,6 +107,8 @@ them, so a write through a view the caller holds never reaches another machine. 
   of the original's), no `on_io`, no trap, decode or port hook, no
   [watchpoints](#watchpoints), and fresh views.
 - An armed [copy provenance](#copy-provenance) recorder is copied with its origins and log.
+- An armed [call-stack profiler](#call-stack-profile) is copied with its counts and shadow
+  stack.
 - A [segment profiler](#segment-profile) is armed on the clone afresh, with the same
   boundaries and nothing recorded.
 - Drives on the serial bus are copied with it, each with its disk, and run apart from the
@@ -514,6 +516,9 @@ m.clear_breakpoint(b)
   `pending_hits(unit)`, `pending_break(unit)` and `drop_hits(unit)` give and drop that
   drive's (`unit=None`, the default, the C64's). C64 and drive stops come in time order.
   `last_stop` is the C64's stop, else the stop of the drive that ended the run.
+  `drive_step(unit)` and `run_until_drive(unit, cycle)` stop a run at that drive's next
+  instruction start, or its first at or after its cycle `cycle`
+  ([drives.md](drives.md#drive-steps)).
 
 ## Cartridge mappings in recorders
 
@@ -581,6 +586,80 @@ m.copies_disarm()     # stop, dropping the log
   logs as the original would. While armed, runs take the run loop instance watchpoints use
   (`wp::Watched`); disarmed, a run pays the one branch that picks it. Armed from a hook, the
   recorder tracks from the next `run` at the latest.
+
+## Call-stack profile
+
+The call-stack profiler counts the C64 CPU's cycles per routine, a `JSR` target or an
+interrupt handler's entry, over a shadow call stack, and per raster line, with no host call
+per instruction (no pure-Python equivalent: the Python `Machine` raises
+`NotImplementedError` from `profile_arm`).
+
+```python
+m.profile_arm()         # count from the instruction to run next; re-arm: afresh
+m.run(limit, boundary=True)
+p = m.profile()         # vagrant_moses.profile.Profile, None while disarmed
+p.cycles                # cycles counted
+p.routines              # [(entry, kind, calls, self_cycles, total_cycles, stall_cycles)]
+p.edges                 # [(caller, callee, calls)], rows of p.routines
+p.raster                # cycles per raster line
+p.routine_raster        # [routine, line]: self cycles
+p.stack                 # rows of p.routines on the shadow stack, the root first
+p.row(0x1234)           # the routine entered at $1234 by JSR ("irq", "nmi", "brk", "root")
+m.profile(take=True)    # the same, then the counts zeroed
+m.profile_armed         # True
+m.profile_disarm()      # stop, dropping the counts
+```
+
+### Attribution
+
+- An instruction's cycles are those from its opcode fetch to the next opcode fetch: its own
+  cycles, the stall cycles in them, and an interrupt sequence that follows it. They count to
+  the routine on top of the shadow stack when it was decoded. A `JSR`'s cycles and a `BRK`'s
+  or interrupt's entry sequence so count to the caller, the return (`RTS`, `RTI`) to the
+  callee; after an `RTI` that lets a pending interrupt in, that entry counts to the handler
+  returning. This is how a decode hook sees it (`tests/profref.py`, jennings-handler's
+  `profile`), and the profile equals the hook's exactly, stalls aside (a hook cannot see
+  them).
+- The stack is moved at each decode, from the instruction before and the way the CPU got
+  there. First every frame whose SP the stack has risen above closes, SP taken before the
+  interrupt's pushes when an interrupt sequence led here. Then, if the instruction before was
+  a `JSR`, a frame opens for its target (the decoded pc, or the return address the interrupt
+  pushed when one was taken straight after the `JSR`) at the SP it left; then, after an
+  interrupt sequence, a frame for the handler at the pc decoded, kind `irq`, `nmi` or `brk`
+  as the sequence took its vector: a datasette's FLAG or any other CIA or VIC-II source is
+  `irq`, a cartridge's freeze `nmi` entered at the vector the cartridge maps in. Opening a frame first closes any at or below its SP.
+- So an `RTS` or `RTI` closes the frame it returns from, and so do `PLA`s or a `TXS` that
+  raise SP above a frame: a routine that drops its return address and jumps on is the caller
+  from there. An `RTS` used as a jump, its target pushed by the routine, leaves SP at the
+  frame's and keeps the frame open. A `TXS` that resets the stack closes every frame it
+  passes; a stack that wraps through `$00` closes the frames above the new SP. Frames sit at
+  strictly falling SPs, so the shadow stack never holds more than 257 (the root included).
+- The root routine (`entry` -1, kind `root`) is the code running when armed; it is never
+  closed. A pc the host moved (`mpu.pc = ...`, `resume`, `reset`) opens no frame, a `JSR`
+  decoded before it included, but closes those SP has risen above.
+- `self_cycles` counts the cycles of the routine's own instructions; `total_cycles` the
+  cycles while it was on the stack, once however often it is (recursion), the open frames
+  up to the last decode; `calls` the frames it opened. Totals are counted when a frame
+  closes, so a run's cost per decode is a few additions, and a stack push or pop per call.
+- `stall_cycles` is the part of `self_cycles` the CPU spent halted: BA low for a badline's
+  or a sprite's DMA, or an REU transfer, counted to the instruction stalled (a stall on an
+  opcode fetch belongs to the instruction before it, as its cycles do).
+- `raster[line]` and `routine_raster` place each cycle on the raster line the beam is on in
+  that cycle (`beam`), so an instruction crossing a line counts to both.
+- The counts cover the cycles from arming to the opcode fetch of the last instruction
+  decoded: after `run(..., boundary=True)` exactly the cycles run. Armed at an instruction
+  boundary, the counts start at its opcode fetch; armed inside an instruction, at the current
+  cycle. `take=True` zeroes the counts and the open frames' starts but keeps the routines,
+  whose rows stay the same in every later profile, and the stack; successive takes add up to
+  the whole.
+- Only the C64's CPU is profiled; drives on the serial bus run as before. `clone()` copies
+  the profiler. Watchpoints, breakpoints, copy provenance and the segment profiler run beside
+  it unchanged. While armed, runs take the run loop instance watchpoints use
+  (`wp::Watched`); disarmed, a run pays the one branch that picks it, and each stall cycle
+  a counter's increment (`Lines::stalls`, which the profiler reads at each decode).
+  Armed from a hook, it follows calls and interrupts from the next `run` at the latest.
+- `tools/bench_profile.py` times it against the decode hook on a long run and checks that
+  both agree.
 
 ## SMC recorder
 
