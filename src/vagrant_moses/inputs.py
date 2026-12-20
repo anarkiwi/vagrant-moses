@@ -1,7 +1,8 @@
 """Host inputs on both machine backends: joysticks, RESTORE, an input schedule and the beam.
 
 Input events are ``(cycle, kind, *args)``: ``("key", row, col, down)``, ``("joy", port,
-bits)`` and ``("restore", down)``, each applied at the start of its cycle, before the chips
+bits)`` and ``("restore", down)``. Native machines also accept ``("freeze",)``, ``("tape", key)``
+and ``("tape", "seek", pulse)``. Each applies at the start of its cycle, before the chips
 clock it. The beam helpers map machine cycles to ``(frame, line, line_cycle)`` and back.
 """
 
@@ -11,7 +12,9 @@ from typing import List, Tuple
 
 import numpy as np
 
-KINDS = ("key", "joy", "restore")
+_ARITY = {"key": 3, "joy": 2, "restore": 1, "freeze": 0}
+KINDS = (*_ARITY, "tape")
+_TAPE_KEYS = ("play", "record", "stop", "rewind", "forward")
 JOY_UP, JOY_DOWN, JOY_LEFT, JOY_RIGHT, JOY_FIRE = (1 << n for n in range(5))
 NEVER = 1 << 62
 Event = Tuple
@@ -109,15 +112,28 @@ def check_joystick(port: int, bits: int) -> None:
         raise ValueError(f"joystick bits must be 0 to $1F, got {bits!r}")
 
 
+def _tape_control(args):
+    if len(args) == 1 and args[0] in _TAPE_KEYS:
+        return args
+    if len(args) == 2 and args[0] == "seek":
+        pulse = _int(args[1], "pulse")
+        if pulse >= 0:
+            return ("seek", pulse)
+    raise ValueError(f"invalid tape control: {args!r}")
+
+
 def normalise(events) -> List[Event]:
-    """``events`` checked and as ``machine.inputs`` lists them: ints and bools."""
+    """``events`` checked and as ``machine.inputs`` lists them."""
     out = []
     for event in events:
         event = tuple(event)
         if len(event) < 2 or event[1] not in KINDS:
             raise ValueError(f"an input is (cycle, kind, *args) of {KINDS}: {event!r}")
         cycle, kind, args = _int(event[0], "the cycle"), event[1], event[2:]
-        arity = {"key": 3, "joy": 2, "restore": 1}[kind]
+        if kind == "tape":
+            out.append((cycle, kind, *_tape_control(args)))
+            continue
+        arity = _ARITY[kind]
         if len(args) != arity:
             raise ValueError(f"{kind!r} takes {arity} arguments: {event!r}")
         if kind == "key":
@@ -128,6 +144,8 @@ def normalise(events) -> List[Event]:
             port, bits = _int(args[0], "port"), _int(args[1], "bits")
             check_joystick(port, bits)
             out.append((cycle, kind, port, bits))
+        elif kind == "freeze":
+            out.append((cycle, kind))
         else:
             out.append((cycle, kind, bool(args[0])))
     return out
@@ -212,7 +230,12 @@ class Inputs:
         """Apply each ``(cycle, kind, *args)`` at the start of its cycle; inputs of one
         cycle apply in the order scheduled, a cycle already begun at the next."""
         queue = self.input_queue
-        queue.extend(normalise(events))
+        checked = normalise(events)
+        if any(e[1] in ("freeze", "tape") for e in checked):
+            raise NotImplementedError(
+                "scheduled media controls require the native backend"
+            )
+        queue.extend(checked)
         queue.sort(key=lambda event: event[0])
         self.next_input = queue[0][0] if queue else NEVER
 

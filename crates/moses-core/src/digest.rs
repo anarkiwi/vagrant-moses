@@ -66,8 +66,14 @@ pub fn head(core: &Core, out: &mut Vec<u8>) {
             Input::Key { row, col, down } => [0, row, col, down as u8],
             Input::Joy { port, bits } => [1, port, bits, 0],
             Input::Restore(down) => [2, down as u8, 0, 0],
+            Input::Freeze => [3, 0, 0, 0],
+            Input::Tape(button) => [4, button as u8, 0, 0],
+            Input::Seek(_) => [5, 0, 0, 0],
         };
         fields.put(out);
+        if let Input::Seek(pulse) = input {
+            (pulse as u64).put(out);
+        }
     }
     match &s.reu {
         Some(r) => {

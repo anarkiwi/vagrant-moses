@@ -37,5 +37,7 @@ pub(crate) fn name(button: Button) -> &'static str {
         Button::Stop => "stop",
         Button::Play => "play",
         Button::Record => "record",
+        Button::Rewind => "rewind",
+        Button::Forward => "forward",
     }
 }

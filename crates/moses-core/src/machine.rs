@@ -926,6 +926,10 @@ impl Core {
     /// Press the cartridge's freeze button now: it holds NMI and takes over at the next
     /// interrupt sequence's three pushes. False when the cartridge has none.
     pub fn cart_freeze(&mut self) -> bool {
+        self.cart_freeze_at(self.t)
+    }
+
+    fn cart_freeze_at(&mut self, t: i64) -> bool {
         let Some(c) = self.s.cart.as_deref_mut() else {
             return false;
         };
@@ -933,7 +937,6 @@ impl Core {
             return false;
         }
         self.s.ln.cc = self.base + self.idx;
-        let t = self.t;
         self.s.ln.cart_nmi(true, t);
         true
     }
@@ -956,6 +959,15 @@ impl Core {
                 *keys = *keys & !(1 << (col & 7)) | (down as u8) << (col & 7);
             }
             Input::Joy { port, bits } => s.cia[0].joy[(port == 2) as usize] = bits & 0x1F,
+            Input::Freeze => {
+                self.cart_freeze_at(t);
+            }
+            Input::Tape(button) => {
+                self.tape_button_at(button, t);
+            }
+            Input::Seek(pulse) => {
+                self.tape_seek_at(pulse, t);
+            }
             Input::Restore(down) => {
                 s.ln.cc = self.base + self.idx;
                 s.ln.set_restore(down, t);

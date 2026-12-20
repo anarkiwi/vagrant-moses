@@ -1100,7 +1100,11 @@ class Machine(Bus, Inputs):
         """The datasette is native only (``docs/devices.md``, Tape)."""
         raise NotImplementedError("the datasette needs the native backend")
 
-    tape_record = tape_stop = tape_play
+    tape_record = tape_stop = tape_rewind = tape_forward = tape_play
+
+    def tape_seek(self, pulse: int) -> None:
+        """The datasette is native only (``docs/devices.md``, Tape)."""
+        raise NotImplementedError("the datasette needs the native backend")
 
     tape_button = tape_position = tape_length = property(
         lambda self: None, doc="``None``: no tape (the datasette is native only)."
