@@ -147,7 +147,7 @@ def test_8k_maps_roml_with_loram_and_hiram_and_writes_reach_ram():
 
 
 @native
-def test_16k_maps_romh_with_hiram_and_hides_io_without_it():
+def test_16k_maps_romh_with_hiram_and_keeps_io_with_loram():
     src = """
   LDA $A000
   STA $0400
@@ -157,11 +157,14 @@ def test_16k_maps_romh_with_hiram_and_hides_io_without_it():
   STA $0401
   LDA $A000
   STA $0402
+  LDA #$03
+  STA $D020
   LDA #$35
   STA $01
   LDA $A000
   STA $0403
   LDA $D020
+  AND #$0F
   STA $0404
   LDA #$37
   STA $01
@@ -169,7 +172,7 @@ def test_16k_maps_romh_with_hiram_and_hides_io_without_it():
     image = bank(0x81) + bank(0xA1)
     ram = {0x8000: 0x55, 0xA000: 0x66, 0xD020: 0x77}
     m = _run(crt(vc.NORMAL, [(0, 0x8000, image)], game=0), src, ram=ram)
-    assert bytes(m.ram[0x400:0x405]) == bytes([0xA1, 0x55, 0xA1, 0x66, 0x77])
+    assert bytes(m.ram[0x400:0x405]) == bytes([0xA1, 0x55, 0xA1, 0x66, 0x03])
     assert m.cart_state()["mode"] == "16k"
     assert m.cart_bank("romh", 0) == bank(0xA1)
 
@@ -177,7 +180,7 @@ def test_16k_maps_romh_with_hiram_and_hides_io_without_it():
 @native
 def test_ultimax_boots_from_romh_and_leaves_most_pages_open():
     code, labels = assemble(
-        """
+        f"""
 start: LDA #$42
   STA $0400
   LDA $2000
@@ -188,7 +191,7 @@ start: LDA #$42
   STA $0402
   LDA $C000
   STA $0403
-""" + DONE,
+{DONE}""",
         0xF000,
     )
     rom = vectors(bank(0xEA, 0x1000, 0, code), 0xF000, labels["start"], 0xF000)
@@ -688,3 +691,42 @@ def test_a_tape_and_a_cartridge_clone_and_digest_together():
     assert twin.digest() == m.digest()
     assert bytes(m.ram[0x2000 : 0x2000 + len(DATA)]) == DATA
     assert m[0x8000] == 0x22 and m.cart_state()["bank"] == 2
+
+
+@pytest.mark.parametrize(
+    "exrom,game,rows",
+    [
+        (False, False, "rrrr rrrc rrkc rbkc rrrr rrri rrki rbki"),
+        (True, False, "rrrr rrrc rrkc lbkc rrrr rrri rrki lbki"),
+        (True, True, "rrrr rrrr rhkc lhkc rrrr rrri rhki lhki"),
+        (False, True, "lohi lohi lohi lohi lohi lohi lohi lohi"),
+    ],
+)
+def test_chip_at_pla(exrom, game, rows):
+    """CPU reads in The C64 PLA Dissected, tables A.1 through A.9."""
+    targets = {
+        "r": ("ram", None),
+        "b": ("basic", None),
+        "k": ("kernal", None),
+        "c": ("chargen", None),
+        "i": ("io", None),
+        "o": ("open", None),
+        "l": ("roml", 9),
+        "h": ("romh", 9),
+    }
+    selection = vc.Mapping(7, 9, exrom, game, False)
+    for port, row in enumerate(rows.split()):
+        for addr, key in zip((0x8000, 0xA000, 0xE000, 0xD000), row, strict=True):
+            assert vc.chip_at(addr, port, selection) == targets[key]
+
+
+def test_chip_at_ram_and_ultimax_edges():
+    packed = (9 << 7) | 64 | 32 | 16
+    for addr in (0x8000, 0x9FFF):
+        assert vc.chip_at(addr, 0x30, mapping=packed) == ("cart_ram", 0)
+    for addr in (0x1000, 0x7FFF, 0xA000, 0xCFFF):
+        assert vc.chip_at(addr, 7, packed) == ("open", None)
+    assert vc.chip_at(0xFFF, 7, packed) == ("ram", None)
+    assert vc.chip_at(0xFFFF, 7, packed) == ("romh", 9)
+    assert vc.chip_at(1, 7) == ("port", None)
+    assert vc.chip_at(0xA000, 0x37, 7) == ("basic", None)

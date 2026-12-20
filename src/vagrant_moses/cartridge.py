@@ -9,6 +9,8 @@ from __future__ import annotations
 import struct
 from typing import NamedTuple, Tuple, Union
 
+from . import memmap
+
 SIGNATURE = b"C64 CARTRIDGE   "
 CHIP_SIGNATURE = b"CHIP"
 HEADER_LEN = 0x40
@@ -47,6 +49,40 @@ def mapping(value: int) -> Mapping | None:
     return Mapping(
         value & 7, value >> 7, bool(value & 8), bool(value & 16), bool(value & 32)
     )
+
+
+def _selection(value):
+    return value if value is None or isinstance(value, Mapping) else mapping(value)
+
+
+def chip_at(
+    addr: int, port: int, mapping: Mapping | int | None = None
+) -> tuple[str, int | None]:
+    """CPU read target and cartridge bank for an effective $01 and trace mapping.
+
+    Accept a decoded Mapping, its packed integer or None. The supplied port
+    overrides the recorded port. I/O is reported at the PLA level.
+    """
+    addr = int(addr) & 0xFFFF
+    if addr < 2:
+        return "port", None
+    cart = _selection(mapping)
+    if cart is not None:
+        ultimax = cart.game and not cart.exrom
+        if 0x8000 <= addr < 0xA000 and (ultimax or (cart.exrom and port & 3 == 3)):
+            return ("cart_ram", 0) if cart.ram_on else ("roml", cart.bank)
+        if ultimax:
+            if addr >= 0xE000:
+                return "romh", cart.bank
+            if 0xD000 <= addr < 0xE000:
+                return "io", None
+            return ("ram" if addr < 0x1000 else "open"), None
+        if cart.game:
+            if 0xA000 <= addr < 0xC000 and port & memmap.HIRAM:
+                return "romh", cart.bank
+            if 0xD000 <= addr < 0xE000 and port & 7 == memmap.LORAM:
+                return "ram", None
+    return memmap.REGIONS[memmap.region(addr, port)], None
 
 
 class CrtError(ValueError):
@@ -161,6 +197,7 @@ __all__ = [
     "mapping",
     "attach",
     "cartridge_of",
+    "chip_at",
     "read_crt",
     "write_crt",
 ]

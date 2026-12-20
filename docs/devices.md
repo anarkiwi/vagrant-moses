@@ -410,6 +410,17 @@ its access and edge sets, so two builds' runs compare set for set (`--compare`).
 bytes), `write_crt(cart)` the image (`CrtError`, a `ValueError`, for a damaged one). EXROM and
 GAME are as the header sets them: `0` active (low).
 
+Use `cartridge.chip_at(addr, port, mapping=None)` for a CPU read without a
+machine. Pass the effective `$01` value and either a packed trace mapping or
+the result of `cartridge.mapping(value)`. The explicit port takes precedence.
+In a decoded `Mapping`, `exrom` and `game` are true for asserted (low) lines.
+The result is `(chip, bank)`. The chip is `roml` or `romh` with the selected
+bank, `cart_ram` with bank zero, or `ram`, `port`, `basic`, `kernal`, `chargen`,
+`io` or `open` with bank `None`. The PLA selects I/O as a window. Decoding the
+device at I/O1 or I/O2 also needs the cartridge hardware type.
+
+The CPU read tables are in [The C64 PLA Dissected, Appendix A](https://skoe.de/docs/c64-dissected/pla/c64_pla_dissected_a4ss.pdf#page=58).
+
 On the native machine (the Python machine raises `NotImplementedError`):
 
 | Call | |
@@ -429,7 +440,8 @@ takeover still to come) and `nmi` (the cartridge holds NMI); `reg` and `ctrl`, t
 
 The PLA maps the cartridge from the port's LORAM/HIRAM/CHAREN and the lines: 8K puts ROML at
 `$8000-$9FFF` with LORAM and HIRAM; 16K adds ROMH at `$A000-$BFFF` with HIRAM, hides BASIC
-and leaves I/O and the character ROM to HIRAM alone; Ultimax maps RAM at `$0000-$0FFF`, ROML at
+and requires HIRAM for character ROM. I/O requires CHAREN and either LORAM or HIRAM.
+Ultimax maps RAM at `$0000-$0FFF`, ROML at
 `$8000`, I/O at `$D000` and ROMH at `$E000-$FFFF` whatever the port says, the other pages
 unconnected. Reads map through it at every access, so a register write, which lands on the
 write's own bus cycle, maps the access after it. A write under ROML or ROMH reaches the RAM
