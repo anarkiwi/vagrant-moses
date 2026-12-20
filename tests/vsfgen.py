@@ -345,12 +345,19 @@ def build(name: str, seed: str, ntsc: bool, reu_kb: Optional[int] = None) -> Pro
     return Program(name, seed, ntsc, trigger, prg, labels, reu_kb)
 
 
+def program_at(index: int, seed: int) -> Program:
+    """One independently seeded member of the snapshot corpus."""
+    return build(
+        f"vsf{index:04d}",
+        f"{seed}:{index}",
+        bool(index & 1),
+        128 if index % 3 == 2 else None,
+    )
+
+
 def corpus(count: int = 24, seed: int = 6526) -> List[Program]:
     """``count`` programs alternating PAL and NTSC, every third with an REU."""
-    return [
-        build(f"vsf{i:04d}", f"{seed}:{i}", bool(i & 1), 128 if i % 3 == 2 else None)
-        for i in range(count)
-    ]
+    return [program_at(i, seed) for i in range(count)]
 
 
 @dataclass

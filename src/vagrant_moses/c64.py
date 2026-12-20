@@ -8,6 +8,8 @@ handler entry a subroutine call.
 
 from __future__ import annotations
 
+from functools import cache
+
 from . import memmap as mm
 
 IRQ_VEC = (mm.RAM_IRQ_VECTOR_LO, mm.RAM_IRQ_VECTOR_HI)  # CINV (KERNAL A/X/Y save)
@@ -28,21 +30,17 @@ KERNAL_IRQ = 0xFF48  # KERNAL hardware-IRQ prologue: save A/X/Y, JMP (CINV)
 _P_IRQ = 0x20  # interrupted-program status pushed for the RTI (I clear)
 
 
-def poweron_ram():
+@cache
+def poweron_ram() -> bytes:
     """C64 power-on RAM fill (libsidplayfp ``SystemRAMBank::reset``), as bytes.
 
     Each quarter of RAM alternates 0x00/0xFF, with stripes of four opposite bytes
     every eight from offset 2; never-written RAM reads these on hardware.
     """
-    ram = bytearray(0x10000)
-    byte = 0x00
-    for j in range(0, 0x10000, 0x4000):
-        ram[j : j + 0x4000] = bytes((byte,)) * 0x4000
-        byte ^= 0xFF
-        stripe = bytes((byte,)) * 4
-        for i in range(0x02, 0x4000, 0x08):
-            ram[j + i : j + i + 4] = stripe
-    return bytes(ram)
+    low = b"\x00\x00\xff\xff\xff\xff\x00\x00"
+    high = b"\xff\xff\x00\x00\x00\x00\xff\xff"
+    repeats = 0x4000 // len(low)
+    return (low * repeats + high * repeats) * 2
 
 
 def read_vector(mem, lo):

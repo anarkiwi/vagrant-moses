@@ -899,6 +899,14 @@ comparison at the first such fetch.
 
 ## Verification
 
+Run `python tools/harte_cycles.py --fetch-only` to populate the pinned CPU cases
+before `pytest`. The default suite uses xdist work stealing and excludes only
+the network-dependent `roms` tests. CI runs three groups on each Python version.
+The regular tests enforce the branch coverage threshold. The `corpus` group runs
+all decimal combinations, SingleStepTests cases and generated VICE REU programs
+without tracing. The `timing` group runs separately with `-n 0` to avoid competition
+with other workers. Use `pytest -m corpus --durations=15` to profile the comparisons.
+
 `pytest` runs `tests/test_machine.py` on both backends and with each kind of SID,
 `tests/test_native.py` for the Python surface and hooks, `tests/test_sid.py` for `NativeSid`,
 `tests/test_clone.py` for `clone()` on both backends, `tests/test_program.py` for driver

@@ -22,7 +22,7 @@ FIXTURE = Path(__file__).parent / "data" / "reu_vice.json"
 
 
 class FlatBus:
-    """A 64 KiB C64 side for the engine alone, logging every access."""
+    """A flat C64 bus logging every access by the REU engine."""
 
     def __init__(self):
         self.mem = bytearray(range(256)) * 256
@@ -281,6 +281,7 @@ def _names():
 
 
 @pytest.mark.parametrize("name", _names())
+@pytest.mark.corpus
 def test_programs_match_vice(fixture, name):
     program, want = fixture[name]
     assert program.key == want["key"], "generator changed: rerun tools/vice_reu.py"

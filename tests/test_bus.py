@@ -83,6 +83,7 @@ def test_direct_ram_changes_are_seen_through_the_bus():
     assert bus.ram == c64.poweron_ram()
     bus.ram[0x2000] = 0x42
     assert bus[0x2000] == 0x42
+    assert Bus().ram[0x2000] == 0
 
 
 def test_real_roms_override_the_rom_less_set():

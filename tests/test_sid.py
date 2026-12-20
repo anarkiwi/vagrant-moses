@@ -202,6 +202,7 @@ def test_the_sid_is_refused_to_other_threads_while_the_machine_runs():
 
 
 @pytest.mark.skipif(not vm.NATIVE, reason="vagrant_moses._core not built")
+@pytest.mark.timing
 def test_threads_with_native_sids_run_in_parallel():
     threads = min(8, os.cpu_count() or 1)
     if threads < 2:

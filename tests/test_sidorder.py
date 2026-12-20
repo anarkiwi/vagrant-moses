@@ -398,6 +398,7 @@ def real_time_multiple(frames=3000):
     return frames * FRAME / S.PAL_CLOCK / min(elapsed) * machine_slowness()
 
 
+@pytest.mark.timing
 def test_the_solver_runs_far_faster_than_real_time_on_a_busy_stream():
     env = {k: v for k, v in os.environ.items() if "COV" not in k}
     out = subprocess.run(

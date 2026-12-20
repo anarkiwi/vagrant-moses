@@ -7,6 +7,8 @@ and compares the result, N, V, Z, C and the operand left in memory.
 
 from __future__ import annotations
 
+from functools import cache
+
 import pytest
 
 pytest.importorskip("jennings")
@@ -29,6 +31,7 @@ OPS = {
 }
 
 
+@cache
 def program(name, carry, patched=ORG):
     patch = f"  STX ${patched:04X}\n" if name == "ARR" else ""
     body = OPS[name][0]
@@ -62,8 +65,7 @@ def run(backend, name, a, carry):
     machine = vm.Machine(False, backend=backend)
     start = machine.reset(ORG)
     machine[0], machine[1] = 0x2F, 0x30
-    for i, byte in enumerate(code):
-        machine.ram[ORG + i] = byte
+    machine.ram[ORG : ORG + len(code)] = code
     machine.ram[A_IN] = a
     machine.run(start + 256 * ITERATION + 16)
     assert machine.mpu.pc == labels["done"]
@@ -78,6 +80,7 @@ def run(backend, name, a, carry):
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("name", OPS)
 @pytest.mark.parametrize("block", range(16))
+@pytest.mark.corpus
 def test_decimal_mode_matches_the_reference(backend, name, block):
     fn = OPS[name][1]
     for a in range(block * 16, block * 16 + 16):

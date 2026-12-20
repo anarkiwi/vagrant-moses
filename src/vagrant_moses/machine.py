@@ -8,6 +8,7 @@ every interrupt raise, entry and RTI is reported to ``on_event``.
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from . import digest as _digest
@@ -269,19 +270,20 @@ def _layouts():
         mn, mode = opcodes[op]
         mode = "rts" if mn == "RTS" else mode if mode in _MODES else ""
         out.append((ents, exec_at + 1, kind, op << 3, _BRANCHES.get(mn), mode))
-    return out
+    return tuple(out)
 
 
 _MODES = {"": 0, "absx": 1, "absy": 2, "indy": 3, "rts": 4}
 
 
+@cache
 def _native_layouts():
-    """``Machine.LAYOUTS`` as the native machine takes it, then ``BRK_ENTRIES`` last."""
+    """Immutable opcode layouts in the native machine's input format."""
     if Machine.LAYOUTS is None:
         Machine.LAYOUTS = _layouts()
-    return [
+    return tuple(
         (
-            list(ents),
+            ents,
             exec_at,
             kind == "rmw",
             _MODES[mode],
@@ -289,7 +291,7 @@ def _native_layouts():
             branch and (branch[0], bool(branch[1])),
         )
         for ents, exec_at, kind, base, branch, mode in Machine.LAYOUTS
-    ]
+    )
 
 
 def _rom_images(roms: Optional[Dict[int, bytes]] = None):
@@ -419,7 +421,7 @@ class Machine(Bus, Inputs):
             cia_new,
             on_event,
             _native_layouts(),
-            bytes(poweron_ram()),
+            poweron_ram(),
             _rom_images(roms),
             lines,
             cycles_per_line,

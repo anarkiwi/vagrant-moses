@@ -216,7 +216,7 @@ def test_the_fixture_is_the_corpus_the_generator_builds():
 def test_a_resumed_snapshot_runs_as_x64sc_did(which, name):
     corpus = FIXTURE["corpus"]
     index = int(name[3:])
-    program = vsfgen.corpus(index + 1, corpus["seed"])[index]
+    program = vsfgen.program_at(index, corpus["seed"])
     observed = vsfgen.run(_fixture(name), program.done, which)
     want = FIXTURE["programs"][name]
     assert observed.digest() == {"ram": want["ram"], "colour": want["colour"]}
