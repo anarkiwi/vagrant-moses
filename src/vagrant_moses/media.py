@@ -125,6 +125,10 @@ class MediaFile:
     ftype: int = TYPE_PRG
     locked: bool = False
     error: str = ""
+    header: bytes = field(default=b"", compare=False, repr=False)
+    family: str = ""
+    start: Optional[int] = None
+    end: Optional[int] = None
 
     @property
     def type_name(self) -> str:
@@ -429,21 +433,44 @@ def write_file(image: bytearray, name, data: bytes, ftype="PRG"):
 
 
 def read_tap(data: bytes) -> List[MediaFile]:
-    """Standard KERNAL programs and unreadable sections in tape order.
+    """KERNAL programs, fast-loader PRGs and unreadable sections in tape order.
 
     A header without readable data retains the load address and an error.
     Unidentified sections have no name or data and an error giving their pulse range.
     """
-    from . import _tap, tape
+    from . import tape
 
     try:
         pulses = tape.read_tap(data, ntsc=False)
     except ValueError as exc:
         raise MediaError(str(exc)) from exc
-    return [
-        MediaFile(name.decode("latin-1"), prg, error=error)
-        for name, prg, error in _tap.programs(pulses)
-    ]
+    return list(_tape_files(pulses))
+
+
+def _tape_files(pulses):
+    from . import _tap, fasttape
+
+    def standard(start, end):
+        for name, prg, error, header in _tap.programs(pulses[start:end], start):
+            yield MediaFile(name.decode("latin-1"), prg, error=error, header=header)
+
+    names = set()
+    offset = 0
+    for block in fasttape.programs(pulses):
+        if block.start < offset:
+            continue
+        if block.start > offset:
+            yield from standard(offset, block.start)
+        name = block.name
+        if not name or name in names:
+            name = f"{block.family} @{block.start}"
+        names.add(name)
+        yield MediaFile(
+            name, block.data, family=block.family, start=block.start, end=block.end
+        )
+        offset = block.end
+    if offset < len(pulses):
+        yield from standard(offset, len(pulses))
 
 
 def read_t64(data: bytes) -> List[MediaFile]:

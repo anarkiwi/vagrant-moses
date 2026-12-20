@@ -27,6 +27,7 @@ with BinMon(auto_resume=False) as client:
 
 ## Screen snapshots
 
+Use `vagrant_moses.binmon.screen(machine)` for a local native machine.
 Use `vice_driver.screen.parse_screen_response(client.screen_get())` for the current VIC bank, screen codes, colour RAM, character glyphs and bitmap address. SCREEN_GET reads the current registers and memory without executing the CPU. It does not capture mid-frame changes.
 
 ## Session

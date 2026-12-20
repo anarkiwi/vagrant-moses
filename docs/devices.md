@@ -494,3 +494,13 @@ leaves the cartridge out.
 holds both keys for `hold` cycles beginning at cycle `start`.
 Key names, aliases and the unshifted and shifted PETSCII codes come from
 `vice_driver.keys.MATRIX`. RESTORE is a separate input line.
+
+### Native DMA trace
+
+Use `machine.reu.trace(limit)` to retain up to `limit` bus transfers between
+calls to `machine.reu.transfers()`. Each take returns the ordered records and
+the number dropped, then empties both. A record contains the cycle, operation
+(`TO_REU`, `FROM_REU`, `SWAP`, `VERIFY`), C64 address, expansion address
+after DRAM wrapping, whether the C64 bus was written, and the bus byte.
+A swap reports both directions. Call `trace(0)` to disable and discard the log.
+Tracing leaves the machine digest unchanged.

@@ -60,3 +60,31 @@ def test_special():
     assert a.data == b"\0\r" + body and b.data == b"\0\x0e" + body
     assert not list(programs(_waves(first[:-1] + b"\1")))
     assert not list(programs(_waves(sync)))
+
+
+def test_mixed_tape():
+    from vagrant_moses import media, tape
+
+    sync = b"\x02" * 8 + bytes(range(9, 0, -1))
+    turbo = _waves(
+        sync + bytes.fromhex("01 00 c0 03 c0 00") + bytes(16) + sync + b"\0ABC\x40",
+        25,
+        40,
+    )
+    first = tape.kernal_tape(b"\x01\x08OK", b"FIRST")
+    last = tape.kernal_tape(b"\x01\x08END", b"LAST")
+    raw = tape.write_tap(np.concatenate((first, turbo, [200, 720], turbo, last)))
+    a, b, gap, c, d = media.read_tap(raw)
+    assert a.header == tape.kernal_header(0x801, 0x803, b"FIRST")
+    assert b.header == b""
+    assert (a.name, d.name) == ("FIRST", "LAST")
+    assert (b.family, b.start, b.end) == (
+        "Turbo Tape 250",
+        len(first),
+        len(first) + len(turbo),
+    )
+    assert f"[{b.end}, {b.end+2})" in gap.error
+    assert b.name and c.name and b.name != c.name
+    assert list(media.iter_prgs("x.tap", raw)) == [
+        (f"x.tap/{entry.name}", entry.data) for entry in (a, b, c, d)
+    ]

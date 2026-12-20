@@ -300,3 +300,51 @@ def test_observation_normalises_port_and_colour_nibbles():
         obs.digest() != reugen.Observation.of(bytes(0x10000), obs.colour, b"").digest()
     )
     assert np.array_equal(obs.reu, [1, 2])
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="native DMA trace")
+@pytest.mark.parametrize("kind", [rm.TO_REU, rm.FROM_REU, rm.SWAP, rm.VERIFY])
+def test_dma_trace(kind):
+    """Match transfer addresses, values, direction and cycle order across a page."""
+    m = Machine(backend="native", reu=512)
+    m.ram[0xC000:0xC002] = b"AB"
+    m.reu.ram[0xFFFF:0x10001] = b"AB" if kind == rm.VERIFY else b"CD"
+    place(
+        m.ram,
+        f"""
+        LDA #$00
+        STA $DF02
+        STA $DF06
+        STA $DF08
+        LDA #$C0
+        STA $DF03
+        LDA #$FF
+        STA $DF04
+        STA $DF05
+        LDA #$02
+        STA $DF07
+        LDA #${0x90+kind:02x}
+        STA $DF01
+        done: JMP done
+    """,
+        0x1000,
+    )
+    m.reset(0x1000)
+    fork = m.clone()
+    m.reu.trace(4)
+    fork.reu.trace(1)
+    for machine in (m, fork):
+        machine.run(machine.cycle + 400)
+    records, dropped = m.reu.transfers()
+    assert dropped == 0 and m.digest() == fork.digest()
+    assert fork.reu.transfers() == (records[:1], len(records) - 1)
+    expected = []
+    for i in range(2):
+        if kind != rm.FROM_REU:
+            expected.append((kind, 0xC000 + i, 0xFFFF + i, False, 65 + i))
+        if kind in (rm.FROM_REU, rm.SWAP):
+            expected.append((kind, 0xC000 + i, 0xFFFF + i, True, 67 + i))
+    assert [r[1:] for r in records] == expected
+    assert all(a[0] < b[0] for a, b in zip(records, records[1:]))
+    assert m.reu.transfers() == ([], 0)
+    m.reu.trace(0)
