@@ -160,6 +160,37 @@ pub struct Sys {
 }
 
 impl Sys {
+    /// Read an I/O register without acknowledging interrupts or advancing a chip.
+    pub fn io_peek(&self, addr: u16) -> u8 {
+        if let Some(value) = crate::prog::peek_io(self, addr) {
+            return value;
+        }
+        if let Some(reu) = self.reu.as_ref().filter(|r| addr >> 8 == 0xDF && !r.busy) {
+            let v = reu.peek(addr as u8);
+            return if addr & 31 == 6 { v | 0xF8 } else { v };
+        }
+        match Self::sid(&self.sids, addr) {
+            Some(SidDev::Logged(state, _)) => {
+                // SAFETY: serialised by the machine's run claim.
+                let mut copy = unsafe { state.state() }.fork();
+                copy.peek(self.sched.time(PHI1), (addr & 31) as u8)
+                    .unwrap_or(0xFF)
+            }
+            _ => 0xFF,
+        }
+    }
+
+    pub fn monitor_page(&self, bank: u16, addr: u16) -> u8 {
+        match (bank, addr >> 12) {
+            (0, page) => self.map[page as usize],
+            (2 | 3, 10 | 11) => BASIC as u8,
+            (2, 13) => CHARGEN as u8,
+            (3, 13) => IO,
+            (2 | 3, 14 | 15) => KERNAL as u8,
+            _ => RAM as u8,
+        }
+    }
+
     /// An independent copy while no SMC recorder is armed (else `None`). Each logged SID's
     /// state is copied with empty write logs; host devices keep their index. A segment
     /// profiler is armed afresh with the same boundaries; watchpoints are not copied.

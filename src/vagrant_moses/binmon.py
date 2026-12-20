@@ -1,0 +1,204 @@
+"""VICE binary monitor for a native Machine. One client owns execution at a time."""
+
+import select
+import socket
+import struct
+
+from . import __version__, _monitor_memory, kernal
+from ._checkpoints import Checkpoints
+
+_REQUEST = struct.Struct("<BBIIB")
+_RESPONSE = struct.Struct("<BBIBBI")
+_EVENT = 0xFFFFFFFF
+_QUANTUM = 4096
+_MAX_BODY = 65536 + 8
+_JAM, _STOPPED, _RESUMED = 0x61, 0x62, 0x63
+_ADVANCE, _KEYBOARD, _RETURN = 0x71, 0x72, 0x73
+_EXIT, _QUIT, _RESET = 0xAA, 0xBB, 0xCC
+
+
+def _read(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise EOFError
+        data.extend(chunk)
+    return bytes(data)
+
+
+class _Session:
+    def __init__(self, machine, sock):
+        self.machine = machine
+        self.sock = sock
+        self.points = Checkpoints(machine)
+
+    def send(self, code, body=b"", request=_EVENT, error=0):
+        header = _RESPONSE.pack(2, 2, len(body), code, error, request)
+        self.sock.sendall(header + body)
+
+    def event(self, code, unit=None):
+        m = self.machine
+        pc = m.drive_cpu(unit)[0] if unit else m.mpu.pc
+        if code == _STOPPED:
+            self.send(0x31, _monitor_memory.dispatch(m, 0x31, b"\0"))
+        self.send(code, struct.pack("<H", pc))
+
+    def run(self, steps, over, return_sp):
+        m = self.machine
+        self.event(_RESUMED)
+        deadline = m.cycle + _QUANTUM
+        while True:
+            stepping = bool(steps)
+            if stepping:
+                pc, sp = m.mpu.pc, m.mpu.sp
+                op = m._monitor_read(0, pc, 1, 0, False)[0]
+                if over and return_sp is None and op == 0x20:
+                    return_sp = (sp - 2) & 255
+                returning = return_sp == sp and op in (0x60, 0x40)
+            start = m.cycle
+            m.run(start + 1 if stepping else deadline, boundary=True)
+            stop = m.last_stop
+            if stop:
+                suspend, events = self.points.hit(stop)
+                for info in events:
+                    self.send(0x11, info)
+                if suspend:
+                    self.event(_STOPPED, stop.unit)
+                    return
+            if m.jammed:
+                self.event(_JAM)
+                return
+            if stepping and m.cycle > start:
+                if returning:
+                    return_sp = None
+                if return_sp is None:
+                    steps -= 1
+                    if not steps:
+                        self.event(_STOPPED)
+                        return
+            if not stepping or (return_sp is not None and m.cycle >= deadline):
+                if select.select([self.sock], [], [], 0)[0]:
+                    self.event(_STOPPED)
+                    return
+                deadline = m.cycle + _QUANTUM
+
+    def command(self, cmd, body, request):
+        m = self.machine
+        if cmd in (1, 2, 0x31, 0x32, 0x82, 0x83):
+            data = _monitor_memory.dispatch(m, cmd, body)
+            self.send(0x31 if cmd == 0x32 else cmd, data, request)
+            return
+        if cmd in (0x11, 0x12, 0x13, 0x14, 0x15, 0x22):
+            for code, data in self.points.command(cmd, body):
+                self.send(code, data, request)
+            return
+        data = b""
+        if cmd == 0x85:
+            version = bytes(int(n) for n in __version__.split("+")[0].split("."))
+            data = b"\4" + version[:4].ljust(4, b"\0") + b"\4" + bytes(4)
+        elif cmd == 0x86:
+            space, count = struct.unpack("<BI", body)
+            _monitor_memory._space(m, space)
+            count &= 65535
+            if not count:
+                raise ValueError
+            data = m._monitor_history(space + 7 if space else 0, count)
+        elif cmd == _KEYBOARD:
+            if not body or len(body) != 1 + body[0]:
+                raise struct.error
+            if body[0]:
+                kernal.type_text(m, body[1:])
+        elif cmd == _RESET:
+            (mode,) = struct.unpack("B", body)
+            if mode in (0, 1):
+                if mode:
+                    for unit in m.drives:
+                        m._monitor_reset_drive(unit)
+                m[0], m[1] = 0x2F, 0x37
+                m.reset(m[0xFFFC] | m[0xFFFD] << 8, m.cycle)
+                m.run(m.cycle, boundary=True)
+            elif mode in m.drives:
+                m._monitor_reset_drive(mode)
+            else:
+                raise ValueError
+        elif cmd in (_ADVANCE, _RETURN, _EXIT):
+            steps, over, return_sp = 0, False, None
+            if cmd == _ADVANCE:
+                over, steps = struct.unpack("<?H", body)
+                steps = max(1, steps)
+            elif cmd == _RETURN:
+                steps, return_sp = 1, m.mpu.sp
+            self.send(cmd, request=request)
+            return steps, over, return_sp
+        elif cmd not in (0x81, _QUIT):
+            self.send(
+                0, request=request, error=0x8F if cmd in (0x41, 0x42, 0x84) else 0x83
+            )
+            return
+        self.send(cmd, data, request)
+
+    def listen(self):
+        while True:
+            stx, api, size, request, cmd = _REQUEST.unpack(
+                _read(self.sock, _REQUEST.size)
+            )
+            if size > _MAX_BODY:
+                self.send(0, request=request, error=0x80)
+                while size:
+                    size -= len(_read(self.sock, min(size, _MAX_BODY)))
+                continue
+            body = _read(self.sock, size)
+            if stx != 2 or api not in (1, 2) or (api == 1 and cmd in (_KEYBOARD, 0x84)):
+                self.send(0, request=request, error=0x81 if stx != 2 else 0x82)
+                continue
+            try:
+                execution = self.command(cmd, body, request)
+            except struct.error:
+                error = 0x80
+            except KeyError:
+                error = 2
+            except LookupError:
+                error = 1
+            except (ValueError, OverflowError):
+                error = 0x81
+            else:
+                if execution:
+                    self.run(*execution)
+                if cmd == _QUIT:
+                    return True
+                continue
+            self.send(0, request=request, error=error)
+
+
+def serve_client(machine, connection, *, history=65535):
+    """Run a connected client until disconnect. Return True on QUIT."""
+    if not hasattr(machine, "_monitor_record"):
+        raise TypeError("the binary monitor needs a native Machine")
+    if not 0 <= history <= 65535:
+        raise ValueError("history must be in 0..65535")
+    session = _Session(machine, connection)
+    units = (0, *machine.drives)
+    try:
+        for unit in units:
+            machine._monitor_record(unit, history)
+        machine.run(machine.cycle, boundary=True)
+        session.event(_STOPPED)
+        return session.listen()
+    except (EOFError, ConnectionError):
+        return False
+    finally:
+        session.points.close()
+        for unit in units:
+            machine._monitor_record(unit, 0)
+
+
+def serve(machine, host="127.0.0.1", port=6502, *, history=65535):
+    """Serve successive TCP clients until QUIT. Only bind to trusted interfaces."""
+    with socket.create_server((host, port)) as listener:
+        while True:
+            connection, _ = listener.accept()
+            with connection:
+                connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                if serve_client(machine, connection, history=history):
+                    return

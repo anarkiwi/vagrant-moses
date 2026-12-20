@@ -63,7 +63,7 @@ impl Probe {
     }
 
     /// The byte at `addr` on cycle `t` as the CPU would read it, changing nothing.
-    fn peek(&self, addr: u16, t: u64) -> u8 {
+    pub(super) fn peek(&self, addr: u16, t: u64) -> u8 {
         if !self.in_ram(addr) && addr < 0x8000 {
             return self.st().peek(addr, t);
         }

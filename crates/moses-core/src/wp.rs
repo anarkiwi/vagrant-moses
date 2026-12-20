@@ -93,11 +93,12 @@ impl Watchpoint {
     }
 }
 
-/// A pc breakpoint: the run stops at a decode of `addr`.
+/// A pc breakpoint on the inclusive interval `addr..=end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Breakpoint {
     pub id: u32,
     pub addr: u16,
+    pub end: u16,
 }
 
 /// What a run stopped at.
@@ -202,10 +203,15 @@ impl Watchpoints {
 
     /// Set a breakpoint at `addr`: its id.
     pub fn add_break(&mut self, addr: u16) -> u32 {
+        self.add_break_range(addr, addr)
+    }
+
+    /// Set a breakpoint across an inclusive address range.
+    pub fn add_break_range(&mut self, addr: u16, end: u16) -> u32 {
         let id = self.next_break;
         self.next_break += 1;
-        self.breaks.push(Breakpoint { id, addr });
-        self.pcs.insert_range(addr as u32, addr as u32 + 1);
+        self.breaks.push(Breakpoint { id, addr, end });
+        self.pcs.insert_range(addr as u32, end as u32 + 1);
         id
     }
 
@@ -215,7 +221,7 @@ impl Watchpoints {
         self.breaks.retain(|b| b.id != id);
         self.pcs = AddrSet::default();
         for b in &self.breaks {
-            self.pcs.insert_range(b.addr as u32, b.addr as u32 + 1);
+            self.pcs.insert_range(b.addr as u32, b.end as u32 + 1);
         }
         if self.owed.is_some_and(|(_, pc)| !self.pcs.contains(pc)) {
             self.owed = None;
@@ -264,7 +270,10 @@ impl Watchpoints {
     /// cycle `fetch`.
     pub fn owed_at(&self, fetch: i64, pc: u16) -> Option<u32> {
         self.owed.filter(|&owed| owed == (fetch, pc))?;
-        self.breaks.iter().find(|b| b.addr == pc).map(|b| b.id)
+        self.breaks
+            .iter()
+            .find(|b| (b.addr..=b.end).contains(&pc))
+            .map(|b| b.id)
     }
 
     /// The breakpoints set, in the order set.

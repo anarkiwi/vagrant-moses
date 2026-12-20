@@ -1,0 +1,67 @@
+# VICE binary monitor
+
+Serve a native machine with [VICE binary monitor API v2](https://vice-emu.sourceforge.io/vice_13.html).
+The following example runs a counter at `$1000` and stores its value at `$2000`.
+
+```python
+from vagrant_moses.binmon import serve
+from vagrant_moses.machine import Machine
+
+m = Machine(backend="native")
+m.ram[0x1000:0x1007] = bytes.fromhex("e8 8e 00 20 4c 00 10")
+m.reset(0x1000)
+serve(m, history=4096)
+```
+
+Connect from a second Python process with `vice-driver` installed.
+
+```python
+from vice_driver.binmon import BinMon, CHECK_STORE
+
+with BinMon(auto_resume=False) as client:
+    point = client.checkpoint_set(0x2000, op=CHECK_STORE, stop_when_hit=True)
+    client.wait_for_checkpoint(point.checknum)
+    print(client.mem_get(0x2000, 0x2000), client.cpuhistory_get(2))
+    client.quit()
+```
+
+## Session
+
+`serve(machine, host="127.0.0.1", port=6502, *, history=65535)` blocks until QUIT.
+The protocol grants full machine control without authentication. Bind only to trusted
+interfaces. For an existing connected socket use `serve_client(machine, connection,
+history=...)`. The caller owns that socket. The return value is true for QUIT and
+false for disconnect.
+
+One client controls the machine at a time. It starts halted at an instruction
+boundary. EXIT resumes execution until another request, a stopping checkpoint or a
+jam. ADVANCE_INSTRUCTIONS steps the C64, optionally stepping over JSR.
+EXECUTE_UNTIL_RETURN follows nested calls to the matching RTS or RTI.
+The server reports checkpoint hits, register state and STOPPED, RESUMED or JAM
+events. Disconnect drops session checkpoints and history and leaves the machine
+halted for the next client.
+
+## Commands and limits
+
+- Attach drives with `Machine.attach_drive` before serving. Memspace 0 addresses
+  the C64, and 1 through 4 address drives 8 through 11. A drive checkpoint stops
+  the whole bus. Read the drive's PC and registers using its memspace.
+- Use BANKS_AVAILABLE and REGISTERS_AVAILABLE to discover IDs. MEM_GET and MEM_SET
+  use inclusive ranges. The C64 banks are default/CPU, RAM, ROM and I/O. Drives
+  use bank 0. Reads with side effects disabled preserve interrupt flags. A
+  host SID without a peek operation returns `$FF` in this mode. Writes go to
+  the selected mapping, including device registers.
+- Checkpoints support execute, load and store ranges, toggling, counting, silent
+  counts, temporary removal and stopping. CONDITION_SET accepts one comparison
+  of PC, A, X, Y, SP, P or a byte such as `@($0400)` with a hexadecimal constant.
+  Operators are `==`, `!=`, `<`, `<=`, `>` and `>=`. An empty condition clears it.
+  Watchpoint conditions see registers at the next instruction boundary.
+- CPUHISTORY_GET returns the most recent instructions in execution order. Each
+  CPU records up to `history` entries independently. Zero disables recording.
+- KEYBOARD_FEED uses the KERNAL buffer and scheduled keys for overflow. RESET
+  uses the C64 reset vector and current machine clock. Mode 1 also resets
+  attached drives. Modes 8 through 11 reset just the named drive.
+- INFO reports the package version. PING leaves the machine halted.
+  DISPLAY_GET returns a failure because the VIC model has no framebuffer.
+  DUMP and UNDUMP return failures because the VSF importer requires separate
+  RAM and CPU state and there is no complete VSF round trip.

@@ -48,6 +48,7 @@ dev = [
     "pytest-cov>=4",
     "pytest-timeout>=2",
     "pytest-xdist>=3",
+    "vice-driver>=0.7.1",
 ]
 
 [project.urls]

@@ -1120,6 +1120,7 @@ impl<const SO: bool> Model for DriveDev<SO> {
 
 /// A 1541 or 1571: its CPU, memory and device, run as a core of a jennings system.
 pub struct Drive {
+    pub history: crate::machine::History,
     model: DriveModel,
     unit: u8,
     cpu: Cpu,
@@ -1299,6 +1300,7 @@ impl Drive {
             smc: None,
             wp: None,
             last_stop: None,
+            history: Default::default(),
             parked: None,
         })
     }
@@ -2139,6 +2141,11 @@ impl DriveCore<'_> {
                     break;
                 }
                 d.parked = None;
+            }
+            if d.history.enabled() {
+                let bytes =
+                    std::array::from_fn(|i| probe.peek(cpu.pc.wrapping_add(i as u16), cpu.cycles));
+                d.history.push(cpu, cpu.cycles, bytes);
             }
             if tracing {
                 // SAFETY: between instructions nothing else holds the state.
