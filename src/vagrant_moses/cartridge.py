@@ -157,6 +157,8 @@ __all__ = [
     "Cartridge",
     "Chip",
     "CrtError",
+    "Mapping",
+    "mapping",
     "attach",
     "cartridge_of",
     "read_crt",

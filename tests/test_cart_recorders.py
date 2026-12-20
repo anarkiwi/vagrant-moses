@@ -59,3 +59,29 @@ idle:   JMP idle
     assert [row["bank"] for row in rows] == [2, 3]
     assert [cartridge.mapping(row["mapping"]) for row in rows] == mappings
     assert cartridge.mapping(7) is None
+
+
+def test_ultimax_copy_across_windows():
+    m = Machine(backend="native")
+    high = bank(0x55, code=bytes.fromhex("ad 00 e1 8d 00 81 4c 06 e0"))
+    m.attach_cartridge(
+        crt(
+            cartridge.NORMAL,
+            [(0, 0x8000, bank(0xAA)), (0, 0xE000, high)],
+            exrom=1,
+            game=0,
+        )
+    )
+    m.reset(0xE000, 0)
+    m.copies_arm()
+    m.run(100)
+    copy = m.copies()[0]
+    assert (copy.src_chip, copy.src_bank, copy.chip, copy.dst_bank) == (
+        "romh",
+        0,
+        "roml",
+        0,
+    )
+    assert cartridge.mapping(copy.dst_mapping) == cartridge.Mapping(
+        7, 0, False, True, False
+    )
