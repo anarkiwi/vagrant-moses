@@ -112,10 +112,12 @@ def _blocks(symbols):
         yield previous, len(symbols), None
 
 
-def programs(pulses):
+def programs(pulses, offset=0):
     """Yield (raw name, PRG, error) records, keeping a header with an unreadable body."""
     header = None
     for start, end, body in _blocks(_symbols(pulses)):
+        start += offset
+        end += offset
         is_header = (
             body
             and len(body) == tape.HEADER_BYTES

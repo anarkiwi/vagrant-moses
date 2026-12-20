@@ -1,6 +1,6 @@
 # Listing TAP files
 
-`vagrant_moses.media.read_tap` lists standard KERNAL programs and unreadable
+`vagrant_moses.media.read_tap` lists standard KERNAL programs, fast-loader PRGs and unreadable
 sections in tape order. It accepts TAP versions 0, 1 and 2. Pulse offsets count
 full waves from zero, including paired half waves in version 2.
 
@@ -33,3 +33,9 @@ and accepts either verified copy. Copies with complementary byte errors can
 supply each other's missing bytes when all readable bytes agree and the
 combined checksum passes. Two valid copies with different contents are
 ambiguous. Custom turbo formats still require their loader.
+
+Fast-loader records expose `family`, `start` and `end` (exclusive). Turbo Tape 250
+yields a file per header and data pair. Bleepload and Bleepload Special yield a
+PRG per numbered block. Each payload must pass its XOR checksum. Blank or repeated
+fast-loader names use the family and pulse offset. To inspect only those blocks,
+pass PAL full-wave cycle counts to `vagrant_moses.fasttape.programs`.

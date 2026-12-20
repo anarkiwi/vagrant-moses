@@ -13,7 +13,7 @@ recurses through any nesting of:
 | gzip | `1f 8b` magic | the decompressed member (`.gz` dropped from the name) |
 | zip | `PK\3\4` magic | every non-directory member |
 | CRT | `C64 CARTRIDGE   ` | complete cartridge image |
-| TAP | `C64-TAPE-RAW` or a `.tap` extension | [KERNAL programs and unreadable section reports](tap-files.md) |
+| TAP | `C64-TAPE-RAW` or a `.tap` extension | [KERNAL programs, fast-loader PRGs and unreadable section reports](tap-files.md) |
 | disk image | size (see below), or a `.d64`/`.d71`/`.d81` extension | every closed PRG |
 | GCR or flux image | G64/G71, P64, NIB or SCP signature, or a `.g64`/`.g71`/`.nib`/`.nbz`/`.p64`/`.scp` extension | every closed PRG of its sectors decoded to a D64 (D71 if two-sided); `gcr_sectors(data)` gives those bytes |
 | KryoFlux streams in a zip | `trackNN.S.raw` member names, one disk per name prefix | every closed PRG, as for a GCR image, under `zip/prefix/` |
