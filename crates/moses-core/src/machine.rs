@@ -695,7 +695,7 @@ impl Core {
             lines: vic.lines() as usize,
             cpl: vic.cycles_per_line() as i64,
         };
-        let op = (self.layout != BRK_LAYOUT).then_some(self.layout as u8);
+        let op = u8::try_from(self.layout).ok();
         let at = self.t - (op.is_some() && self.boundary()) as i64;
         let mut p = Profiler::new(beam, at, op, self.s.ln.stalls);
         if self.moved() {
