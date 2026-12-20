@@ -115,3 +115,15 @@ def test_streams_fitted_together_keep_their_segment():
     faults = stream_faults([_block(1), bits, _block(2)])
     assert faults["segment"].tolist() == [1]
     assert faults["kind"][0] == FaultKind.CORRUPT
+
+
+def test_burst_rates_reset_at_stream_boundaries():
+    from vagrant_moses.images import faults
+
+    states = np.array([5, 5, 5, 0, 5, 5, 5])
+    first = np.array([True, False, True, False, False, True, True])
+    grid = np.zeros((len(states), faults.PHASES), bool)
+    grid[3, 0] = True
+    with np.errstate(invalid="raise", divide="raise"):
+        params = faults._estimate(states, grid, first)
+    np.testing.assert_allclose(np.exp(params), [1 / 6, 6 / 7, 1 / 7, 1 / 2, 1 / 10])

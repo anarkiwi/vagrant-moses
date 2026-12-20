@@ -1,10 +1,13 @@
 """Per-track features of one image and its whole-track scenarios (from nybulah)."""
 
+import io
+import zipfile
+
 import numpy as np
 import pytest
 
 from vagrant_moses.images import Nib, NibEntry, gcr, regions, write_g64, write_nib
-from vagrant_moses.images import survey
+from vagrant_moses.images import corpus as storage, corpus_stats, survey
 from vagrant_moses.images.cycle import TrackKind
 from vagrant_moses.images.diskmap import Kind, disk_map, load_thresholds
 from vagrant_moses.images.image import loads, to_g64
@@ -241,3 +244,95 @@ def test_nib_and_g64_images():
         (dmap.regions["track"] == 2) & (dmap.regions["kind"] == Kind.SYNC)
     ]
     assert first["start_bit"].min() == 0
+
+
+def _zip(members):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buf.getvalue()
+
+
+@pytest.fixture(name="corpus", scope="module")
+def corpus_fixture(tmp_path_factory):
+    root = tmp_path_factory.mktemp("corpus")
+    nib = write_nib(_nib_disk())
+    g64 = write_g64(to_g64(loads(nib)))
+    inner = _zip({"disk.nib": nib, "disk.g64": g64, "notes.txt": b"x"})
+    (root / "outer.zip").write_bytes(_zip({"set/inner.zip": inner, "bad.zip": b"no"}))
+    (root / "broken.nib").write_bytes(b"MNIB-1541-RAW" + bytes(19))
+    (root / "corrupt.zip").write_bytes(b"PK no zip")
+    return root
+
+
+def test_listing_and_pairing(corpus):
+    items = storage.list_items(corpus, progress=False)
+    assert sorted(i[-1] for i in items) == ["broken.nib", "disk.g64", "disk.nib"]
+    nested = next(i for i in items if i[-1] == "disk.nib")
+    assert nested == ("outer.zip", "set/inner.zip", "disk.nib")
+    assert storage.read_item(corpus, nested)[:13] == b"MNIB-1541-RAW"
+    jobs = dict(storage.pair_jobs(items))
+    assert jobs[nested][-1] == "disk.g64" and jobs[("broken.nib",)] is None
+    meta = storage.run_job(str(corpus), ("broken.nib",))[0]
+    assert meta["error"].startswith("ValueError") and meta["tracks"] == -1
+    meta, rows, cols = storage.run_job(str(corpus), nested, jobs[nested])
+    assert meta["error"] == "" and meta["fmt"] == "nib"
+    assert meta["disk_id"] == int.from_bytes(DISK_ID, "big")
+    assert meta["cosmetic_id"] == int.from_bytes(BAM_ID, "big")
+    assert len(cols["sync_len"]) == len(cols["sync_row"]) == rows["n_sync"].sum()
+
+
+def test_scan_resume_summary(corpus, tmp_path):
+    out = tmp_path / "survey"
+    assert storage.scan(corpus, out, workers=2, limit=1, progress=False) == 1
+    assert storage.scan(corpus, out, workers=2, progress=False) == 2
+    assert storage.scan(corpus, out, workers=2, progress=False) == 0
+    data = storage.load_survey(out)
+    assert len(data["image_key"]) == 3 and (data["image_error"] != "").sum() == 1
+    assert data["sync_row"].max() < len(data["tracks"])
+    nib = np.flatnonzero(data["image_fmt"] == "nib")[0]
+    assert data["image_pair"][nib].endswith("disk.g64")
+
+    summary = corpus_stats.summarise(data)
+    assert summary["images"]["distinct"] == 2 and summary["images"]["failed"] == 1
+    assert summary["disk_ids"] == {"track18_read": 2, "bam_id_differs": 2}
+    found = {k: v["prevalence"]["tracks"] for k, v in summary["scenarios"].items()}
+    assert (
+        found["killer"] == 2
+        and found["no_sync"] == 2
+        and found["unformatted_36_42"] == 1
+    )
+    assert found["fat_track"] >= 2 and found["header_track_mismatch"] >= 2
+    assert found["half_track_crosstalk"] == 4
+    assert summary["scenarios"]["dos_with_errors"]["errors"] == {
+        "0": 38,
+        "20": 2,
+        "23": 2,
+    }
+    assert summary["pairs"]["agreement"][0] == 1
+    assert summary["cycle_all_linear"]["vs_period"]["exact"] == 1
+
+
+def test_summarise_empty():
+    assert corpus_stats.summarise({"tracks": np.zeros(0, survey.TRACK_DTYPE)}) == {
+        "images": 0
+    }
+    assert (
+        corpus_stats.cycle_stats(np.zeros(0, survey.TRACK_DTYPE), np.zeros(0, bool))
+        is None
+    )
+
+
+def test_scan_failures_only(tmp_path):
+    out = tmp_path / "output"
+    (tmp_path / "broken.nib").write_bytes(b"not an image")
+    with pytest.raises(ValueError, match="workers"):
+        storage.scan(tmp_path, out, workers=0)
+    with pytest.raises(ValueError, match="limit"):
+        storage.scan(tmp_path, out, limit=-1)
+    assert storage.scan(tmp_path, out, progress=False) == 1
+    report = corpus_stats.summarise(storage.load_survey(out))
+    assert report["images"]["failed"] == 1
+    assert report["images"]["tracks"] == 0
+    assert report["gcr_dos_tracks"]["linear"]["data_blocks"] == 0

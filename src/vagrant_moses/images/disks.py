@@ -167,7 +167,7 @@ def to_disk(kind, image, rpm=300.0, seed=0, write_protect=None, progress=False):
     D64/D71 are formatted at the standard densities with their error info as bad
     sectors; NIB/NB2/NBZ captures are cut to one revolution per track, SCP and
     KryoFlux flux to the best revolution of each track (:func:`image.to_g64`). IMD
-    tracks other than 250 kbps MFM, or with more sector bytes than a track holds,
+    tracks outside ``imd.MODE_MFM_250``, or with more sector bytes than a track holds,
     raise ``ValueError``.
     """
     if kind in MFM_KINDS:
@@ -236,7 +236,7 @@ def disk_nib(disk) -> Nib:
     return Nib(entries, halftracks=any(h % 2 for _, h in disk.tracks))
 
 
-def _spans(weak):
+def weak_spans(weak):
     """``(start, length)`` runs of ones in a 0/1 array."""
     edges = np.diff(np.concatenate(([0], np.asarray(weak, np.int8), [0])))
     starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
@@ -247,7 +247,7 @@ def disk_p64(disk) -> P64:
     """A P64 of a :class:`Disk`: a pulse per one cell, weak cells as weak pulses."""
     out = P64(write_protect=disk.write_protect)
     for (side, half), track in sorted(disk.tracks.items()):
-        weak = () if track.weak is None else _spans(track.weak)
+        weak = () if track.weak is None else weak_spans(track.weak)
         out.tracks[_key(side, half)] = track_from_bits(track.cells, weak)
     out.sides = 2 if any(side for side, _ in disk.tracks) else 1
     return out

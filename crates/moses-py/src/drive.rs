@@ -1,9 +1,9 @@
 //! `vagrant_moses._core.Drive`: a 1541, 1571 or 1581 on its own wires with the host end of
 //! the bus (`moses_core::drive::standalone`), for `vagrant_moses.drive`.
 
-use std::cell::{RefCell, RefMut};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use moses_core::drive::hostprog::{self, HostOpts, HostRun, HostStop, Op};
 use moses_core::drive::standalone::{Standalone, TICKS_US};
@@ -47,9 +47,8 @@ pub fn model_of(name: &str) -> PyResult<DriveModel> {
     }
 }
 
-/// A drive on a standalone bus: the bus, shared with the drives joined to it, and its place.
 /// Where a host program stands (`Drive.run_host`), to read or resume from.
-#[pyclass(module = "vagrant_moses._core", name = "HostState", unsendable)]
+#[pyclass(module = "vagrant_moses._core", name = "HostState")]
 #[derive(Clone)]
 pub struct HostState {
     run: HostRun,
@@ -159,20 +158,56 @@ fn host_stop(s: HostStop) -> &'static str {
     }
 }
 
-#[pyclass(module = "vagrant_moses._core", name = "Drive", unsendable)]
+struct Bus(Standalone);
+
+// SAFETY: the boxed wires keep their address and move with all connected drives.
+// Only the bus mutex holder can reach them, including during host and peer runs.
+unsafe impl Send for Bus {}
+
+impl Deref for Bus {
+    type Target = Standalone;
+
+    fn deref(&self) -> &Standalone {
+        &self.0
+    }
+}
+
+impl DerefMut for Bus {
+    fn deref_mut(&mut self) -> &mut Standalone {
+        &mut self.0
+    }
+}
+
+/// A drive on a standalone bus: the bus, shared with the drives joined to it, and its place.
+#[pyclass(module = "vagrant_moses._core", name = "Drive")]
 pub struct Drive {
-    s: Rc<RefCell<Option<Standalone>>>,
+    s: Arc<Mutex<Bus>>,
     i: usize,
 }
 
+struct DriveGuard<'a>(MutexGuard<'a, Bus>, usize);
+
+impl Deref for DriveGuard<'_> {
+    type Target = Inner;
+
+    fn deref(&self) -> &Inner {
+        &self.0.drives[self.1]
+    }
+}
+
+impl DerefMut for DriveGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        &mut self.0.drives[self.1]
+    }
+}
+
 impl Drive {
-    fn bus(&self) -> RefMut<'_, Standalone> {
-        RefMut::map(self.s.borrow_mut(), |s| s.as_mut().expect("a bus"))
+    fn bus(&self) -> MutexGuard<'_, Bus> {
+        self.s.lock().expect("drive bus")
     }
 
-    fn inner(&self) -> RefMut<'_, Inner> {
-        let i = self.i;
-        RefMut::map(self.bus(), |s| &mut s.drives[i])
+    fn inner(&self) -> DriveGuard<'_> {
+        DriveGuard(self.bus(), self.i)
     }
 }
 
@@ -313,9 +348,8 @@ pub fn mfm_out<'py>(py: Python<'py>, d: Option<MfmDisk>) -> Option<MfmOut<'py>> 
 }
 
 /// The 1571 WD1770's registers and counters by the 1581's names; its status as read now.
-fn wd1770_stats<'py>(py: Python<'py>, d: &Inner) -> PyResult<Bound<'py, PyDict>> {
+fn wd1770_stats<'py>(out: Bound<'py, PyDict>, d: &Inner) -> PyResult<Bound<'py, PyDict>> {
     let w = d.wd1770();
-    let out = PyDict::new(py);
     out.set_item("command", w.cmd)?;
     out.set_item("violations", w.violations)?;
     out.set_item("track", w.track)?;
@@ -328,14 +362,13 @@ fn wd1770_stats<'py>(py: Python<'py>, d: &Inner) -> PyResult<Bound<'py, PyDict>>
 
 /// The WD1772's registers and counters by name, its events run to the drive's cycle (the
 /// 1571's WD1770 by the same names, the 1541 none).
-pub fn wd_stats<'py>(py: Python<'py>, d: &mut Inner) -> PyResult<Bound<'py, PyDict>> {
+pub fn wd_stats<'py>(out: Bound<'py, PyDict>, d: &mut Inner) -> PyResult<Bound<'py, PyDict>> {
     match d.model() {
-        DriveModel::D1541 => return Ok(PyDict::new(py)),
-        DriveModel::D1571 => return wd1770_stats(py, d),
+        DriveModel::D1541 => return Ok(out),
+        DriveModel::D1571 => return wd1770_stats(out, d),
         DriveModel::D1581 => {}
     }
     let w = &d.fdc_mut().w;
-    let out = PyDict::new(py);
     for (k, v) in [
         ("cylinder", w.cyl),
         ("head", w.head),
@@ -362,9 +395,8 @@ pub fn wd_stats<'py>(py: Python<'py>, d: &mut Inner) -> PyResult<Bound<'py, PyDi
 }
 
 /// The 1541/1571 mechanism's counters by name.
-pub fn mech_stats<'py>(py: Python<'py>, d: &Inner) -> PyResult<Bound<'py, PyDict>> {
+pub fn mech_stats<'py>(out: Bound<'py, PyDict>, d: &Inner) -> PyResult<Bound<'py, PyDict>> {
     let m = d.mech();
-    let out = PyDict::new(py);
     out.set_item("bumps", m.bumps)?;
     out.set_item("inner_stops", m.inner_stops)?;
     out.set_item("underruns", m.underruns)?;
@@ -410,7 +442,7 @@ impl Drive {
             .map_err(PyValueError::new_err)?;
         s.set_trace(0, trace);
         Ok(Drive {
-            s: Rc::new(RefCell::new(Some(s))),
+            s: Arc::new(Mutex::new(Bus(s))),
             i: 0,
         })
     }
@@ -419,33 +451,38 @@ impl Drive {
     /// released lines rising for `rise_us`; each keeps its read jitter.
     #[staticmethod]
     fn join(drives: Vec<Bound<'_, Drive>>, rise_us: f64) -> PyResult<()> {
-        let mut inner = Vec::new();
-        let mut jitter = Vec::new();
-        for (k, d) in drives.iter().enumerate() {
-            let d = d.borrow();
-            if drives[..k].iter().any(|e| Rc::ptr_eq(&e.borrow().s, &d.s)) {
-                return Err(PyValueError::new_err("a drive given twice"));
-            }
+        if drives.len() > moses_core::iec::SLOTS as usize {
+            return Err(PyValueError::new_err(format!(
+                "{} drives on one bus",
+                drives.len()
+            )));
+        }
+        let mut peers = Vec::with_capacity(drives.len());
+        for drive in &drives {
+            let d = drive
+                .try_borrow_mut()
+                .map_err(|_| PyValueError::new_err("a drive given twice or in use"))?;
             if d.bus().drives.len() != 1 {
                 return Err(PyValueError::new_err("a drive already on a shared bus"));
             }
+            peers.push(d);
         }
-        for d in &drives {
-            let s = d.borrow().s.borrow_mut().take();
-            let Some(s) = s else {
-                return Err(PyValueError::new_err("a drive given twice"));
-            };
+        let mut inner = Vec::new();
+        let mut jitter = Vec::new();
+        for d in &peers {
+            let mut s = d.bus();
             jitter.push(s.jitter(0));
-            inner.extend(s.split());
+            let mut drive = s.drives.pop().expect("single drive");
+            drive.disconnect();
+            inner.push(drive);
         }
         let mut bus = Standalone::join(inner, rise_us.max(0.0)).map_err(PyValueError::new_err)?;
         for (i, (us, seed)) in jitter.into_iter().enumerate() {
             bus.set_jitter(i, us, seed).map_err(PyValueError::new_err)?;
         }
-        let bus = Rc::new(RefCell::new(Some(bus)));
-        for (i, d) in drives.iter().enumerate() {
-            let mut d = d.borrow_mut();
-            d.s = Rc::clone(&bus);
+        let bus = Arc::new(Mutex::new(Bus(bus)));
+        for (i, mut d) in peers.into_iter().enumerate() {
+            d.s = Arc::clone(&bus);
             d.i = i;
         }
         Ok(())
@@ -738,7 +775,7 @@ impl Drive {
     }
 
     fn wd_stats<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        wd_stats(py, &mut self.inner())
+        wd_stats(PyDict::new(py), &mut self.inner())
     }
 
     /// Set a WD1772 counter or the write protect sensor.
@@ -756,7 +793,7 @@ impl Drive {
     }
 
     fn mech_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        mech_stats(py, &self.inner())
+        mech_stats(PyDict::new(py), &self.inner())
     }
 
     /// The host holds exactly the lines in `low` low from `at_us` (None: now), one bit

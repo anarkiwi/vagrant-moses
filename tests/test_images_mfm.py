@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from vagrant_moses.images import mfm
+from vagrant_moses.images import mfm, mfmcap
 from vagrant_moses.images.crc import SYNC3, crc16
 from vagrant_moses.images.mfm import Flag, SectorSpec
 from vagrant_moses.images.sector import SectorError as E
@@ -218,3 +218,38 @@ def test_mfm_word_data_bits_and_sync():
     assert mfm.is_sync(mfm.mfm_word(mfm.C2, 0, True))
     assert not mfm.is_sync(mfm.mfm_word(mfm.A1, 0, False))
     assert mfm.SYNC_BYTE_CELLS == 7
+
+
+def test_compare_revolutions_weak():
+    specs = _specs()
+    revs = []
+    for k in range(3):
+        if k == 2:
+            specs[4].data = specs[4].data.copy()
+            specs[4].data[100:103] ^= 0xFF
+        data, _ = mfm.encode_track(specs)
+        if k == 1:
+            data[47 + 3 * PITCH : 47 + 3 * PITCH + 2] = 0
+        revs.append(mfm.decode_track(data, cylinder=CYL, side=SIDE))
+    agree, weak = mfmcap.compare_revolutions(revs)
+    stable = {int(a["r"]): bool(a["stable"]) for a in agree}
+    assert stable == {r: r not in (4, 5) for r in range(1, 11)}
+    five = agree[agree["r"] == 5][0]
+    assert five["variants"] == 2 and five["ok"] == 3 and five["reads"] == 3
+    assert agree[agree["r"] == 4][0]["reads"] == 2
+    assert len(weak) == 1 and weak[0]["rev"] == 2
+    assert (weak[0]["start"], weak[0]["end"]) == (100, 103)
+
+
+def test_revolution_ties_keep_first_payload_and_separate_duplicate_ids():
+    specs = _specs()
+    specs[1].r = specs[0].r
+    first = _decode(specs)
+    specs[1].data[[0, -1]] ^= 1
+    second = _decode(specs)
+    agree, weak = mfmcap.compare_revolutions([first, second])
+    assert agree["stable"][agree["r"] == 1].tolist() == [True, False]
+    assert weak["rev"].tolist() == [1, 1]
+    assert weak["copy"].tolist() == [1, 1]
+    assert weak["start"].tolist() == [0, 511]
+    assert weak["end"].tolist() == [1, 512]

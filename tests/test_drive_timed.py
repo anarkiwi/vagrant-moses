@@ -4,6 +4,8 @@ and their state."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 
@@ -228,6 +230,15 @@ def test_drives_run_in_lockstep_and_stop_on_any_drive_change():
     assert b.rise_us == 0.25
 
 
+def test_joined_drives_transfer_between_threads():
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        bus = worker.submit(pair).result()
+        assert bus.run_until("data", 10_000)[0] == "changed"
+        assert bus[1].drive_lines["data"]
+        assert worker.submit(bus[1].run_until, "data").result()[0] == "changed"
+        assert not bus[1].drive_lines["data"]
+
+
 def test_joining_refuses_a_shared_or_repeated_drive():
     bus = pair()
     with pytest.raises(ValueError):
@@ -235,6 +246,9 @@ def test_joining_refuses_a_shared_or_repeated_drive():
     d = drive()
     with pytest.raises(ValueError):
         Drives([d, d])
+    with pytest.raises(ValueError, match="drives on one bus"):
+        Drives([d, drive(), drive(), drive(), drive()])
+    assert Drives([d, drive()]).run(100) >= 100
 
 
 def test_save_and_load_cover_rise_jitter_and_the_host():

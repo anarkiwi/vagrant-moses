@@ -276,7 +276,10 @@ bus.run_until("data")             # until any drive changes a line it drives
   (`cycle low`, the bus after each change, `low` one bit per line number) and `mech`
   (`MECH_DTYPE`: the 1541/1571 read chain, `MECH_BYTE` with the byte's media time in
   `t0 == t1` and `MECH_SYNC` with its start, end and run of ones; times in media
-  microseconds as nybulah logs them).
+  microseconds). `drive.log_bytes(mech)` returns the latched bytes and their times.
+  `drive.true_syncs(mech, data)` locates the first contiguous copy of the capture
+  and returns the internal sync byte offsets and run lengths in bits. It raises
+  `ValueError` if the capture is absent.
 - `run_until(lines_change=WATCHED, limit=1 << 62, until_us=None)` runs until the drive changes a line it
   drives among `lines_change` (a mask or names; ATN, CLK, DATA and SRQ by default), its
   acknowledge included, and stops at the instruction boundary after it (a 6526 serial port's
