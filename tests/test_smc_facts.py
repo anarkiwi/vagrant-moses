@@ -449,3 +449,29 @@ spin:   JMP spin
     assert rec.writer(0xDC02).pc == labels["cia"]
     rec.host_write(1, 0x34)
     assert rec.writer(0xDC02).pc == labels["ram"]
+
+
+@native
+def test_mapped_operands():
+    m = Machine(backend="native")
+    labels = place(m.ram, GAME, ORG)
+    start = m.reset(ORG)
+    rec = smc.Recorder(m, bytes(m.ram))
+    tr = smc.Tracer(rec, smc.trace_table(), NOWHERE, WINDOW)
+    with pytest.raises(ValueError, match="not armed"):
+        tr.operands()
+    tr.track_operands((labels["loop"], labels["count"]))
+    rec.begin()
+    tr.phase(tr.CALL, m.mpu.sp)
+    m.run(start + 40_000)
+    facts = tr.operands()
+    loop = labels["loop"]
+    assert (loop, 5, 0xBD) in facts.fetches
+    assert (loop, False, 5, 0, labels["tab"] + 2, 3) in facts.values
+    assert (loop, False, 5, 0, labels["tab"] + 2, labels["tab"], 2) in facts.bases
+    assert (labels["put"], True, 5, 0, labels["seven"], 7) in facts.values
+    assert (labels["bump"], True, 5, 1, labels["count"], 1) in facts.values
+    assert (5, 1) in facts.sampled
+    tr.track_operands((loop, 0xD400))
+    m.run(start + 50_000)
+    assert tr.operands().sampled == {(5, None)}

@@ -780,7 +780,11 @@ impl<H: Host> Bus for BusRef<'_, H> {
 
     #[inline(always)]
     fn fetch(&mut self, addr: u16) -> u8 {
-        self.s.rd(self.h, addr)
+        let v = self.s.rd(self.h, addr);
+        if let Some(ops) = self.s.tracer().and_then(|t| t.operands.as_mut()) {
+            ops.fetch(addr, v);
+        }
+        v
     }
 
     #[inline(always)]
@@ -797,11 +801,18 @@ impl<H: Host> Bus for BusRef<'_, H> {
                 c.notes.load = Some(addr);
             }
         }
-        self.read(addr)
+        let v = self.read(addr);
+        if let Some(ops) = self.s.tracer().and_then(|t| t.operands.as_mut()) {
+            ops.data(addr, v, false);
+        }
+        v
     }
 
     #[inline(always)]
     fn store(&mut self, addr: u16, v: u8) {
+        if let Some(ops) = self.s.tracer().and_then(|t| t.operands.as_mut()) {
+            ops.data(addr, v, true);
+        }
         self.noted(addr, true);
         self.put(addr, v)
     }

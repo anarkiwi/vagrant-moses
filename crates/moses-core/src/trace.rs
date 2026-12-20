@@ -227,7 +227,64 @@ impl Scan {
     }
 }
 
+/// Mapped data values by instruction, access direction, mapping, slot and address.
+pub type Operand = (u16, bool, u16, u8, u16, u8);
+/// Same operand key, followed by the base and index.
+pub type Pair = (u16, bool, u16, u8, u16, u16, u16);
+
+/// Distinct CPU bus operands. The slot counts only data loads and stores.
+#[derive(Default)]
+pub struct Operands {
+    pub fetches: HashSet<(u16, u16, u8)>,
+    pub values: HashSet<Operand>,
+    pub bases: HashSet<Pair>,
+    pub sample: Option<(u16, u16)>,
+    pub sampled: HashSet<(u16, Option<u8>)>,
+    pc: u16,
+    map: u16,
+    mode: u16,
+    x: u8,
+    y: u8,
+    slot: u8,
+    first: u16,
+    active: bool,
+}
+
+impl Operands {
+    pub(crate) fn fetch(&mut self, addr: u16, value: u8) {
+        if self.active {
+            self.fetches.insert((addr, self.map, value));
+        }
+    }
+
+    pub(crate) fn data(&mut self, addr: u16, value: u8, store: bool) {
+        if !self.active {
+            return;
+        }
+        let i = self.slot;
+        self.slot += 1;
+        self.values
+            .insert((self.pc, store, self.map, i, addr, value));
+        if i == 0 {
+            self.first = addr;
+        }
+        let pair = |index: u8, mask: u16| (addr.wrapping_sub(index as u16) & mask, index as u16);
+        let (base, index) = match self.mode {
+            A_ZPX => pair(self.x, 255),
+            A_ZPY => pair(self.y, 255),
+            A_ABSX => pair(self.x, 65535),
+            A_ABSY => pair(self.y, 65535),
+            A_INDY if i >= 2 => pair(self.y, 65535),
+            A_INDX if i >= 2 => (self.first, addr),
+            _ => return,
+        };
+        self.bases
+            .insert((self.pc, store, self.map, i, addr, base, index));
+    }
+}
+
 pub struct Tracer {
+    pub operands: Option<Box<Operands>>,
     table: [u16; 256],
     sentinel: u16,
     lo: u16,
@@ -262,6 +319,7 @@ impl Tracer {
     /// to `sentinel`.
     pub fn new(table: [u16; 256], sentinel: u16, lo: u16, hi: u32, ram: &[u8; 0x10000]) -> Tracer {
         Tracer {
+            operands: None,
             table,
             sentinel,
             lo,
@@ -381,6 +439,9 @@ impl Tracer {
         timed_out: bool,
     ) {
         self.settle(s);
+        if let Some(ops) = &mut self.operands {
+            ops.active = false;
+        }
         if self.phase != PH_CALL || pc == self.sentinel || timed_out || !self.facts {
             return;
         }
@@ -403,6 +464,17 @@ impl Tracer {
         let fetched = fetch(s, pc);
         set(&mut self.fetched, pc as usize * 256 + fetched[0] as usize);
         let e = self.table[fetched[0] as usize];
+        if let Some(ops) = &mut self.operands {
+            ops.active = true;
+            ops.map = if mapping == 0 { bits as u16 } else { mapping };
+            (ops.pc, ops.mode, ops.x, ops.y, ops.slot) = (pc, e & 15, x, y, 0);
+            if let Some((site, addr)) = ops.sample {
+                if pc == site {
+                    let value = (!s.io(bits, addr)).then(|| s.peek(addr));
+                    ops.sampled.insert((ops.map, value));
+                }
+            }
+        }
         if e == 0 {
             return;
         }

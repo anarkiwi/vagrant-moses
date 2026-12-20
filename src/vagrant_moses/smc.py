@@ -32,6 +32,7 @@ __all__ = [
     "STOPS",
     "Event",
     "Facts",
+    "Operands",
     "Recorder",
     "Scan",
     "Tracer",
@@ -310,6 +311,20 @@ class Recorder:
         return Writes(np.frombuffer(log, WRITE_FIELDS), dropped)
 
 
+class Operands(NamedTuple):
+    """Distinct mapped CPU fetches, operands and pre-instruction samples.
+
+    Fetches are (address, mapping, value). Values and bases share the prefix
+    (pc, store, mapping, slot, address), then the bus byte or (base, index).
+    Samples are (mapping, byte), with None for an I/O window.
+    """
+
+    fetches: frozenset
+    values: frozenset
+    bases: frozenset
+    sampled: frozenset
+
+
 class Tracer:
     """The armed ``recorder``'s trace: lift facts of the call phase's instructions and one
     record per phase. ``table`` holds 256 little-endian ``u16`` per opcode (``docs/native.md``,
@@ -325,6 +340,14 @@ class Tracer:
         self.m = _native(recorder, TRACE, "the trace", "smc_trace")
         self.cycles = cycles
         self.m.smc_trace(bytes(table), sentinel, window[0], window[1], facts, cycles)
+
+    def track_operands(self, sample: Optional[Tuple[int, int]] = None) -> None:
+        """Start fresh operand sets. Optionally sample (pc, address) before execution."""
+        self.m.smc_operands(sample)
+
+    def operands(self) -> Operands:
+        """The distinct operands of the calls since :meth:`track_operands`."""
+        return Operands(*map(frozenset, self.m.smc_operand_facts()))
 
     def phase(self, phase: int, sp0: int = 0) -> None:
         """Enter ``phase`` (:attr:`NONE`, :attr:`INIT`, :attr:`CALL`), a call entered at ``sp0``."""
