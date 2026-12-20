@@ -734,7 +734,7 @@ impl Machine {
 
     /// Run the C64 and its drives as `run_until_lines` does, until a line of `mask` changes
     /// or the C64's next instruction starts on or after `limit` (`None`: no limit).
-    fn run_bus(slf: &Bound<'_, Self>, mask: u32, limit: Option<i64>) -> PyResult<Until> {
+    fn run_bus(slf: &Bound<'_, Self>, mask: Option<u32>, limit: Option<i64>) -> PyResult<Until> {
         let me = slf.get();
         let py = slf.py();
         // SAFETY: read under the GIL; only an attach, under its claim, changes it.
@@ -755,7 +755,15 @@ impl Machine {
             let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
             let bus = bus.as_mut().expect("a bus");
             let limit = limit.unwrap_or(i64::MAX);
-            let why = bus.run_until(core, &mut host, mask, limit);
+            let why = if let Some(lines) = mask {
+                bus.run_until(core, &mut host, lines, limit)
+            } else if core.reset_pending() && limit == core.t + 1 {
+                core.run_boundary(&mut host, limit);
+                Until::Limit
+            } else {
+                // Drive deadlines use the decode clock, one cycle after opcode fetch.
+                bus.run_until(core, &mut host, 0, limit.saturating_sub(1))
+            };
             (why, host.err.take())
         });
         err.map_or(Ok(why), Err)
@@ -1335,20 +1343,22 @@ impl Machine {
         }
     }
 
-    /// Discard the watchpoint hits waiting, and a breakpoint stop owed behind them: the
-    /// C64's, or with `unit` that drive's, and its step or run to a cycle waiting.
-    #[pyo3(signature = (unit=None))]
-    fn drop_hits(&self, unit: Option<u8>) -> PyResult<()> {
+    /// Discard pending hits and/or the owed breakpoint. On a drive, brk also
+    /// cancels a pending step or run to a cycle.
+    #[pyo3(signature = (unit=None, *, hits=true, brk=true))]
+    fn drop_hits(&self, unit: Option<u8>, hits: bool, brk: bool) -> PyResult<()> {
         match unit {
             None => {
                 if let Some(w) = self.core()?.s.wp.as_deref_mut() {
-                    w.drop_hits();
+                    w.discard(hits, brk);
                 }
             }
             Some(u) => {
                 let d = self.attached(u)?;
-                d.wp_mut().drop_hits();
-                d.drop_goal();
+                d.wp_mut().discard(hits, brk);
+                if brk {
+                    d.drop_goal();
+                }
             }
         }
         Ok(())
@@ -1367,7 +1377,7 @@ impl Machine {
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
         let me = slf.get();
         me.stopping(unit)?.step().map_err(PyRuntimeError::new_err)?;
-        Self::run_bus(slf, 0, limit)?;
+        Self::run_bus(slf, None, limit)?;
         me.last_stop(slf.py())
     }
 
@@ -1386,7 +1396,7 @@ impl Machine {
         me.stopping(unit)?
             .until(cycle)
             .map_err(PyValueError::new_err)?;
-        let why = Self::run_bus(slf, 0, limit)?;
+        let why = Self::run_bus(slf, None, limit)?;
         Ok(if me.attached(unit)?.goal().is_none() {
             "reached"
         } else if why == Until::Stopped {
@@ -1400,6 +1410,53 @@ impl Machine {
     /// instruction start at or after it), or `None`.
     fn pending_step(&self, unit: u8) -> PyResult<Option<u64>> {
         Ok(self.attached(unit)?.goal().map(|g| g.cycle))
+    }
+
+    /// Record the latest C64 instruction starts, discarding any earlier history.
+    #[pyo3(signature = (limit=4096))]
+    fn history_arm(&self, limit: usize) -> PyResult<()> {
+        if limit == 0 {
+            return Err(PyValueError::new_err("a history of no instructions"));
+        }
+        self.core()?.history = moses_core::machine::History::new(limit);
+        Ok(())
+    }
+
+    /// Stop recording C64 instructions and clear the ring.
+    fn history_disarm(&self) -> PyResult<()> {
+        self.core()?.history = moses_core::machine::History::default();
+        Ok(())
+    }
+
+    #[getter]
+    fn history_armed(&self) -> PyResult<bool> {
+        Ok(self.core()?.history.enabled())
+    }
+
+    /// C64 instruction starts, oldest first. With take=True, drain the ring.
+    #[pyo3(signature = (take=false))]
+    fn history<'py>(&self, py: Python<'py>, take: bool) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let cls = machine_tuple(py, "C64Instruction")?;
+        let h = &mut self.core()?.history;
+        let out = h
+            .rows
+            .iter()
+            .map(|r| {
+                let [a, x, y, sp, p] = r.regs;
+                let bytes = PyBytes::new(py, &r.bytes);
+                let interrupt = match r.via {
+                    moses_core::profile::K_IRQ => Some("IRQ"),
+                    moses_core::profile::K_NMI => Some("NMI"),
+                    moses_core::profile::K_BRK => Some("BRK"),
+                    _ => None,
+                };
+                cls.call1((r.clock, r.pc, a, x, y, sp, p, bytes, interrupt))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        if take {
+            h.rows.clear();
+        }
+        Ok(out)
     }
 
     /// Record drive `unit`'s latest `limit` instruction starts from now, in the history the
@@ -1569,14 +1626,13 @@ impl Machine {
         host.err.map_or(Ok(v), Err)
     }
 
-    fn _monitor_record(&self, unit: u8, depth: usize) -> PyResult<()> {
-        let history = moses_core::machine::History::new(depth);
-        if unit == 0 {
-            self.core()?.history = history;
+    fn _monitor_record(&self, unit: u8, depth: usize) -> PyResult<usize> {
+        let history = if unit == 0 {
+            &mut self.core()?.history
         } else {
-            self.attached(unit)?.history = history;
-        }
-        Ok(())
+            &mut self.attached(unit)?.history
+        };
+        Ok(std::mem::replace(history, moses_core::machine::History::new(depth)).depth())
     }
 
     fn _monitor_history<'py>(
@@ -2382,7 +2438,7 @@ impl Machine {
             .getattr("line_mask")?
             .call1((lines,))?
             .extract()?;
-        let why = Self::run_bus(slf, mask, Some(limit))?;
+        let why = Self::run_bus(slf, Some(mask), Some(limit))?;
         let me = slf.get();
         let _claims = me.claim()?;
         // SAFETY: claimed above, so no run holds the core or the bus.

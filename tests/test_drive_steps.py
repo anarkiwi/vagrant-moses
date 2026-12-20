@@ -175,7 +175,9 @@ def test_a_step_at_the_limit_returns_none_and_waits():
     assert m.pending_step(8) == cycle + 1
     assert m.run_until_drive(8, cycle + 4, limit=m.cycle - 1) == "limit"
     assert m.pending_step(8) == cycle + 4 and m.clone().pending_step(8) is None
-    m.drop_hits(8)
+    m.drop_hits(8, brk=False)
+    assert m.pending_step(8) == cycle + 4
+    m.drop_hits(8, hits=False)
     assert m.pending_step(8) is None
     m.run(m.cycle + 100)
     assert m.last_stop is None
@@ -333,6 +335,7 @@ def test_code_sent_by_m_w_and_run_by_m_e_steps_instruction_by_instruction(real, 
         assert m.cycle - start < 20_000_000
         m.run(m.cycle + 200_000)
     m.drive_clear_breakpoint(8, b)
+    _check_limits(m)
     cycle = m.drive_cpu(8)[6]
     for pc, took in ((UPLOAD + 2, 2), (UPLOAD + 5, 4)):
         cycle += took
@@ -345,3 +348,30 @@ def test_code_sent_by_m_w_and_run_by_m_e_steps_instruction_by_instruction(real, 
     assert m.drive_step(8) == _step(back, cycle)
     _bounded(m, cycle, c64=7, others=[(9, 7)])
     assert m.drive_read(8, 0x0510, 1)[0] == 0x5A
+
+
+def _check_limits(m):
+    reference = m.clone()
+    reference.run(m.cycle + 1, boundary=True)
+    for limit in (m.cycle, m.cycle + 1, reference.cycle):
+        plain, replay = m.clone(), m.clone()
+        plain.run(limit, boundary=True)
+        assert replay.run_until_drive(8, m.drive_cpu(8)[6] + 1000, limit) == "limit"
+        assert (replay.cycle, replay.digest()) == (plain.cycle, plain.digest())
+        step = m.clone()
+        if step.drive_step(8, limit) is None:
+            assert (step.cycle, step.digest()) == (plain.cycle, plain.digest())
+        else:
+            assert step.cycle <= plain.cycle and limit > m.cycle
+
+
+def test_drive_deadlines_use_the_c64_decode_cycle():
+    _check_limits(_machine())
+
+
+def test_first_fetch_is_a_drive_deadline():
+    m = Machine(backend="native")
+    m.ram[0x1000:0x1003] = bytes.fromhex("4c 00 10")
+    m.reset(0x1000, cycle=0)
+    m.attach_drive(8, "1541", None, rom=_counter(0x400))
+    _check_limits(m)

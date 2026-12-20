@@ -496,7 +496,9 @@ m.clear_breakpoint(b)
   - `clear_breakpoint` drops it once no breakpoint is left at its address. Clearing one of
     several there keeps it; setting a new one there after the last was cleared does not bring
     it back;
-  - `drop_hits()` drops it with the hits;
+  - `drop_hits()` drops it with the hits. Use `drop_hits(brk=False)` to keep
+    the breakpoint, or `drop_hits(hits=False)` to keep the hits in order.
+    Both flags default to true. With both false the queue is unchanged.
   - a clone carries no watchpoints or breakpoints, so it owes none.
 - `cycle` is computed for accesses inside the instruction's execution: the core runs an
   instruction's RAM accesses together on one of its cycles, not each on its own. Each is
@@ -537,6 +539,22 @@ and the bank number starts at bit 7. ROML and ROMH share the bank selector.
 - The segment profiler includes the mapping in every entry key. Its `top`
   rows separate mappings at the same PC and include `mapping` and `bank` when
   a cartridge was attached.
+
+## Instruction history
+
+On a native machine, `m.history_arm(limit=4096)` starts an empty ring of the
+latest `limit` C64 instructions (positive). `m.history()` returns a list of
+`vagrant_moses.machine.C64Instruction(cycle, pc, a, x, y, sp, p, bytes, interrupt)`
+in execution order. `cycle` is the opcode fetch cycle. The three bytes are the
+opcode and the next two bytes under the mapping at decode, including any
+bytes beyond the instruction. The first instruction of a handler carries
+`"IRQ"`, `"NMI"` or `"BRK"` in `interrupt`, otherwise `None`. An interrupt
+sequence has no opcode of its own. A stopped instruction enters the ring
+once it runs, so an instruction parked at a breakpoint appears on resume.
+
+`m.history(take=True)` drains the ring. `m.history_armed` reports whether it
+is recording. `m.history_disarm()` clears it and stops recording. Like drive
+history, it is excluded from the digest and a clone starts disarmed.
 
 ## Copy provenance
 

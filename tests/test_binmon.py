@@ -2,7 +2,7 @@
 
 import socket
 import struct
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
@@ -112,6 +112,9 @@ def test_drive_stop_and_history():
     rom = _rom(bytes.fromhex("a9 55 4c 00 05"))
     m = _program(bytes.fromhex("e8 4c 00 10"))
     m.attach_drive(8, "1541", None, rom=rom)
+    m.attach_drive(9, "1541", None, rom=rom)
+    m.drive_history_arm(8, 4096)
+    m.history_arm(3)
     with _client(m) as (client, _):
         assert client.registers_get()[1] == 0
         client.mem_set(UPLOAD, MW, memspace=1)
@@ -120,6 +123,11 @@ def test_drive_stop_and_history():
         assert client.cpuhistory_get(1, 1)[0].pc == 0xC002
         client.reset(8)
         assert client.registers_get(1)[3] == 0xC000
+    assert m.history_armed and m.drive_history_armed(8)
+    assert not m.drive_history_armed(9)
+    m.run(m.cycle + 20000)
+    assert len(m.history()) == 3
+    assert len(m.drive_history(8)) == 4096
 
 
 @pytest.mark.roms
@@ -139,16 +147,13 @@ def test_drive_upload(real, dos):
         assert regs[3] == UPLOAD
 
 
-def test_reconnect_and_framing(monkeypatch):
+def test_reconnect_and_framing():
     m = _program(bytes.fromhex("4c 00 10"))
-    with (
-        socket.create_server(("127.0.0.1", 0)) as listener,
-        ThreadPoolExecutor() as pool,
-    ):
-        address = listener.getsockname()
-        listener.settimeout(5)
-        monkeypatch.setattr(socket, "create_server", lambda _: listener)
-        server = pool.submit(binmon.serve, m, history=0)
+    m.history_arm(5)
+    ready = Future()
+    with ThreadPoolExecutor() as pool:
+        server = pool.submit(binmon.serve, m, port=0, history=0, ready=ready.set_result)
+        address = ready.result(timeout=5)
         with BinMon(*address, auto_resume=False) as first:
             first.checkpoint_set(0x1000)
         with BinMon(*address, auto_resume=False) as client:
@@ -172,4 +177,5 @@ def test_reconnect_and_framing(monkeypatch):
                 client.ping()
             finally:
                 client.quit()
-        server.result(timeout=5)
+        assert server.result(timeout=5) is True
+        assert m.history_armed

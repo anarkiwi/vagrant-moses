@@ -235,8 +235,16 @@ impl Watchpoints {
 
     /// Discard the hits waiting and a breakpoint stop owed.
     pub fn drop_hits(&mut self) {
-        self.hits.clear();
-        self.owed = None;
+        self.discard(true, true);
+    }
+
+    pub fn discard(&mut self, hits: bool, brk: bool) {
+        if hits {
+            self.hits.clear();
+        }
+        if brk {
+            self.owed = None;
+        }
     }
 
     /// The stop a run starting at the decode of `pc`, its opcode fetched on cycle `fetch`,
