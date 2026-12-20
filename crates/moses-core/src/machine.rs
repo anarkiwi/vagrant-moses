@@ -768,6 +768,7 @@ impl Core {
             h.ext_write(addr as u16, value);
         }
         if let Some(r) = self.s.rec.as_deref_mut() {
+            r.transfer(self.t, addr as u16, value, self.s.ram[addr], false, true);
             r.note(addr as u16, self.s.ram[addr], true, None);
         }
         if H::WATCH {

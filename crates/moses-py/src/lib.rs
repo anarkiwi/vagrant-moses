@@ -2874,6 +2874,13 @@ impl Machine {
         Ok(self.rec(self.core()?)?.watch(lo, hi, limit))
     }
 
+    fn smc_bus_watch(&self, lo: u16, hi: u16, limit: usize) -> PyResult<usize> {
+        if lo > hi {
+            return Err(PyValueError::new_err("the watched range is empty"));
+        }
+        Ok(self.rec(self.core()?)?.bus_watch(lo, hi, limit))
+    }
+
     /// Watch log `i`'s writes as `WRITE` rows, emptied, and how many were dropped so far.
     fn smc_watch_take<'py>(
         &self,

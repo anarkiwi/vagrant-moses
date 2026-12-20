@@ -485,6 +485,12 @@ impl Sys {
     }
 
     pub(crate) fn cpu_write<H: Host>(&mut self, h: &mut H, addr: u16, value: u8, pc: u16) {
+        if self.rec.as_ref().is_some_and(|r| r.watching(addr)) {
+            let old = crate::prog::peek_io(self, addr).unwrap_or(self.ram[addr as usize]);
+            if let Some(r) = self.rec.as_deref_mut() {
+                r.transfer(self.sched.now >> 1, addr, value, old, true, false);
+            }
+        }
         self.observe(h, addr, value, true);
         self.io_put_at(h, addr, value, i32::from(pc));
     }
@@ -708,6 +714,14 @@ impl Sys {
                 value = self.image(self.map[0xF])[0xFF00];
             }
             self.dma |= self.reu.as_mut().is_some_and(|r| r.ff00());
+        }
+        if let Some(r) = self.rec.as_deref_mut() {
+            let t = (self.sched.now >> 1) + 1;
+            let old = self.ram[addr as usize];
+            if self.rmw {
+                r.transfer(t, addr, self.last_read, old, false, false);
+            }
+            r.transfer(t + self.rmw as i64, addr, value, old, false, false);
         }
         self.ram[addr as usize] = value;
         if addr < 2 {

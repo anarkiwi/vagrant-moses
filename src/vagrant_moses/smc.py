@@ -305,6 +305,10 @@ class Recorder:
         value already held included, keeping the latest ``limit``; the watch's index."""
         return self.m.smc_watch(lo, hi, limit)
 
+    def bus_watch(self, lo: int, hi: int, limit: int = WATCH_LIMIT) -> int:
+        """Like watch, with one record per transfer timed at the bus write."""
+        return self.m.smc_bus_watch(lo, hi, limit)
+
     def writes(self, watch: int) -> Writes:
         """Watch ``watch``'s writes since the last take, emptied."""
         log, dropped = self.m.smc_watch_take(watch)
