@@ -209,3 +209,33 @@ def test_threads_with_native_sids_run_in_parallel():
     cycles = 10_000_000
     single = thread_machines.wall(1, cycles, sid=True)
     assert thread_machines.wall(threads, cycles, sid=True) < 3 * single
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_instruction_pcs_on_both_chips(backend):
+    cls = vm.NativeSid if backend == "native" else PyNativeSid
+    first, second = (cls("6581", print, pc=True) for _ in range(2))
+    machine = Machine(sids={0xD400: first, 0xD420: second}, backend=backend)
+    place(
+        machine.ram,
+        """
+        LDA #$12
+        STA $D418
+        INC $D400
+        STA $D41F
+        STA $D420
+    done: JMP done
+    """,
+        ORG,
+    )
+    machine.run(machine.reset(ORG) + 100)
+    assert [w[1:] for w in first.drain_writes()] == [
+        (24, 18, ORG + 2),
+        (0, 18, ORG + 5),
+        (0, 19, ORG + 5),
+        (31, 18, ORG + 8),
+    ]
+    assert struct.unpack("<4q", second.drain_packed())[1:] == (0, 18, ORG + 11)
+    first.write(200, 0, 3)
+    assert first.drain_writes() == [(200, 0, 3, -1)]
+    assert second.drain_packed() == b""

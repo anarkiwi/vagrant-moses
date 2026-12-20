@@ -604,7 +604,7 @@ class Machine(Bus, Inputs):
             self._obs(addr, value, False)
         return value
 
-    def io_write(self, addr: int, value: int) -> None:
+    def io_write(self, addr: int, value: int, pc: int = -1) -> None:
         if self._obs:
             self._obs(addr, value, True)
         page = addr >> 8
@@ -615,7 +615,11 @@ class Machine(Bus, Inputs):
         elif page < 0xD8 or page >= 0xDE:
             dev = self._sid(addr)
             if dev is not None:
-                dev.write(self.sched.time(PHI1), addr & 0x1F, value)
+                args = self.sched.time(PHI1), addr & 0x1F, value
+                if isinstance(dev, (PyNativeSid, NativeSid)):
+                    dev.write(*args, pc=pc)
+                else:
+                    dev.write(*args)
         elif page < 0xDC:
             self.colour[addr & 0x3FF] = value & 0x0F
         else:
@@ -742,7 +746,7 @@ class Machine(Bus, Inputs):
             self._fetch()
         elif kind == W:
             if self.pending:
-                self.io_write(*self.pending.pop(0))
+                self.io_write(*self.pending.pop(0), pc=self.op_pc)
         elif kind == X2:
             if not self.cross:
                 self.idx += 1

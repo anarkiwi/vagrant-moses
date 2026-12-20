@@ -649,7 +649,7 @@ impl C64 {
             if let SidDev::Logged(state, _) = dev {
                 // SAFETY: the device is used from one thread; no reference is held.
                 let st = unsafe { state.state() };
-                st.writes.clear();
+                st.clear_writes();
                 st.rows.clear();
                 st.keep_rows = false;
             }
@@ -683,7 +683,7 @@ impl C64 {
         for (_, dev) in &self.s.sids {
             if let SidDev::Logged(state, _) = dev {
                 // SAFETY: as in `tidy`.
-                unsafe { state.state() }.writes.clear();
+                unsafe { state.state() }.clear_writes();
             }
         }
     }

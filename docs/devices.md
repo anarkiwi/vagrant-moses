@@ -11,6 +11,10 @@ external inputs, and the whole I/O page as a device for jennings' proofs
 (`"6581"` or `"8580"`) inside the native core; every other register is the decaying bus
 value ([native.md](native.md#nativesid)).
 
+- **Instruction addresses.** Set `NativeSid(model, pc=True)` to append the instruction PC
+  to each `drain_writes()` tuple and each little-endian i64 record in `drain_packed()`.
+  Host and DMA writes report -1. Both bus writes of an INC share a PC. The default
+  keeps triples and allocates no PC log. `drain_rows()` always returns triples.
 - **One chip per SID, at caller-given bases.** `Machine(sids={0xD400: NativeSid("6581"),
   0xD420: NativeSid("8580"), 0xDE00: NativeSid("6581")})` places any number of them. The
   host passes the bases and models from the PSID header, since vagrant-moses knows no
