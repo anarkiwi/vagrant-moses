@@ -432,6 +432,7 @@ class Machine(Bus, Inputs):
         self.last_read = 0
         self.vec_addr = self.target = 0
         self.cross = self.taken = False
+        self._write_pc = -1
         self.op_pc = self.dummy = 0
         self.ents, self.idx, self.base, self.exec_at, self.rmw = (
             BRK_ENTRIES,
@@ -604,7 +605,7 @@ class Machine(Bus, Inputs):
             self._obs(addr, value, False)
         return value
 
-    def io_write(self, addr: int, value: int, pc: int = -1) -> None:
+    def io_write(self, addr: int, value: int) -> None:
         if self._obs:
             self._obs(addr, value, True)
         page = addr >> 8
@@ -617,7 +618,7 @@ class Machine(Bus, Inputs):
             if dev is not None:
                 args = self.sched.time(PHI1), addr & 0x1F, value
                 if isinstance(dev, (PyNativeSid, NativeSid)):
-                    dev.write(*args, pc=pc)
+                    dev.write(*args, pc=self._write_pc)
                 else:
                     dev.write(*args)
         elif page < 0xDC:
@@ -746,7 +747,11 @@ class Machine(Bus, Inputs):
             self._fetch()
         elif kind == W:
             if self.pending:
-                self.io_write(*self.pending.pop(0), pc=self.op_pc)
+                self._write_pc = self.op_pc
+                try:
+                    self.io_write(*self.pending.pop(0))
+                finally:
+                    self._write_pc = -1
         elif kind == X2:
             if not self.cross:
                 self.idx += 1
