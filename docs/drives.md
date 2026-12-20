@@ -397,8 +397,8 @@ access point on a tick). Times are microseconds from the drive's cycle 0 (`now_u
   instruction's last cycle (its `span` cycles from `b`, a page crossing and a taken
   branch counted) is at or after `t`. An interrupt sequence reaches no chip, so it
   does not count. Up to 24 us before `t` it runs as `run`; from there one instruction at a
-  time. On a bus of several drives the leader stops so, and the others, which catch up
-  with it an instruction at a time, stop with it once it is within 8 us of `t`, so no
+  time. On a bus of several drives each follower catches up to the leader
+  one instruction at a time, subject to the same deadline, so no
   drive reaches the wires at or after `t`. A time already reached returns `"until"` at
   once. A host change set before the drive's time stays out of this contract: it is put
   on the wires and seen by the accesses after it, but the accesses already made did not
@@ -545,7 +545,8 @@ SRQ 3, RESET 4. On the 1541 and 1571 VIA1 port B drives DATA (PB1) and CLK (PB3)
 DATA (PB0), CLK (PB2) and ATN (PB7); ATN drives CA1 inverted. The acknowledge gate holds
 DATA while ATN and ATNA (PB4) differ. PB5-6 read the unit jumpers (`unit - 8`). On the 1571
 VIA1 PA1 (FSDIR) set lets the 6526's CNT and SP drive SRQ and DATA; with it clear SRQ's
-rising edges shift DATA into the 6526.
+rising edges shift DATA into the 6526. VIA1 PA7 goes low on a byte boundary with SOE enabled
+and returns high on access to either VIA2 data port.
 
 Lines 8-23 are each drive slot's private copies of its CLK, DATA and SRQ and its halt
 line (flipped at each standalone halt, and on a C64 at each [drive stop](#drive-stops) until
@@ -618,6 +619,14 @@ and in byte times `WT_FIRST`, `WSEC_DRQ`, `WSEC_LD`, `WSEC_GAP`, `DAM_WINDOW`; `
 0`), and the 1541/1571 mechanism, VIA2 and WD1770 through registers, runs and the trace.
 
 ## The 1581 DOS and nybulah's WD timing
+
+With the default `drq_window=-1`, Read Sector keeps DRQ asserted until the CPU
+reads the data register. A new byte replacing an unread byte sets Lost Data.
+The DOS verifies buffered writes after format and can take longer than
+`DRQ_WINDOW` to fetch a byte. A premature Lost Data error makes it retry until
+the stack overwrites its buffer table. Other commands keep the `DRQ_WINDOW`
+deadline. Set `drq_window=41` to apply it to all reads or 0 to disable the
+extra deadline.
 
 `WdConfig` (Python: `wd=`) has two settings beyond nybulah's, on by default because the
 1581 DOS ROM needs them and 0 in nybulah's model: `busy_min` keeps BUSY set until

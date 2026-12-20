@@ -344,9 +344,10 @@ def test_idle_runs_the_drives_and_stops_on_halted_ones():
     assert d.run_host([(hp.IDLE, 1000)], 5).cycle == before
 
 
-def test_two_drives_run_together_under_a_program():
+@pytest.mark.parametrize("sender_first", [True, False])
+def test_two_drives_run_together_under_a_program(sender_first):
     a, b = xb_sender(PAYLOAD[:3]), drive("1571")
-    bus = Drives([a, b])
+    bus = Drives([a, b] if sender_first else [b, a])
     head, body = xb_read_tables()
     r = bus.run_host(head, 1, sync=1, budget=BUDGET)
     r = bus.run_host(body, 3, sync=1, after=r)

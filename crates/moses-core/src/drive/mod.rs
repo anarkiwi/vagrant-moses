@@ -67,6 +67,7 @@ const PB_CLK_OUT: u8 = 0x08;
 const PB_ATNA: u8 = 0x10;
 const PA_FSDIR: u8 = 0x02;
 const PA_SIDE: u8 = 0x04;
+const PA_BYTE_READY: u8 = 0x80;
 const PA_TRK0: u8 = 0x01;
 const PA_FAST: u8 = 0x20;
 const CIA_PB_DATA_IN: u8 = 0x01;
@@ -229,15 +230,17 @@ struct State {
 }
 
 /// A byte boundary: VIA2 CA1 pulses and, with SOE high, SO falls.
-fn byte_ready(via2: &mut Via, so: &mut (u64, u64), b: Byte) {
+fn byte_ready(via2: &mut Via, so: &mut (u64, u64), b: Byte) -> bool {
     via2.pulse_ca1(b.value);
-    if via2.ca2_out() {
+    let enabled = via2.ca2_out();
+    if enabled {
         if so.0 == NEVER {
             so.0 = b.so;
         } else {
             so.1 = b.so;
         }
     }
+    enabled
 }
 
 /// `t` as the mechanism holds it, cells and weak flags 0 or 1.
@@ -281,9 +284,13 @@ macro_rules! with_bytes {
     ($s:expr, |$m:ident, $on:ident| $body:expr) => {{
         let mut so = ($s.so_a, $s.so_b);
         let (via2, $m) = (&mut $s.via2, &mut $s.mech);
+        let mut ready = false;
         #[allow(unused_mut)]
-        let mut $on = |b: Byte| byte_ready(via2, &mut so, b);
+        let mut $on = |b: Byte| ready |= byte_ready(via2, &mut so, b);
         $body;
+        if ready && $s.is_1571() {
+            $s.mech.ready = true;
+        }
         ($s.so_a, $s.so_b) = so;
     }};
 }
@@ -601,11 +608,16 @@ impl State {
     }
 
     fn via1_pa_pins(&self) -> u8 {
-        if self.is_1571() && self.mech.track0() {
-            !PA_TRK0
-        } else {
-            0xFF
+        let mut pins = 0xFF;
+        if self.is_1571() {
+            if self.mech.track0() {
+                pins &= !PA_TRK0;
+            }
+            if self.mech.ready {
+                pins &= !PA_BYTE_READY;
+            }
         }
+        pins
     }
 
     /// VIA1 port B's inputs on cycle `t`, the bus read with the jitter when `jitter`.
@@ -651,6 +663,13 @@ impl State {
             v |= CIA_PB_WPRT;
         }
         v
+    }
+
+    fn via2_access(&mut self, t: u64, r: u8) {
+        self.mech_update(t);
+        if matches!(r, 0 | 1 | 15) {
+            self.mech.ready = false;
+        }
     }
 
     fn mech_update(&mut self, t: u64) {
@@ -810,7 +829,7 @@ impl State {
                 self.via1.read(r, t, pins)
             }
             Region::Via2(r) => {
-                self.mech_update(t);
+                self.via2_access(t, r);
                 let pins = match r {
                     0 => self.mech.pb_pins(),
                     _ => self.mech.latch,
@@ -854,7 +873,7 @@ impl State {
                 }
             }
             Region::Via2(r) => {
-                self.mech_update(t);
+                self.via2_access(t, r);
                 self.via2.write(r, v, t);
                 match r {
                     1 | 15 => (self.mech.written, self.mech.armed) = (true, self.mech.writing),
@@ -924,6 +943,7 @@ impl State {
     fn reset(&mut self, t: u64) {
         self.via1.reset(t);
         self.via2.reset(t);
+        self.mech.ready = false;
         if self.has_cia() {
             self.cia.reset(t);
         }
@@ -1351,7 +1371,12 @@ impl Drive {
 
     /// Run alone, off any wires, to the first instruction boundary at or past `cycles`.
     pub fn run_to(&mut self, cycles: u64) -> u64 {
-        DriveCore { d: self, index: 0 }.run_loop(cycles, None)
+        DriveCore {
+            d: self,
+            index: 0,
+            fence: None,
+        }
+        .run_loop(cycles, None)
     }
 
     /// Attach the drive to `wires` as core `index` in bus slot `slot` (`iec::SLOTS`), its
@@ -2087,7 +2112,11 @@ impl Peer for Drive {
     }
 
     fn core(&mut self, index: u32) -> Box<dyn Core + '_> {
-        Box::new(DriveCore { d: self, index })
+        Box::new(DriveCore {
+            d: self,
+            index,
+            fence: None,
+        })
     }
 
     fn as_any(&mut self) -> &mut dyn std::any::Any {
@@ -2132,6 +2161,7 @@ impl Peer for Drive {
 pub struct DriveCore<'a> {
     d: &'a mut Drive,
     index: u32,
+    fence: Option<(&'a Wires, u64)>,
 }
 
 impl DriveCore<'_> {
@@ -2287,7 +2317,14 @@ impl Core for DriveCore<'_> {
     }
 
     fn cycles(&self) -> u64 {
-        self.d.cpu.cycles
+        let c = self.d.cpu.cycles;
+        if let Some((w, until)) = self.fence {
+            // Park this follower for the fenced step without advancing its CPU.
+            if w.access_tick(self.index as usize, c + self.d.next_span() - 1) >= until {
+                return standalone::FOREVER;
+            }
+        }
+        c
     }
 
     fn run(&mut self, until: u64, wires: &Wires) -> u64 {

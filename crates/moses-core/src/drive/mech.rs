@@ -240,6 +240,8 @@ pub struct Mech {
     count: u32,
     shreg: u8,
     pub latch: u8,
+    /// BYTE READY held until a disk port access on the 1571.
+    pub ready: bool,
     /// The cycle the next byte boundary is due.
     pub due: u64,
     rng: u64,
@@ -287,6 +289,7 @@ impl Mech {
             count: 0,
             shreg: 0,
             latch: 0,
+            ready: false,
             due: NEVER,
             rng: seed ^ 0x5745_414B,
             bumps: 0,
@@ -665,7 +668,7 @@ impl Mech {
         self.writing.put(out);
         self.active.put(out);
         // The edge as its offset from the default: a zero byte loads the default.
-        [(self.sensor_edge - SENSOR_EDGE) as u8, 0].put(out);
+        [(self.sensor_edge - SENSOR_EDGE) as u8, self.ready as u8].put(out);
         [self.n, self.k, self.pos].put(out);
         self.ones.put(out);
         self.count.put(out);
@@ -691,7 +694,8 @@ impl Mech {
         self.key = (k0, k1);
         self.writing = bool::take(r);
         self.active = bool::take(r);
-        let [edge, _]: [u8; 2] = Wire::take(r);
+        let [edge, ready]: [u8; 2] = Wire::take(r);
+        self.ready = ready != 0;
         self.sensor_edge = (edge as i8).wrapping_add(SENSOR_EDGE);
         [self.n, self.k, self.pos] = Wire::take(r);
         self.ones = u32::take(r);

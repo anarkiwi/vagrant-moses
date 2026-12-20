@@ -262,6 +262,36 @@ const FAST: [u8; 20] = [
 ];
 
 #[test]
+fn the_1571_holds_byte_ready_until_disk_port_access() {
+    // BIT $180F / BMI until ready, LDA $1C01, STA $10, loop in place.
+    let code = [
+        0x2C, 0x0F, 0x18, 0x30, 0xFB, 0xAD, 0x01, 0x1C, 0x85, 0x10, 0x4C, 0x0A, 0xC0,
+    ];
+    let mut d = drive(DriveModel::D1571, &code, &[], Some(gcr_disk()));
+    d.poke(0x1803, PA_SIDE);
+    d.poke(0x1C02, 0x6F);
+    d.set_halftrack(36);
+    d.poke(0x1C00, 0x04);
+    d.poke(0x1C0C, 0xEC);
+    let mut s = Standalone::new(d);
+    s.run(100);
+    assert_eq!(s.drives[0].peek(0x180F) & 0x80, 0x80);
+    s.drives[0].poke(0x1C0C, 0xEE);
+    s.run(200);
+    assert_eq!(s.drives[0].peek(0x10), 0x55);
+    assert_eq!(s.drives[0].peek(0x180F) & 0x80, 0);
+    let saved = s.save();
+    for port in [0x1C00, 0x1C01] {
+        s.load(&saved).expect("load");
+        let d = &mut s.drives[0];
+        assert_eq!(d.peek(0x1801) & 0x80, 0);
+        let t = d.cpu().cycles;
+        d.st_mut().read(port, t, 0);
+        assert_eq!(d.peek(0x180F) & 0x80, 0x80);
+    }
+}
+
+#[test]
 fn the_1571_switches_to_2_mhz_and_back() {
     let mut s = Standalone::new(drive(DriveModel::D1571, &FAST, &[], Some(gcr_disk())));
     s.run(20);
@@ -364,6 +394,18 @@ fn faults_act_on_cpu_accesses_and_are_saved() {
     e.clear_faults();
     e.poke(0x0700, 5);
     assert_eq!(e.peek(0x0500), 5);
+}
+
+#[test]
+fn follower_samples_a_host_edge_inside_its_next_instruction() {
+    let leader = drive(DriveModel::D1541, &[0xEA], &[], None);
+    let reader = drive(DriveModel::D1541, &[0xAD, 0x00, 0x18], &[], None);
+    let mut s = Standalone::join(vec![leader, reader], 0.0).unwrap();
+    let edge = s.now() + 3_000;
+    assert!(s.fence_leader(edge + 10_000, edge));
+    s.set_line(DATA, true, Some(edge));
+    s.run(5);
+    assert_eq!(s.drives[1].cpu().a & 1, 1);
 }
 
 #[test]
