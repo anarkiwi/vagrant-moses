@@ -158,30 +158,274 @@ def _payload(block: bytes) -> bytes:
     return block[2 : block[1] + 1] if block[0] == 0 and block[1] > 1 else block[2:]
 
 
-def read_disk(data: bytes, geom: Optional[Geometry] = None) -> List[MediaFile]:
-    """Every closed file in a disk image, in directory order.
+@dataclass(frozen=True)
+class DirectoryEntry:
+    """One occupied directory slot, retaining the PETSCII padding and status bits."""
 
-    ``geom`` defaults to the geometry matching ``len(data)``. A broken file chain ends
-    the file and is noted in :attr:`MediaFile.error`; an unreadable directory raises.
-    """
+    raw_name: bytes
+    type_byte: int
+    track: int
+    sector: int
+    blocks: int
+    side_track: int
+    side_sector: int
+    record_length: int
+
+    @property
+    def name(self):
+        return _petscii_name(self.raw_name)
+
+    @property
+    def ftype(self):
+        return self.type_byte & 15
+
+    @property
+    def locked(self):
+        return bool(self.type_byte & _LOCKED)
+
+    @property
+    def closed(self):
+        return bool(self.type_byte & _CLOSED)
+
+
+@dataclass(frozen=True)
+class Directory:
+    """CBM DOS disk header, free block count and directory slots in link order."""
+
+    name: str
+    disk_id: str
+    dos_type: str
+    blocks_free: int
+    entries: Tuple[DirectoryEntry, ...]
+
+
+def _bam(geom, track):
+    """Offsets of the track's free count, bitmap and bitmap length."""
+    base = geom.offset(geom.dir_ts[0], 0)
+    if geom.name == "d81":
+        page, index = divmod(track - 1, 40)
+        count = base + 256 * (1 + page) + 16 + 6 * index
+        return count, count + 1, 5
+    if geom.name == "d71" and track > 35:
+        return base + 221 + track - 36, geom.offset(53, 0) + 3 * (track - 36), 3
+    count = base + (4 * track if track <= 35 else 0xAC + 4 * (track - 36))
+    return count, count + 1, 3
+
+
+def _geometry(data, geom=None):
     geom = geom or GEOMETRY_BY_SIZE.get(len(data))
     if geom is None or len(data) < geom.blocks * SECTOR_SIZE:
         raise MediaError(f"not a disk image: {len(data)} bytes")
+    return geom
+
+
+def _slots(data, geom, strict=False):
     dirs, error = _chain(data, geom, *geom.dir_ts)
-    if not dirs:
+    if not dirs or (strict and error):
         raise MediaError(f"no directory: {error}")
-    files: List[MediaFile] = []
+    ts = geom.dir_ts
     for block in dirs:
-        for slot in range(2, SECTOR_SIZE, 32):
-            entry = block[slot : slot + 30]
-            ftype = entry[0] & 0x0F
-            if not entry[0] & _CLOSED or not 0 < ftype < len(FILE_TYPES):
-                continue
-            blocks, error = _chain(data, geom, entry[1], entry[2])
-            body = b"".join(map(_payload, blocks))
-            name = _petscii_name(entry[3:19])
-            files.append(MediaFile(name, body, ftype, bool(entry[0] & _LOCKED), error))
+        base = geom.offset(*ts)
+        for slot in range(2, 256, 32):
+            yield ts, base + slot, block[slot : slot + 30]
+        ts = block[0], block[1]
+
+
+def _entries(data, geom):
+    return (
+        DirectoryEntry(
+            bytes(e[3:19]),
+            e[0],
+            e[1],
+            e[2],
+            int.from_bytes(e[28:30], "little"),
+            *e[19:22],
+        )
+        for _, _, e in _slots(data, geom)
+        if e[0] or any(e[3:19])
+    )
+
+
+def read_directory(data: bytes, geom: Optional[Geometry] = None) -> Directory:
+    """Read metadata without following file links. Include named scratched slots."""
+    geom = _geometry(data, geom)
+    entries = tuple(_entries(data, geom))
+    track = geom.dir_ts[0]
+    start = geom.offset(track, 0) + (4 if geom.name == "d81" else 144)
+    header = data[start : start + 23]
+    free = sum(
+        data[_bam(geom, t)[0]]
+        for t in range(1, len(geom.sectors) + 1)
+        if t != track and not (geom.name == "d71" and t == 53)
+    )
+    return Directory(
+        _petscii_name(header[:16]),
+        _petscii_name(header[18:20]),
+        _petscii_name(header[21:23]),
+        free,
+        entries,
+    )
+
+
+def read_disk(data: bytes, geom: Optional[Geometry] = None) -> List[MediaFile]:
+    """Closed files in directory order. A broken chain sets MediaFile.error."""
+    geom = _geometry(data, geom)
+    files = []
+    for entry in _entries(data, geom):
+        if entry.closed and 0 < entry.ftype < len(FILE_TYPES):
+            blocks, error = _chain(data, geom, entry.track, entry.sector)
+            files.append(
+                MediaFile(
+                    entry.name,
+                    b"".join(map(_payload, blocks)),
+                    entry.ftype,
+                    entry.locked,
+                    error,
+                )
+            )
     return files
+
+
+def _name(name, pad=b"\xa0"):
+    raw = name.encode("latin-1") if isinstance(name, str) else bytes(name)
+    if len(raw) > 16:
+        raise MediaError("name exceeds 16 PETSCII bytes")
+    return raw.ljust(16, pad)
+
+
+def write_p00(name, data: bytes) -> bytes:
+    """Wrap a PRG in a PC64 header."""
+    return b"C64File\0" + _name(name, b"\0") + b"\0\0" + data
+
+
+def _set_free(image, geom, track, mask):
+    count, start, size = _bam(geom, track)
+    image[count] = mask.bit_count()
+    image[start : start + size] = mask.to_bytes(size, "little")
+
+
+def format(geometry, name, disk_id) -> bytearray:  # pylint: disable=redefined-builtin
+    """Format a mutable disk by geometry or geometry name, with raw PETSCII labels."""
+    geom = next((g for g in GEOMETRIES if geometry in (g, g.name)), None)
+    if not geom:
+        raise MediaError("unsupported geometry")
+    ident = disk_id.encode("latin-1") if isinstance(disk_id, str) else bytes(disk_id)
+    if len(ident) != 2:
+        raise MediaError("disk ID must be two bytes")
+    image = bytearray(geom.blocks * 256)
+    dt, ds = geom.dir_ts
+    base = geom.offset(dt, 0)
+    mfm = geom.name == "d81"
+    dual = geom.name == "d71"
+    image[base : base + 4] = bytes((dt, ds, 68 if mfm else 65, 128 if dual else 0))
+    start = base + (4 if mfm else 144)
+    label = _name(name) + b"\xa0\xa0" + ident + b"\xa0" + (b"3D" if mfm else b"2A")
+    label = label.ljust(25 if mfm else 27, b"\xa0")
+    image[start : start + len(label)] = label
+    if mfm:
+        for page, link in enumerate((b"\x28\x02", b"\0\xff"), 1):
+            pos = base + 256 * page
+            image[pos : pos + 7] = link + b"D\xbb" + ident + b"\xc0"
+    image[geom.offset(dt, ds) + 1] = 255
+    for track, n in enumerate(geom.sectors, 1):
+        mask = (1 << n) - 1
+        if track == dt:
+            mask ^= (1 << (ds + 1)) - 1
+        elif dual and track == 53:
+            mask = 0
+        _set_free(image, geom, track, mask)
+    return image
+
+
+def _allocate(masks, geom, t, s, step):
+    """First free sector from the DOS interleave position, wrapping once."""
+    mask = masks[t]
+    if not mask:
+        raise MediaError("disk full")
+    n = geom.sectors[t - 1]
+    start = s + step
+    if start >= n:
+        start = max(0, start - n - 1)
+    available = (mask & (-1 << start)) or mask
+    bit = available & -available
+    masks[t] ^= bit
+    return bit.bit_length() - 1
+
+
+def _reserve(masks, geom, count):
+    dt = geom.dir_ts[0]
+    step = {"d81": 1, "d71": 6}.get(geom.name, 10)
+    lower = range(dt - 1, 0, -1)
+    upper = range(dt + 1, len(masks))
+    first = min(
+        (t for t in (*lower, *upper) if masks[t]),
+        key=lambda t: abs(t - dt),
+        default=None,
+    )
+    if first is None:
+        raise MediaError("disk full")
+    sides = (lower, upper) if first < dt else (upper, lower)
+    chain = []
+    for side in sides:
+        sector = 0
+        for t in side:
+            while masks[t]:
+                sector = _allocate(masks, geom, t, sector, step if chain else 0)
+                chain.append((t, sector))
+                if len(chain) == count:
+                    return chain
+    raise MediaError("disk full")
+
+
+def write_file(image: bytearray, name, data: bytes, ftype="PRG"):
+    """Save a sequential chain in place, planning allocation before any mutation."""
+    geom = _geometry(image)
+    if ftype not in ("PRG", "SEQ", "USR"):
+        raise MediaError("unsupported file type")
+    if not data:
+        raise MediaError("empty file")
+    raw = _name(name)
+    slot = None
+    for ts, pos, entry in _slots(image, geom, strict=True):
+        if entry[0] and entry[3:19] == raw:
+            raise MediaError("file exists")
+        if not entry[0] and slot is None:
+            slot = pos
+    masks = [0]
+    for t in range(1, len(geom.sectors) + 1):
+        count, start, size = _bam(geom, t)
+        masks.append(
+            int.from_bytes(image[start : start + size], "little")
+            & ((1 << geom.sectors[t - 1]) - 1)
+        )
+        if masks[t].bit_count() != image[count]:
+            raise MediaError(f"invalid BAM count on track {t}")
+    before = masks.copy()
+    chain = _reserve(masks, geom, (len(data) + 253) // 254)
+    if slot is None:
+        dt = geom.dir_ts[0]
+        ds = _allocate(masks, geom, dt, ts[1], 1 if geom.name == "d81" else 3)
+        last = geom.offset(*ts)
+        image[last : last + 2] = bytes((dt, ds))
+        slot = geom.offset(dt, ds) + 2
+        image[slot - 2 : slot + 254] = b"\0\xff" + bytes(254)
+    image[slot : slot + 30] = (
+        bytes((_CLOSED | FILE_TYPES.index(ftype), *chain[0]))
+        + raw
+        + bytes(9)
+        + len(chain).to_bytes(2, "little")
+    )
+    block = bytearray(256)
+    for i, ts in enumerate(chain):
+        payload = data[i * 254 : (i + 1) * 254]
+        block[:2] = bytes(chain[i + 1] if i + 1 < len(chain) else (0, len(payload) + 1))
+        block[2 : 2 + len(payload)] = payload
+        pos = geom.offset(*ts)
+        image[pos : pos + 256] = block
+    for t, mask in enumerate(masks):
+        if mask != before[t]:
+            _set_free(image, geom, t, mask)
+    return image
 
 
 def read_tap(data: bytes) -> List[MediaFile]:
