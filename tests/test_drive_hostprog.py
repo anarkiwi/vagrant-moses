@@ -19,7 +19,7 @@ from hostprogs import (
     xb_read_tables,
     xb_sender,
 )
-from hostref import Counting, reference
+from hostref import Clock, Counting, reference
 from test_drive import CODE, drive
 from vagrant_moses import hostprog as hp
 from vagrant_moses.drive import LINES, Drives
@@ -394,3 +394,8 @@ def test_a_prepared_table_runs_as_its_rows():
     ra = a.run_host(body, 4, sync=1, after=a.run_host(head, 1, sync=1))
     rb = b.run_host(prog, 4, sync=1, after=b.run_host(head, 1, sync=1))
     assert (ra.data, ra.cycle, ra.h_us) == (rb.data, rb.cycle, rb.h_us)
+
+
+def test_reference_half_ticks_round_up_and_clip_at_origin():
+    clock = Clock(2, 400_000_000)
+    assert [clock.tick(c) for c in range(-2, 3)] == [0, 0, 2, 5, 7]
