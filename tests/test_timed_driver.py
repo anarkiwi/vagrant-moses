@@ -4,23 +4,7 @@ from vice_driver.binmon import BinmonError
 from vagrant_moses import Machine, driver as prog
 from vagrant_moses.monitor import EmuMon
 
-
-class Clock:
-    FRAME_PC = 0x9630
-
-    def frame_checkpoint(self, bm):
-        if not hasattr(bm, "counter"):
-            bm.counter = bm.checkpoint_set(self.FRAME_PC, silent=True).checknum
-        return bm.counter
-
-    def stop_checkpoint(self, bm):
-        return runner.stop_checkpoint(bm, self.FRAME_PC)
-
-    def frames(self, bm):
-        return bm.checkpoint_get(self.frame_checkpoint(bm)).hit_count
-
-
-clock = Clock()
+clock = prog.FrameClock(0x9630)
 runner = prog.Driver(clock)
 R = prog.R
 BUDGET = 100000
@@ -211,3 +195,13 @@ def test_a_frame_wait_calls_each_watched_pc_without_counting_it_a_frame(monkeypa
     with pytest.raises(BinmonError, match="not reached in 3 frames"):
         runner.wait_frames(bm, 0x1234, 3)
     assert clock.frames(bm) - f0 == 3 and set(seen) == {0x9633} and len(seen) in (2, 3)
+
+
+def test_frame_wait_restores_marker_and_tracks_tap_on_clones():
+    bm = _toy()
+    bm.run_until_pc(clock.FRAME_PC, 1)
+    assert clock.run_frames(bm, 0) == 0
+    assert clock.run_frames(bm, 3) == 3
+    assert not bm.checkpoint_get(clock.stop_checkpoint(bm)).enabled
+    bm.keymatrix_tap([(1, 2)], frames=1)
+    assert bm.clone().execution_state() in {bm.execution_state()}

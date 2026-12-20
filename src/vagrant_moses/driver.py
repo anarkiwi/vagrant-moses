@@ -195,6 +195,67 @@ class Prog:
         return out
 
 
+@contextlib.contextmanager
+def _enabled(bm, checkpoints):
+    enabled = []
+    try:
+        for cp in checkpoints:
+            bm.checkpoint_toggle(cp, True)
+            enabled.append(cp)
+        yield
+    finally:
+        for cp in enabled:
+            bm.checkpoint_toggle(cp, False)
+
+
+class FrameClock:
+    """Count arrivals at a program's once-per-frame instruction address."""
+
+    def __init__(self, marker):
+        self.FRAME_PC = marker
+
+    def _checkpoint(self, bm, stop):
+        cache = bm.__dict__.setdefault("_frame_checkpoints", {})
+        key = self.FRAME_PC, stop
+        if key not in cache:
+            with bm.halted():
+                cache[key] = bm.checkpoint_set(
+                    self.FRAME_PC, stop_when_hit=stop, silent=not stop, enabled=not stop
+                ).checknum
+        return cache[key]
+
+    def frame_checkpoint(self, bm):
+        """Persistent silent hit counter."""
+        return self._checkpoint(bm, False)
+
+    def stop_checkpoint(self, bm):
+        """Reusable stopping checkpoint, disabled between waits."""
+        return self._checkpoint(bm, True)
+
+    def frames(self, bm):
+        with bm.halted():
+            return bm.checkpoint_get(self.frame_checkpoint(bm)).hit_count
+
+    def run_frames(self, bm, n, timeout=6.0):
+        """Step off the marker and wait for each subsequent arrival."""
+        n = int(n)
+        if n <= 0:
+            return 0
+        with bm.halted():
+            initial = self.frames(bm)
+            cp = self.stop_checkpoint(bm)
+            with _enabled(bm, [cp]):
+                for _ in range(n):
+                    bm.advance_instructions(1)
+                    bm.wait_for_checkpoint(cp, timeout=timeout)
+            elapsed = self.frames(bm) - initial
+        if elapsed < n:
+            raise RuntimeError(
+                f"measured {elapsed} of {n} frames at ${self.FRAME_PC:04x}"
+            )
+        return elapsed
+
+
 class Driver:
     """Execute timed register programs against a monitor and application frame clock."""
 
@@ -224,21 +285,8 @@ class Driver:
             )
             for at in (pc, *stops)
         }
-        with self._enabled(bm, ends):
+        with _enabled(bm, ends):
             bm.wait_for_checkpoints(ends, seconds)
-
-    @staticmethod
-    @contextlib.contextmanager
-    def _enabled(bm, checkpoints):
-        enabled = []
-        try:
-            for cp in checkpoints:
-                bm.checkpoint_toggle(cp, True)
-                enabled.append(cp)
-            yield
-        finally:
-            for cp in enabled:
-                bm.checkpoint_toggle(cp, False)
 
     def wait_frames(self, bm, pc, limit, stops=()):
         """Resume VICE until it is about to execute ``pc`` or any of ``stops``, raising after
@@ -255,7 +303,7 @@ class Driver:
             for (op, at), call in self.watch.items()
         }
         every = ends | {marker} | set(watch)
-        with self._enabled(bm, every):
+        with _enabled(bm, every):
             frames = 0
             while frames < limit:
                 hits = bm.wait_for_checkpoints(every, BACKSTOP)

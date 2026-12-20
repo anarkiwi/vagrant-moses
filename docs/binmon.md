@@ -69,3 +69,29 @@ previous history limit with an empty ring. CPUs that started disarmed stay disar
   DISPLAY_GET returns a failure because the VIC model has no framebuffer.
   DUMP and UNDUMP return failures because the VSF importer requires separate
   RAM and CPU state and there is no complete VSF round trip.
+
+## In-process PAL monitor
+
+Install the `monitor` extra and use the native machine. The monitor owns its
+decode trap. It supports execute checkpoints, instruction steps, keyboard taps,
+registers, and memory banks. A clone carries its own checkpoint counters, pending
+boundary test and key release. The marker should be an instruction executed once
+per frame by the program under test.
+
+```python
+from vagrant_moses.driver import Driver, FrameClock, Prog
+from vagrant_moses.monitor import EmuMon
+
+clock = FrameClock(frame_pc)
+monitor = EmuMon(machine, marker=frame_pc)
+driver = Driver(clock)
+program = Prog(budget=985248, marker=frame_pc).step().run(frame_pc, 0.5)
+outcomes, monitors = driver.forks(monitor, [program])
+```
+
+`Driver.execute` mutates its monitor. `Driver.forks` leaves the base machine
+unchanged. A timed wait that exceeds its budget in native execution replays
+from the initial state through the monitor to preserve the timeout boundary.
+`Driver.interpret` also accepts a remote BinMon implementing
+`wait_for_checkpoints`. It counts marker arrivals to bound the wait and calls
+registered `driver.watch[(operation, address)]` callbacks while stopped.

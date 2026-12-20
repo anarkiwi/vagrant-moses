@@ -68,6 +68,10 @@ class EmuMon:
         machine.set_trap(self._trap, set())
         self._watch()
 
+    def execution_state(self):
+        """Hashable monitor state for a machine snapshot with fixed checkpoints."""
+        return self._owed, self._parked, self._tap
+
     def native_ready(self):
         """Whether a driver program can run natively here: no held tap, and the only
         enabled checkpoints count the frame marker without stopping."""
@@ -277,7 +281,7 @@ class EmuMon:
             raise NotImplementedError("only TAP_MODE_FIXED taps")
         if self._tap is not None:
             self._release_tap()
-        keys = [tuple(k) for k in keys]
+        keys = tuple(map(tuple, keys))
         for r, c in keys:
             self.m.set_key(r, c, True)
         self._tap = (self._now() + frames * PAL_FRAME_CYCLES, keys)
