@@ -44,6 +44,8 @@ pub struct Lines {
     pub nmi_cia: bool,
     /// RESTORE held, the other input of the NMI line.
     pub restore: bool,
+    /// A cartridge holding the NMI line (its canonical bytes are the cartridge's).
+    pub nmi_cart: bool,
     pub buf: Vec<(i64, u8)>,
 }
 
@@ -61,6 +63,7 @@ impl Lines {
             irq_count: 0,
             nmi_cia: false,
             restore: false,
+            nmi_cart: false,
             buf: Vec::new(),
         }
     }
@@ -101,14 +104,27 @@ impl Lines {
 
     /// The NMI line is CIA 2's output OR RESTORE: the CPU takes an NMI on its rising edge.
     fn nmi_line(&mut self, cia: bool, restore: bool, cycle: i64) {
-        let was = self.nmi_cia || self.restore;
+        let was = self.nmi_cia || self.restore || self.nmi_cart;
         (self.nmi_cia, self.restore) = (cia, restore);
         if !was && (cia || restore) {
-            self.asserted[NMI] = true;
-            self.emit(cycle, NMI as u8);
-            self.nmi = true;
-            self.calc();
+            self.nmi_edge(cycle);
         }
+    }
+
+    /// A cartridge holds (`state`) or releases the NMI line in cycle `cycle`.
+    pub fn cart_nmi(&mut self, state: bool, cycle: i64) {
+        let was = self.nmi_cia || self.restore || self.nmi_cart;
+        self.nmi_cart = state;
+        if !was && state {
+            self.nmi_edge(cycle);
+        }
+    }
+
+    fn nmi_edge(&mut self, cycle: i64) {
+        self.asserted[NMI] = true;
+        self.emit(cycle, NMI as u8);
+        self.nmi = true;
+        self.calc();
     }
 
     pub fn cia_nmi(&mut self, sched: &Sched, state: bool) {

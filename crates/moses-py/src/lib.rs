@@ -28,7 +28,7 @@ use moses_core::reu::{geometry, REGS, SIZES};
 use moses_core::seg::{Segs, EARLY, ENDS, MAX_CAP};
 use moses_core::smc::{Budget, STOPS, STOP_JAM, STOP_NONE};
 use moses_core::trace::{Facts, Scan, Tracer};
-use moses_core::wp::{Stop, Watchpoint, Watchpoints, CHIPS};
+use moses_core::wp::{self, Stop, Watchpoint, Watchpoints, CHIPS};
 use moses_core::{
     device, smc, Config, Core, Host, Layout, Recorder, SidDev, SidShared, SidState, Watch,
 };
@@ -384,7 +384,20 @@ fn breakpoints_out<'py>(
 
 /// `stop` as a `vagrant_moses.machine.Stop`: the C64's (`unit` None) or drive `unit`'s,
 /// its chip named from that CPU's chips.
-fn stop_out<'py>(py: Python<'py>, stop: Stop, unit: Option<u8>) -> PyResult<Bound<'py, PyAny>> {
+fn banked(py: Python<'_>, bank: Option<u16>) -> PyResult<Bound<'_, PyDict>> {
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("bank", bank)?;
+    Ok(kwargs)
+}
+
+/// `stop` as a `vagrant_moses.machine.Stop`; `bank` is the cartridge bank a breakpoint's pc
+/// lies in.
+fn stop_out<'py>(
+    py: Python<'py>,
+    stop: Stop,
+    unit: Option<u8>,
+    bank: Option<u16>,
+) -> PyResult<Bound<'py, PyAny>> {
     let cls = machine_tuple(py, "Stop")?;
     match stop {
         Stop::Watch(h) => {
@@ -407,7 +420,7 @@ fn stop_out<'py>(py: Python<'py>, stop: Stop, unit: Option<u8>) -> PyResult<Boun
                 chips[h.chip as usize],
                 unit,
             );
-            cls.call1(args)
+            cls.call(args, Some(&banked(py, h.bank)?))
         }
         Stop::Break { pc, cycle } => {
             let none = || None::<u8>;
@@ -425,7 +438,7 @@ fn stop_out<'py>(py: Python<'py>, stop: Stop, unit: Option<u8>) -> PyResult<Boun
                 None::<&str>,
                 unit,
             );
-            cls.call1(args)
+            cls.call(args, Some(&banked(py, bank)?))
         }
     }
 }
@@ -950,13 +963,14 @@ impl Machine {
         Self::view(slf, 1)
     }
 
-    /// The sixteen pages as the CPU maps them: RAM, a ROM image, or `None` for I/O.
+    /// The sixteen pages as the CPU maps them: RAM, a ROM image, or `None` for I/O and the
+    /// cartridge's pages (`cart_state`).
     #[getter]
     fn pages(slf: &Bound<'_, Self>) -> PyResult<Vec<Option<Py<Memory>>>> {
         let map = slf.get().core()?.s.map;
         map.iter()
             .map(|&k| match k {
-                moses_core::sys::IO => Ok(None),
+                moses_core::sys::IO | moses_core::cart::CART.. => Ok(None),
                 k => Self::view(slf, if k == 0 { 0 } else { k + 1 }).map(Some),
             })
             .collect()
@@ -1299,7 +1313,11 @@ impl Machine {
     fn last_stop<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
         let core = self.core()?;
         if let Some(stop) = core.last_stop.clone() {
-            return stop_out(py, stop, None).map(Some);
+            let bank = match stop {
+                Stop::Break { pc, .. } => wp::bank(&core.s, wp::chip(&core.s, pc, false)),
+                Stop::Watch(_) => None,
+            };
+            return stop_out(py, stop, None, bank).map(Some);
         }
         if self.owner.here() {
             return Ok(None);
@@ -1312,7 +1330,7 @@ impl Machine {
         for (p, &unit) in bus.peers.iter_mut().zip(units) {
             let d: &mut moses_core::drive::Drive = p.as_any().downcast_mut().expect("a drive");
             if let Some(stop) = d.last_stop.clone() {
-                return stop_out(py, stop, Some(unit)).map(Some);
+                return stop_out(py, stop, Some(unit), None).map(Some);
             }
         }
         Ok(None)
@@ -1754,6 +1772,100 @@ impl Machine {
         py.import("vagrant_moses.vsf")?
             .getattr("machine")?
             .call((data, ram, regs), Some(&kwargs))
+    }
+
+    /// Put a cartridge on the expansion port: CRT bytes or a `vagrant_moses.cartridge.Cartridge`
+    /// (see `vagrant_moses.cartridge.attach`).
+    fn attach_cartridge(slf: &Bound<'_, Self>, crt: &Bound<'_, PyAny>) -> PyResult<()> {
+        slf.py()
+            .import("vagrant_moses.cartridge")?
+            .getattr("attach")?
+            .call1((slf, crt))?;
+        Ok(())
+    }
+
+    /// Put a cartridge of CRT hardware type `hw` on the expansion port, EXROM and GAME as its
+    /// header asks (`true` asserted, low), its ROM chips `(bank, load address, bytes)`.
+    fn _attach_cartridge(
+        &self,
+        hw: u16,
+        exrom: bool,
+        game: bool,
+        chips: Vec<(u16, u16, Vec<u8>)>,
+    ) -> PyResult<()> {
+        let cart =
+            moses_core::cart::Cart::new(hw, exrom, game, &chips).map_err(PyValueError::new_err)?;
+        self.core()?.attach_cart(Some(cart));
+        Ok(())
+    }
+
+    /// Take the cartridge off the expansion port.
+    fn detach_cartridge(&self) -> PyResult<()> {
+        self.core()?.attach_cart(None);
+        Ok(())
+    }
+
+    /// Press the cartridge's freeze button now: it holds NMI and maps itself in Ultimax at
+    /// the next interrupt sequence's pushes. `ValueError` without a cartridge that has one.
+    fn cartridge_freeze(&self) -> PyResult<()> {
+        let core = self.core()?;
+        if !core.cart_freeze() {
+            return Err(PyValueError::new_err("no cartridge with a freeze button"));
+        }
+        let mut host = self.host();
+        core.s.flush(&mut host);
+        host.err.map_or(Ok(()), Err)
+    }
+
+    /// The cartridge's state (`docs/devices.md`, Cartridges), or `None` without one.
+    fn cart_state<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let core = self.core()?;
+        let Some(c) = core.s.cart.as_deref() else {
+            return Ok(None);
+        };
+        let mode = match c.lines() {
+            (false, false) => "off",
+            (true, false) => "8k",
+            (true, true) => "16k",
+            (false, true) => "ultimax",
+        };
+        let d = PyDict::new(py);
+        d.set_item("hw_type", c.hw)?;
+        d.set_item("bank", c.bank)?;
+        d.set_item("banks", c.banks())?;
+        d.set_item("mode", mode)?;
+        d.set_item("exrom", !c.exrom as u8)?;
+        d.set_item("game", !c.game as u8)?;
+        d.set_item("enabled", c.enabled)?;
+        d.set_item("ram", c.ram_on)?;
+        d.set_item("ram_size", c.ram.len())?;
+        d.set_item("freezing", c.freezing)?;
+        d.set_item("nmi", core.s.ln.nmi_cart)?;
+        d.set_item("reg", c.reg)?;
+        d.set_item("ctrl", c.ctrl)?;
+        Ok(Some(d))
+    }
+
+    /// Bank `bank` of the cartridge's `"roml"` or `"romh"` ROM, or its `"ram"` (bank 0).
+    fn cart_bank<'py>(
+        &self,
+        py: Python<'py>,
+        kind: &str,
+        bank: usize,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let core = self.core()?;
+        let c = core
+            .s
+            .cart
+            .as_deref()
+            .ok_or_else(|| PyValueError::new_err("no cartridge"))?;
+        let data = match kind {
+            "roml" | "romh" => c.bank_rom(kind == "romh", bank),
+            "ram" if bank == 0 => Some(&c.ram[..]),
+            _ => None,
+        };
+        let data = data.ok_or_else(|| PyValueError::new_err(format!("no {kind} bank {bank}")))?;
+        Ok(PyBytes::new(py, data))
     }
 
     /// Attach a 1541 or 1571 as `unit` (see `vagrant_moses.drive.attach`).

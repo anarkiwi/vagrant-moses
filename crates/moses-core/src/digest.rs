@@ -3,7 +3,8 @@
 //! The layout is `vagrant_moses.digest`'s, which builds the same bytes from the Python
 //! machine. Times are relative to the CPU's cycle; the cycle itself is left out. A
 //! machine with a serial bus adds the bus's canonical bytes ([`Bus::canon`]) after its
-//! memories, their times absolute.
+//! memories, their times absolute; then a cartridge's ([`crate::cart::Cart::canon`]) and
+//! then a tape's, each tagged and only when present.
 
 use jennings_core::flat::Digest;
 
@@ -101,12 +102,18 @@ fn bodies(core: &Core) -> [&[u8]; 3] {
     [reu, &s.colour[..], &s.ram[..]]
 }
 
-/// `bus`'s canonical bytes, zero-padded to a 16-byte boundary, then the tape's, padded
-/// likewise; none without a bus or a tape.
+/// `bus`'s canonical bytes, then the cartridge's, then the tape's, each zero-padded to a
+/// 16-byte boundary; none without a bus, a cartridge or a tape.
 fn tail(core: &Core, bus: Option<&mut Bus>) -> Vec<u8> {
     let mut out = Vec::new();
     if let Some(b) = bus {
         b.canon(core, &mut out);
+        out.resize(out.len().next_multiple_of(16), 0);
+    }
+    if let Some(c) = core.s.cart.as_deref() {
+        out.extend_from_slice(CART);
+        c.canon(&mut out);
+        core.s.ln.nmi_cart.put(&mut out);
         out.resize(out.len().next_multiple_of(16), 0);
     }
     if let Some(t) = core.s.tape.as_deref() {
@@ -117,11 +124,14 @@ fn tail(core: &Core, bus: Option<&mut Bus>) -> Vec<u8> {
     out
 }
 
+/// The tag that starts the cartridge's canonical bytes.
+pub const CART: &[u8; 4] = b"CART";
+
 /// The tag that starts the tape's canonical bytes.
 pub const TAPE: &[u8; 4] = b"TAPE";
 
 /// The canonical bytes of `core` and its serial bus, if any (see the module docs):
-/// [`head`], the memories, then the bus's and the tape's.
+/// [`head`], the memories, then the bus's, the cartridge's and the tape's.
 pub fn canonical(core: &Core, bus: Option<&mut Bus>, out: &mut Vec<u8>) {
     head(core, out);
     for body in bodies(core) {

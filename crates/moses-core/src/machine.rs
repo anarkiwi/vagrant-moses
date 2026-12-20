@@ -166,7 +166,13 @@ impl Core {
             cia,
             ln: Lines::new(),
             ram: cfg.ram,
-            rom: [basic.into(), chargen.into(), kernal.into()],
+            rom: [
+                basic.into(),
+                chargen.into(),
+                kernal.into(),
+                Sys::blank(),
+                Sys::blank(),
+            ],
             rom_pinned: false,
             map: [RAM as u8; 16],
             colour: Box::new([0; 0x400]),
@@ -191,6 +197,7 @@ impl Core {
             wp: None,
             cp: None,
             tape: None,
+            cart: None,
         };
         s.remap();
         let mut layouts = cfg.layouts;
@@ -311,6 +318,11 @@ impl Core {
         self.s.sched.now = cycle << 1 | PHI2;
         self.s.flush(h);
         self.t = cycle;
+        if let Some(c) = self.s.cart.as_deref_mut() {
+            c.reset();
+            self.s.ln.nmi_cart = false;
+            self.s.cart_changed();
+        }
         self.poke(0, 0x2F);
         self.poke(1, 0x37);
         let cpu = &mut self.cpu;
@@ -763,6 +775,9 @@ impl Core {
                 self.push(h, p);
             }
             VECLO => {
+                if self.s.cart.as_deref().is_some_and(|c| c.freezing) {
+                    self.cart_frozen();
+                }
                 let v = self.s.rd(h, self.vec_addr);
                 if H::WATCH {
                     self.watch_now(self.vec_addr, v, None, false);
@@ -798,6 +813,37 @@ impl Core {
                 self.cpu.pc = self.cpu.pc.wrapping_add(2);
             }
         }
+    }
+
+    /// Put `cart` on the expansion port (`None` takes it off), the PLA mapping it now.
+    pub fn attach_cart(&mut self, cart: Option<crate::cart::Cart>) {
+        self.s.cart = cart.map(Box::new);
+        self.s.ln.nmi_cart = false;
+        self.s.cart_changed();
+    }
+
+    /// Press the cartridge's freeze button now: it holds NMI and takes over at the next
+    /// interrupt sequence's three pushes. False when the cartridge has none.
+    pub fn cart_freeze(&mut self) -> bool {
+        let Some(c) = self.s.cart.as_deref_mut() else {
+            return false;
+        };
+        if !c.press_freeze() {
+            return false;
+        }
+        self.s.ln.cc = self.base + self.idx;
+        let t = self.t;
+        self.s.ln.cart_nmi(true, t);
+        true
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cart_frozen(&mut self) {
+        if let Some(c) = self.s.cart.as_deref_mut() {
+            c.frozen();
+        }
+        self.s.cart_changed();
     }
 
     /// Apply `input` at the start of cycle `t`, before the chips clock it.
@@ -896,8 +942,9 @@ impl Core {
             return;
         }
         let (t, chip) = (self.t, wp::chip(&self.s, addr, old.is_some()));
+        let bank = wp::bank(&self.s, chip);
         if let Some(w) = self.s.wp.as_deref_mut() {
-            w.now(pc, addr, v, old, t, dummy, chip);
+            w.now_banked(pc, addr, v, old, t, dummy, (chip, bank));
         }
     }
 

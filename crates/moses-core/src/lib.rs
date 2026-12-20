@@ -3,6 +3,7 @@
 
 pub mod bus;
 pub mod calls;
+pub mod cart;
 pub mod cia;
 pub mod copies;
 pub mod device;

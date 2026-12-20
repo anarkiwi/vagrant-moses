@@ -383,3 +383,72 @@ passes as `quiet`. `tools/canon_repeat.py` runs a tune's closure recording each 
 at every entry and again with each part's bytes held constant, to name the bytes that keep
 it from repeating. `tools/orbit_sets.py` runs each tune's plain orbit and records digests of
 its access and edge sets, so two builds' runs compare set for set (`--compare`).
+
+## Cartridges
+
+`vagrant_moses.cartridge` reads and writes CCS64 CRT images: `read_crt(data)` gives a
+`Cartridge(hw_type, exrom, game, name, chips, version, subtype)` whose `chips` are
+`Chip(kind, bank, addr, data)` (`kind` `ROM`, `RAM`, `FLASH` or `EEPROM`; a RAM chip carries no
+bytes), `write_crt(cart)` the image (`CrtError`, a `ValueError`, for a damaged one). EXROM and
+GAME are as the header sets them: `0` active (low).
+
+On the native machine (the Python machine raises `NotImplementedError`):
+
+| Call | |
+| --- | --- |
+| `m.attach_cartridge(crt)` | CRT bytes or a `Cartridge` on the expansion port, mapped now; replaces one attached |
+| `m.detach_cartridge()` | the port empty again |
+| `m.cartridge_freeze()` | press the freeze button now (`ValueError` without a cartridge that has one) |
+| `m.cart_state()` | `None` without a cartridge, else a dict below |
+| `m.cart_bank(kind, bank)` | the bytes of bank `bank` of `"roml"` or `"romh"`, or the cartridge's `"ram"` (bank 0) |
+
+`cart_state()`: `hw_type`; `bank` (the bank both windows show) of `banks`; `mode` (`"off"`,
+`"8k"`, `"16k"`, `"ultimax"`) and the `exrom`/`game` line levels behind it (0 low); `enabled`
+(Action Replay: the register still answers; Magic Desk: the ROM is mapped); `ram` (Action
+Replay RAM mapped at ROML and I/O2) and `ram_size`; `freezing` (the freeze button pressed, the
+takeover still to come) and `nmi` (the cartridge holds NMI); `reg` and `ctrl`, the last
+`$DE00` and EasyFlash `$DE02` writes.
+
+The PLA maps the cartridge from the port's LORAM/HIRAM/CHAREN and the lines: 8K puts ROML at
+`$8000-$9FFF` with LORAM and HIRAM; 16K adds ROMH at `$A000-$BFFF` with HIRAM, hides BASIC
+and leaves I/O and the character ROM to HIRAM alone; Ultimax maps RAM at `$0000-$0FFF`, ROML at
+`$8000`, I/O at `$D000` and ROMH at `$E000-$FFFF` whatever the port says, the other pages
+unconnected. Reads map through it at every access, so a register write, which lands on the
+write's own bus cycle, maps the access after it. A write under ROML or ROMH reaches the RAM
+below outside Ultimax; in Ultimax a write to an unconnected page or the ROM goes nowhere, and
+one to ROML reaches only the cartridge's RAM when mapped.
+
+| Type | `hw_type` | Banks and registers |
+| --- | --- | --- |
+| Normal | 0 | 8K, 16K or Ultimax from the header's lines; no registers. A 16 KiB chip at `$8000` is ROML and ROMH; a chip at `$A000`, `$E000` or `$F000` is ROMH; a 4 KiB chip repeats through its 8 KiB window |
+| Action Replay | 1 | 32 KiB as four 8 KiB banks, both windows showing the bank; 8 KiB RAM. `$DE00` (write): bit 0 GAME low, bit 1 EXROM high, bit 2 disables the register until reset or freeze, bits 3-4 the bank, bit 5 the RAM at ROML and I/O2, bit 6 releases NMI; `%xx1xxx10` (RAM, EXROM and GAME high) is taken as 8K. I/O2 reads the RAM's or the bank's last page; writes reach the RAM when mapped. Starts in 8K, bank 0 |
+| Ocean type 1 | 5 | up to 64 banks placed by bank number whatever their load address, both windows showing `$DE00 & $3F`; 16K, 8K for a 512 KiB image |
+| Magic Desk | 19 | up to 128 banks in 8K at `$8000`; `$DE00` bits 0-6 the bank, bit 7 takes the cartridge off (BASIC and RAM back) |
+| EasyFlash | 32 | 64 banks of ROML and of ROMH; `$DE00` (A1 low) the bank (`& $3F`), `$DE02` (A1 high) the mode, the boot jumper set: bit 2 clear: Ultimax, or 16K with bit 1; bit 2 set: bits 1/0 EXROM/GAME active (`$04` off, `$05` Ultimax, `$06` 8K, `$07` 16K). 256 bytes of RAM at `$DF00-$DFFF`. Starts in Ultimax, bank 0 |
+
+Bank numbers above the image's banks wrap modulo its bank count (rounded up to a power of two,
+missing banks reading `$FF`).
+
+**The freezer.** `cartridge_freeze()` holds the NMI line (an edge unless CIA 2 or RESTORE
+already holds it), and re-enables a disabled register. The cartridge counts the three
+consecutive write cycles only an interrupt sequence makes (its pushes) and then maps itself:
+Ultimax, bank 0, RAM at ROML, so the vector fetch reads `$FFFA` from ROMH. It keeps NMI held,
+so neither RESTORE nor CIA 2 can interrupt the handler, until a `$DE00` write with bit 6; the
+handler returns through RAM, as its own register write unmaps the ROM it runs in.
+
+**Watchpoints, stops and state.** A hit's `chip` is `"roml"` or `"romh"` for an access
+reaching the cartridge's windows and `"open"` for an unconnected Ultimax page; I/O1 and I/O2
+are `"io1"`, `"io2"`. `Stop.bank` is the cartridge bank the access reached (a ROML or ROMH
+hit), or the bank the breakpoint's pc lies in; `None` otherwise. `m.pages` is `None` for the
+cartridge's pages. The cartridge's state (registers, lines, the bank, its RAM, NMI held and
+the ROM's hash) is in `clone()` and the digest ([native.md](native.md#digest)); the ROM is
+shared between clones. `reset()` puts the cartridge in its start state, its RAM kept.
+
+**Limits.** Flash and EEPROM writes are not modelled (EasyFlash ROM reads only; writes in
+Ultimax to the ROM go nowhere); the EasyFlash boot jumper is always in its boot position, and
+its `$DE00`/`$DE02` and the Action Replay's `$DE00` read as open bus without changing the
+register. Unconnected Ultimax pages read `$FF` rather than the VIC-II's last fetch, and the
+VIC-II's own Ultimax view (ROMH at `$3000` of each bank) is not modelled. An REU at `$DF00`
+answers I/O2 before the cartridge. The SMC recorder, the copy provenance's `"ram"` view and
+the segment profiler's entry bits key on the port's banking alone, and the jennings device
+leaves the cartridge out.

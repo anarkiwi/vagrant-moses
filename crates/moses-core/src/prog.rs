@@ -166,7 +166,8 @@ impl Prog {
 }
 
 /// An I/O register as a CPU read now would return it, made on copies of the chip, the
-/// scheduler and the lines; `None` outside the VIC-II, colour RAM and CIAs.
+/// scheduler and the lines; `None` outside the VIC-II, colour RAM, CIAs and the I/O1/I/O2
+/// bytes a cartridge drives.
 pub fn peek_io(s: &Sys, addr: u16) -> Option<u8> {
     let copies = || (s.sched.clone(), s.ln.clone());
     Some(match addr >> 8 {
@@ -175,6 +176,7 @@ pub fn peek_io(s: &Sys, addr: u16) -> Option<u8> {
             s.vic.clone().read(addr, &mut sched, &mut ln)
         }
         0xD8..=0xDB => s.colour[(addr & 0x3FF) as usize],
+        0xDE | 0xDF => s.cart.as_deref()?.io_read(addr)?,
         0xDC | 0xDD => {
             let (mut sched, mut ln) = copies();
             let v = s.cia[(addr >> 8 != 0xDC) as usize]
