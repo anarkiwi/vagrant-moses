@@ -118,7 +118,9 @@ class Stop(NamedTuple):
     it met; or a breakpoint (``"break"``), its ``pc`` and opcode fetch ``cycle``, the rest
     ``None``, ``False`` or ``()``. ``unit`` is the drive whose CPU stopped
     (``docs/drives.md``, Stops), its ``cycle`` that CPU's and ``chip`` a name of
-    ``DRIVE_CHIPS``; ``None`` for the C64's."""
+    ``DRIVE_CHIPS``; ``None`` for the C64's. ``bank`` is the cartridge bank the access
+    reached through ``"roml"``/``"romh"``, or the breakpoint's pc lies in (``docs/devices.md``,
+    Cartridges); ``None`` otherwise."""
 
     reason: str
     pc: int
@@ -132,6 +134,7 @@ class Stop(NamedTuple):
     write: bool = False
     chip: Optional[str] = None
     unit: Optional[int] = None
+    bank: Optional[int] = None
 
 
 DRIVE_CHIPS = ("ram", "via1", "via2", "cia", "wd", "rom", "open")
@@ -454,6 +457,21 @@ class Machine(Bus, Inputs):
     def set_bus(self, rise_us: float = 0.0):
         """The serial bus's rise time: native machine only (``docs/drives.md``)."""
         raise NotImplementedError("disk drives need the native backend")
+
+    def attach_cartridge(self, crt):
+        """Cartridges run on the native machine only (``vagrant_moses.cartridge.attach``)."""
+        raise NotImplementedError("cartridges need the native backend")
+
+    def cartridge_freeze(self):
+        """The freeze button: native machine only (``docs/devices.md``, Cartridges)."""
+        raise NotImplementedError("cartridges need the native backend")
+
+    def detach_cartridge(self):
+        """No cartridge is ever on the Python machine's port."""
+
+    def cart_state(self):
+        """``None``: no cartridge is ever on the Python machine's port."""
+        return None
 
     @staticmethod
     def from_vsf(data, ram, regs, roms=None, sids=None, backend=None):
@@ -1009,6 +1027,34 @@ class Machine(Bus, Inputs):
     def copies_dropped(self) -> int:
         """None dropped: copy provenance is native only."""
         return 0
+
+    def insert_tape(self, tape) -> None:
+        """The datasette is native only (``docs/devices.md``, Tape)."""
+        raise NotImplementedError("the datasette needs the native backend")
+
+    def eject_tape(self) -> bool:
+        """No tape to take out: the datasette is native only."""
+        return False
+
+    def tape_play(self) -> None:
+        """The datasette is native only (``docs/devices.md``, Tape)."""
+        raise NotImplementedError("the datasette needs the native backend")
+
+    tape_record = tape_stop = tape_play
+
+    tape_button = tape_position = tape_length = property(
+        lambda self: None, doc="``None``: no tape (the datasette is native only)."
+    )
+
+    @property
+    def tape_motor(self) -> bool:
+        """Whether ``$01`` runs the datasette's motor (bit 5 driven low or not driven)."""
+        return not self.port_dir & self.port_data & 0x20
+
+    def tape_written(self, take: bool = False) -> List[Tuple[int, bool]]:
+        """None logged: the datasette is native only."""
+        del take
+        return []
 
 
 __all__ = [

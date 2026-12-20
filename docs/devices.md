@@ -211,6 +211,74 @@ Reads that are not a function of the chips' state:
 Everything else is a deterministic device. CIA 2's ports read as unconnected, as in
 sidplayfp.
 
+## Tape
+
+The native machine has a datasette (`vagrant_moses.tape`, `crates/moses-core/src/tape.rs`);
+the Python machine raises `NotImplementedError` for it.
+
+```python
+from vagrant_moses import tape
+
+m.insert_tape(open("game.tap", "rb").read())   # or pulses: cycles between falling edges
+m.tape_play()                                  # tape_record(), tape_stop()
+m.tape_button, m.tape_position, m.tape_length, m.tape_motor
+m.eject_tape()
+m.insert_tape(tape.kernal_tape(prg, b"NAME"))  # a PRG as the KERNAL's SAVE writes it
+m.insert_tape([]); m.tape_record()             # then SAVE; m.tape_written() logs the write line
+```
+
+**Pulses.** A tape is a list of pulses, each the cycles from one falling edge of the read
+line to the next. Edge `k` falls once the tape has moved `pulses[0] + ... + pulses[k]`
+cycles from its start (a pulse of 0 counts as 1). The tape moves only while the motor runs
+and PLAY or RECORD is held; stopping either freezes the time left to the next edge, and
+starting both again resumes it. An edge falling with PLAY held reaches CIA 1's FLAG at the
+start of its cycle, before the chips' events of that cycle: ICR bit 4 is set for a read on
+that cycle and, enabled, raises the IRQ as any CIA source does. With RECORD held the tape
+moves past its pulses without reaching FLAG. Past the last pulse no edge falls.
+
+**The port.** `$01` bit 5 runs the motor while it is an output driven low or an input (the
+C64's motor driver then pulls it low): `ddr & data & 0x20 == 0`. Bit 4 reads low while PLAY
+or RECORD is held and the bit is an input. Bit 3 is the write line, high when driven high or
+not driven: `(~ddr | data) & 0x08`. A CPU store to `$00`/`$01` moves the lines on its write
+cycle (a read-modify-write on its last), a host's `m[1] = v` on the machine's cycle, and
+`tape_play` and the other keys act on the machine's cycle. A real datasette's motor takes
+time to come up to speed and to stop; the model starts and stops the tape at once.
+
+**Writing.** While RECORD is held and the motor runs, each change of the write line is
+logged as `(cycle, level)`; `tape_written(take=False)` lists them and
+`tape.written_pulses(edges)` gives the cycles between rising edges, where the KERNAL starts
+each pulse, as pulses `insert_tape` takes back. The log does not change the tape.
+
+**TAP images.** `tape.parse_tap` reads versions 0, 1 and 2 (`C64-TAPE-RAW`, the version at
+`$0C`, platform at `$0D` (C64, VIC-20, C16), video at `$0E`, the data length at `$10`, data
+from `$14`; a length past the image's end is cut to it). A byte `n` is `8n` cycles. A zero
+byte is, in version 0, an overflow of unspecified length, read as `tape.V0_OVERFLOW` (2048
+cycles); in versions 1 and 2 the three bytes after it are a little-endian cycle count.
+Version 2 (C16) stores half waves; `tape.read_tap` sums them in pairs into the full waves
+whose falling edges FLAG sees (a lone last half wave stands alone). Durations are in the
+platform's clock and are rescaled to the C64's (PAL, or NTSC with `ntsc=True`; `None`
+follows the header) when the two differ; a C64 image read for its own video standard is
+taken exactly. `tape.write_tap(durations, version)` writes an image; versions 1 and 2 keep
+every duration exactly.
+
+**KERNAL format.** `tape.kernal_tape(prg, name, kind, leader=..., data_leader=..., gap=...,
+trailer=...)` lays out a header block and a data block, each as a leader of short pulses,
+the block, a gap of 79 shorts, the block's repeat and a trailer of 78 shorts. A block is a
+countdown (`$89`-`$81`, the repeat's `$09`-`$01`), the payload and its XOR checksum, then
+the end-of-data marker (long, short). Each byte is a marker (long, medium), its eight bits
+from the lowest (0 short-medium, 1 medium-short) and an odd-parity bit. Shorts, mediums and
+longs are `$30`, `$42` and `$56` TAP units. The header's payload is the type (1
+relocatable, 3 absolute), start, end and a 16-byte name, padded with spaces to 192 bytes.
+The leader must outlast the KERNAL's wait after it starts the motor, about 4000 shorts.
+`media.iter_prgs` does not decode TAP images.
+
+**Cost, clone and digest.** The next edge's cycle joins the scheduled inputs' (`Inputs`),
+which the run loop already compares each cycle, so a machine without a tape, or with its
+tape standing, runs as fast as before. `clone()` copies the datasette (pulses shared, the
+position, the time to the next edge, the keys, the motor and write lines, the write log).
+With a tape in, the canonical state ends with `TAPE` and the tape's bytes
+([native.md](native.md#digest)). A machine with a tape is not a jennings device.
+
 ## The jennings device
 
 `Machine.device(offset=0, entry=None)` (native machine) returns a `"jennings.device.v1"`
@@ -315,3 +383,72 @@ passes as `quiet`. `tools/canon_repeat.py` runs a tune's closure recording each 
 at every entry and again with each part's bytes held constant, to name the bytes that keep
 it from repeating. `tools/orbit_sets.py` runs each tune's plain orbit and records digests of
 its access and edge sets, so two builds' runs compare set for set (`--compare`).
+
+## Cartridges
+
+`vagrant_moses.cartridge` reads and writes CCS64 CRT images: `read_crt(data)` gives a
+`Cartridge(hw_type, exrom, game, name, chips, version, subtype)` whose `chips` are
+`Chip(kind, bank, addr, data)` (`kind` `ROM`, `RAM`, `FLASH` or `EEPROM`; a RAM chip carries no
+bytes), `write_crt(cart)` the image (`CrtError`, a `ValueError`, for a damaged one). EXROM and
+GAME are as the header sets them: `0` active (low).
+
+On the native machine (the Python machine raises `NotImplementedError`):
+
+| Call | |
+| --- | --- |
+| `m.attach_cartridge(crt)` | CRT bytes or a `Cartridge` on the expansion port, mapped now; replaces one attached |
+| `m.detach_cartridge()` | the port empty again |
+| `m.cartridge_freeze()` | press the freeze button now (`ValueError` without a cartridge that has one) |
+| `m.cart_state()` | `None` without a cartridge, else a dict below |
+| `m.cart_bank(kind, bank)` | the bytes of bank `bank` of `"roml"` or `"romh"`, or the cartridge's `"ram"` (bank 0) |
+
+`cart_state()`: `hw_type`; `bank` (the bank both windows show) of `banks`; `mode` (`"off"`,
+`"8k"`, `"16k"`, `"ultimax"`) and the `exrom`/`game` line levels behind it (0 low); `enabled`
+(Action Replay: the register still answers; Magic Desk: the ROM is mapped); `ram` (Action
+Replay RAM mapped at ROML and I/O2) and `ram_size`; `freezing` (the freeze button pressed, the
+takeover still to come) and `nmi` (the cartridge holds NMI); `reg` and `ctrl`, the last
+`$DE00` and EasyFlash `$DE02` writes.
+
+The PLA maps the cartridge from the port's LORAM/HIRAM/CHAREN and the lines: 8K puts ROML at
+`$8000-$9FFF` with LORAM and HIRAM; 16K adds ROMH at `$A000-$BFFF` with HIRAM, hides BASIC
+and leaves I/O and the character ROM to HIRAM alone; Ultimax maps RAM at `$0000-$0FFF`, ROML at
+`$8000`, I/O at `$D000` and ROMH at `$E000-$FFFF` whatever the port says, the other pages
+unconnected. Reads map through it at every access, so a register write, which lands on the
+write's own bus cycle, maps the access after it. A write under ROML or ROMH reaches the RAM
+below outside Ultimax; in Ultimax a write to an unconnected page or the ROM goes nowhere, and
+one to ROML reaches only the cartridge's RAM when mapped.
+
+| Type | `hw_type` | Banks and registers |
+| --- | --- | --- |
+| Normal | 0 | 8K, 16K or Ultimax from the header's lines; no registers. A 16 KiB chip at `$8000` is ROML and ROMH; a chip at `$A000`, `$E000` or `$F000` is ROMH; a 4 KiB chip repeats through its 8 KiB window |
+| Action Replay | 1 | 32 KiB as four 8 KiB banks, both windows showing the bank; 8 KiB RAM. `$DE00` (write): bit 0 GAME low, bit 1 EXROM high, bit 2 disables the register until reset or freeze, bits 3-4 the bank, bit 5 the RAM at ROML and I/O2, bit 6 releases NMI; `%xx1xxx10` (RAM, EXROM and GAME high) is taken as 8K. I/O2 reads the RAM's or the bank's last page; writes reach the RAM when mapped. Starts in 8K, bank 0 |
+| Ocean type 1 | 5 | up to 64 banks placed by bank number whatever their load address, both windows showing `$DE00 & $3F`; 16K, 8K for a 512 KiB image |
+| Magic Desk | 19 | up to 128 banks in 8K at `$8000`; `$DE00` bits 0-6 the bank, bit 7 takes the cartridge off (BASIC and RAM back) |
+| EasyFlash | 32 | 64 banks of ROML and of ROMH; `$DE00` (A1 low) the bank (`& $3F`), `$DE02` (A1 high) the mode, the boot jumper set: bit 2 clear: Ultimax, or 16K with bit 1; bit 2 set: bits 1/0 EXROM/GAME active (`$04` off, `$05` Ultimax, `$06` 8K, `$07` 16K). 256 bytes of RAM at `$DF00-$DFFF`. Starts in Ultimax, bank 0 |
+
+Bank numbers above the image's banks wrap modulo its bank count (rounded up to a power of two,
+missing banks reading `$FF`).
+
+**The freezer.** `cartridge_freeze()` holds the NMI line (an edge unless CIA 2 or RESTORE
+already holds it), and re-enables a disabled register. The cartridge counts the three
+consecutive write cycles only an interrupt sequence makes (its pushes) and then maps itself:
+Ultimax, bank 0, RAM at ROML, so the vector fetch reads `$FFFA` from ROMH. It keeps NMI held,
+so neither RESTORE nor CIA 2 can interrupt the handler, until a `$DE00` write with bit 6; the
+handler returns through RAM, as its own register write unmaps the ROM it runs in.
+
+**Watchpoints, stops and state.** A hit's `chip` is `"roml"` or `"romh"` for an access
+reaching the cartridge's windows and `"open"` for an unconnected Ultimax page; I/O1 and I/O2
+are `"io1"`, `"io2"`. `Stop.bank` is the cartridge bank the access reached (a ROML or ROMH
+hit), or the bank the breakpoint's pc lies in; `None` otherwise. `m.pages` is `None` for the
+cartridge's pages. The cartridge's state (registers, lines, the bank, its RAM, NMI held and
+the ROM's hash) is in `clone()` and the digest ([native.md](native.md#digest)); the ROM is
+shared between clones. `reset()` puts the cartridge in its start state, its RAM kept.
+
+**Limits.** Flash and EEPROM writes are not modelled (EasyFlash ROM reads only; writes in
+Ultimax to the ROM go nowhere); the EasyFlash boot jumper is always in its boot position, and
+its `$DE00`/`$DE02` and the Action Replay's `$DE00` read as open bus without changing the
+register. Unconnected Ultimax pages read `$FF` rather than the VIC-II's last fetch, and the
+VIC-II's own Ultimax view (ROMH at `$3000` of each bank) is not modelled. An REU at `$DF00`
+answers I/O2 before the cartridge. The SMC recorder, the copy provenance's `"ram"` view and
+the segment profiler's entry bits key on the port's banking alone, and the jennings device
+leaves the cartridge out.

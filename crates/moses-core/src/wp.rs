@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use jennings_core::device::access_offset;
 use jennings_core::{AddrSet, Cpu};
 
+use crate::cart::{CART, OPEN};
 use crate::machine::Core;
 use crate::prog::peek;
 use crate::smc::{io_target, T_RAM};
@@ -18,22 +19,31 @@ pub const T_BASIC: u8 = 8;
 pub const T_CHARGEN: u8 = 9;
 pub const T_KERNAL: u8 = 10;
 pub const T_PORT: u8 = 11;
-/// The names of the chips a hit reports, indexed by code: `smc.TARGETS` and then the ROMs
-/// and the port.
-pub const CHIPS: [&str; 12] = [
+/// A cartridge's `$8000` window, its `$A000`/`$E000` window, and the pages Ultimax leaves
+/// unconnected.
+pub const T_ROML: u8 = 12;
+pub const T_ROMH: u8 = 13;
+pub const T_OPEN: u8 = 14;
+/// The names of the chips a hit reports, indexed by code: `smc.TARGETS` and then the ROMs,
+/// the port and the cartridge's.
+pub const CHIPS: [&str; 15] = [
     "ram", "vic", "sid", "colour", "cia1", "cia2", "io1", "io2", "basic", "chargen", "kernal",
-    "port",
+    "port", "roml", "romh", "open",
 ];
 
 /// The chip a CPU access of `addr` reaches under `s`'s banking: a write under a ROM reaches
-/// the RAM below it.
+/// the RAM below it, except in Ultimax, where the RAM is not there.
 pub fn chip(s: &Sys, addr: u16, write: bool) -> u8 {
     if addr < 2 {
         return T_PORT;
     }
+    let ultimax = s.cart.as_deref().is_some_and(|c| c.ultimax());
     match s.map[(addr >> 12) as usize] {
         IO => io_target(addr),
-        _ if write => T_RAM,
+        OPEN => T_OPEN,
+        _ if write && !ultimax => T_RAM,
+        CART if addr < 0xA000 => T_ROML,
+        CART => T_ROMH,
         k if k == BASIC as u8 => T_BASIC,
         k if k == CHARGEN as u8 => T_CHARGEN,
         k if k == KERNAL as u8 => T_KERNAL,
@@ -41,6 +51,15 @@ pub fn chip(s: &Sys, addr: u16, write: bool) -> u8 {
             debug_assert_eq!(k, RAM as u8);
             T_RAM
         }
+    }
+}
+
+/// The cartridge bank an access reaching `chip` reached: `None` but through ROML or ROMH.
+pub fn bank(s: &Sys, chip: u8) -> Option<u16> {
+    if chip == T_ROML || chip == T_ROMH {
+        s.cart.as_deref().map(|c| c.bank)
+    } else {
+        None
     }
 }
 
@@ -109,6 +128,8 @@ pub struct Hit {
     pub dummy: bool,
     /// The chip the access reached: an index of [`CHIPS`].
     pub chip: u8,
+    /// The cartridge bank the access reached through ROML or ROMH.
+    pub bank: Option<u16>,
 }
 
 impl Hit {
@@ -342,6 +363,21 @@ impl Watchpoints {
         dummy: bool,
         chip: u8,
     ) {
+        self.now_banked(pc, addr, v, old, cycle, dummy, (chip, None));
+    }
+
+    /// [`Watchpoints::now`] with the cartridge bank reached through ROML or ROMH.
+    #[allow(clippy::too_many_arguments)]
+    pub fn now_banked(
+        &mut self,
+        pc: u16,
+        addr: u16,
+        v: u8,
+        old: Option<u8>,
+        cycle: i64,
+        dummy: bool,
+        (chip, bank): (u8, Option<u16>),
+    ) {
         let targets = self.met(addr, v, old, dummy);
         if !targets.is_empty() {
             self.hits.push_back(Hit {
@@ -353,6 +389,7 @@ impl Watchpoints {
                 cycle,
                 dummy,
                 chip,
+                bank,
             });
         }
     }
@@ -385,6 +422,7 @@ impl Watchpoints {
             cycle,
             dummy: false,
             chip: chip(s, addr, old.is_some()),
+            bank: bank(s, chip(s, addr, old.is_some())),
         });
     }
 }

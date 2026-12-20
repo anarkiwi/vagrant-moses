@@ -3,7 +3,7 @@
 A standalone C64 machine model: the memory map, the `$01`-banked bus and ROMs
 (sidplayfp's ROM-less set, or the real ones fetched and SHA-256 verified into a cache),
 the VIC-II, two CIAs and any number of libresidfp SIDs over a shared two-phase event scheduler, a cycle-exact 6510
-machine matching libsidplayfp, an optional 17xx REU matching VICE, KERNAL file/keyboard traps, the power-on RAM, the
+machine matching libsidplayfp, an optional 17xx REU matching VICE, a datasette reading and writing TAP tapes, KERNAL file/keyboard traps, the power-on RAM, the
 installed-interrupt-vector discovery, the ROM-free IRQ dispatch path, and native
 extraction of files from release media (zip/gzip, d64/d71/d81, t64, p00).
 
@@ -44,6 +44,7 @@ machine.ram[0x1000:0x1000 + len(code)] = code
 machine.run(machine.reset(0x1000) + 985248)              # one PAL second
 machine.set_key(1, 2, True)                              # hold A (PA1/PB2, VICE keyarr order)
 machine.schedule_inputs([(machine.cycle_of(f, 0, 0), "joy", 2, 0x10)])  # fire on port 2 at frame f
+machine.insert_tape(tap_bytes); machine.tape_play()     # a TAP image in the datasette
 fork = machine.clone()                                   # independent, cycle-identical copy
 
 from vagrant_moses import Program, R, run_forks
@@ -69,7 +70,7 @@ vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $lo
 ## Docs
 
 - [The machine model: memory map, bus, ROMs, chips, machine, REU, VICE snapshots, KERNAL (boot, load, typing) and IRQ dispatch](docs/c64.md)
-- [Devices: the libresidfp SID, canonical device state, external inputs and the jennings device](docs/devices.md)
+- [Devices: the libresidfp SID, canonical device state, external inputs, the datasette and TAP images, cartridges, and the jennings device](docs/devices.md)
 - [The native machine: Rust port, hooks, clone, state digest, driver programs and batched forks, the segment profiler, the SMC recorder, native call queue and interrupt frames with budgets, threading, verification](docs/native.md)
 - [SID write order and hard restart: event patterns, the order cover, the settled hard restart](docs/sidorder.md)
 - [1541, 1571 and 1581 drives: Python and Rust API, GCR and MFM tracks, bus lines, run-until-lines, what is modelled, differences from nybulah](docs/drives.md)

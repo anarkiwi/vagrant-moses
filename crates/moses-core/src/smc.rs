@@ -10,7 +10,7 @@
 use crate::calls::Calls;
 use crate::frames::Frames;
 use crate::machine::{IRQ_VECTOR, NMI_VECTOR};
-use crate::sys::{banking, port_read, Sys, IO, RAM};
+use crate::sys::{banking, Sys, IO, RAM};
 use crate::trace::{Scan, Tracer};
 
 /// Writer kinds; [`W_HOST`] marks a byte the host wrote and is never reported.
@@ -277,11 +277,7 @@ pub(crate) fn view(bits: i32, addr: u16) -> u8 {
 /// A byte as the CPU sees it now, without a device read: RAM stands in under I/O.
 pub(crate) fn peek(s: &Sys, addr: u16) -> (u8, u8) {
     if addr < 2 {
-        let v = if addr == 0 {
-            s.port_dir
-        } else {
-            port_read(s.port_dir, s.port_data)
-        };
+        let v = if addr == 0 { s.port_dir } else { s.port_in() };
         return (v, V_IO);
     }
     let k = s.map[(addr >> 12) as usize];

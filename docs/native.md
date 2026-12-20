@@ -111,6 +111,8 @@ them, so a write through a view the caller holds never reaches another machine. 
   boundaries and nothing recorded.
 - Drives on the serial bus are copied with it, each with its disk, and run apart from the
   original's ([drives.md](drives.md)).
+- A tape in the datasette is copied with its position, keys and write log
+  ([devices.md](devices.md#tape)).
 - It is refused with `RuntimeError` while the machine runs (also from its own hooks or
   sink) or while the SMC recorder is armed.
 
@@ -139,7 +141,7 @@ kept relative to it: scheduled events and inputs, the beam's clock, the CIA time
 ICR access windows, the SID bus's time to live. Machines a whole number of frames apart in the
 same state digest equal and run alike; a cycle apart, their beams differ and so do the digests.
 Left out as well: the ROMs and the SID devices' objects (machines compared share them), the
-event log, the write logs, hooks, watches, watchpoints, the recorder and profiler, and the driver's parked
+event log, the write logs (the tape's too), hooks, watches, watchpoints, the recorder and profiler, and the driver's parked
 flag (`Program` state, not the machine's).
 
 The layout, version 1, all little-endian (`bool` one byte):
@@ -159,6 +161,11 @@ The layout, version 1, all little-endian (`bool` one byte):
 | padding | zeros to a multiple of 16 bytes |
 | memories | the REU's RAM (if any), the colour RAM (1 KiB), the RAM (64 KiB) |
 | serial bus | only with a drive attached, below; zero-padded to a multiple of 16 bytes |
+| cartridge | only with a cartridge attached: `CART`, `hw_type u16`, the ROM's hash `u128`, `bank u16`, `reg ctrl u8`, `exrom game ram enabled freezing bool` (lines asserted), RAM length `u32` and bytes, NMI held `bool`; zero-padded to a multiple of 16 bytes |
+| tape | only with a tape inserted: `TAPE`, the pulses' hash `u128` (`digest_bytes` of them as `u32` each), their count and the position `u64`, the cycles of motion to the next edge `i64` (0 past the last), `motor write bool`, the key `u8` (stop 0, play 1, record 2); zero-padded to a multiple of 16 bytes |
+
+The optional blocks after the memories come in this order, each only when present: the
+serial bus, the cartridge (tagged `CART`), the tape (tagged `TAPE`).
 
 A chip's events are listed as `(index, trigger - now)` in firing order, padded with `(0xFF, 0)`
 to one slot each (`sched::put_relative`). Event ids: VIC-II 0, badline 1, raster edge 2, IRQ
@@ -213,7 +220,7 @@ once-per-frame pc makes `FRAMES` a frame counter). `max_ops` caps the ops execut
 | `STEP n` (`step`) | run `n` decodes on: `n` instructions (an interrupt entry is not one; its handler's first instruction is) |
 | `LD r addr [idx]` (`ld`) | `r` = the byte at `addr + idx` (16-bit wrap) as the CPU sees it under the live banking, with no side effect; the I/O page as `LDIO` |
 | `LDR r addr [idx]` (`ldr`) | `r` = the RAM byte, whatever the banking |
-| `LDIO r addr [idx]` (`ldio`) | `r` = the I/O register as a CPU read now would return it, whatever the banking, read on copies of the chip, scheduler and interrupt lines so nothing changes: VIC-II `$D000-$D3FF`, colour RAM `$D800-$DBFF`, CIAs `$DC00-$DDFF` |
+| `LDIO r addr [idx]` (`ldio`) | `r` = the I/O register as a CPU read now would return it, whatever the banking, read on copies of the chip, scheduler and interrupt lines so nothing changes: VIC-II `$D000-$D3FF`, colour RAM `$D800-$DBFF`, CIAs `$DC00-$DDFF`, the I/O1/I/O2 bytes a cartridge drives |
 | `MOV`/`LDI` `ADD SUB AND OR XOR SHL SHR` `d s` | `d = s`, `d op s` mod 2^32 (shifts by `s & 31`) |
 | `ADD8 SUB8 d s` | `(d ± s) & 0xFF` |
 | `CYC lo [hi]` (`cyc`) | `hi` = the cycle's high 32 bits, then `lo` = its low 32 bits |
@@ -434,8 +441,10 @@ m.clear_breakpoint(b)
   set, `target` the first of them, `cycle` the cycle of the access's own bus cycle, `dummy`
   as above, `write` whether the access was a write, and `chip` what it reached as the banking
   resolved it then: a name of `smc.TARGETS` (`"ram"`, `"vic"`, `"sid"`, `"colour"`, `"cia1"`,
-  `"cia2"`, `"io1"`, `"io2"`), `"basic"`, `"chargen"` or `"kernal"` for a read of a ROM, or
-  `"port"` for `$00`/`$01`. A write under a ROM reaches `"ram"`. An access meeting several
+  `"cia2"`, `"io1"`, `"io2"`), `"basic"`, `"chargen"` or `"kernal"` for a read of a ROM,
+  `"port"` for `$00`/`$01`, or a cartridge's `"roml"`, `"romh"` or `"open"`
+  ([devices.md](devices.md#cartridges)), with its `bank`. A write under a ROM reaches `"ram"`
+  (but in Ultimax). An access meeting several
   watchpoints hits once, for all of them.
 - The run stops at the **next decode after the access**, the instruction boundary every hook
   stop uses: the accessing instruction completes (all its writes included) and the next is

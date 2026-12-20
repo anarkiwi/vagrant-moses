@@ -652,6 +652,7 @@ fn hits_stop_at_the_next_instruction_in_order_with_a_breakpoint_owed_behind() {
             cycle,
             dummy: false,
             chip: 0,
+            bank: None,
         }))
     };
     assert_eq!(stop(&mut d, 1000), (hit(8, 0x41, None), 0x0305, 11));

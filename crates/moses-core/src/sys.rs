@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use jennings_core::Bus;
 
+use crate::cart::{self, Cart, CART};
 use crate::cia::Cia;
 use crate::copies::Copies;
 use crate::inputs::Inputs;
@@ -14,6 +15,7 @@ use crate::sched::{Sched, E_BADLINE, E_CLEAR_INT, E_EDGE, E_VIC, PHI1};
 use crate::seg::{Segs, END_IO};
 use crate::sid::SidShared;
 use crate::smc::Recorder;
+use crate::tape::{Tape, SENSE};
 use crate::trace::Tracer;
 use crate::vic::Vic;
 use crate::wp::{self, Watchpoints};
@@ -23,6 +25,8 @@ pub const RAM: usize = 0;
 pub const BASIC: usize = 1;
 pub const CHARGEN: usize = 2;
 pub const KERNAL: usize = 3;
+/// The images of [`Sys::rom`] past the ROMs: the cartridge's windows and the open bus.
+const CART_IMAGE: usize = CART as usize - 1;
 const SID_BASE: u16 = 0xD400;
 const SID_LAST: u16 = 0xD7FF;
 const LORAM: u8 = 1;
@@ -111,8 +115,10 @@ pub struct Sys {
     pub cia: [Cia; 2],
     pub ln: Lines,
     pub ram: Box<[u8; 0x10000]>,
-    /// BASIC, CHARGEN and KERNAL, shared between forks until one is written (see [`Sys::rom_mut`]).
-    pub rom: [Arc<[u8; 0x10000]>; 3],
+    /// BASIC, CHARGEN and KERNAL, then the cartridge's windows ([`cart::CART`]) and the
+    /// unconnected Ultimax pages ([`cart::OPEN`]), shared between forks until one is written
+    /// (see [`Sys::rom_mut`]).
+    pub rom: [Arc<[u8; 0x10000]>; 5],
     /// A ROM's memory was handed out mutably: forks copy the ROMs instead of sharing them.
     pub rom_pinned: bool,
     pub map: [u8; 16],
@@ -147,6 +153,10 @@ pub struct Sys {
     pub wp: Option<Box<Watchpoints>>,
     /// The copy provenance recorder, when armed.
     pub cp: Option<Box<Copies>>,
+    /// The datasette, once a tape is inserted.
+    pub tape: Option<Box<Tape>>,
+    /// The cartridge on the expansion port, if any.
+    pub cart: Option<Box<Cart>>,
 }
 
 impl Sys {
@@ -184,6 +194,8 @@ impl Sys {
             iec: _,
             wp: _,
             cp,
+            tape,
+            cart,
         } = self;
         if rec.is_some() {
             return None;
@@ -237,10 +249,12 @@ impl Sys {
             iec: None,
             wp: None,
             cp: cp.clone(),
+            tape: tape.clone(),
+            cart: cart.clone(),
         })
     }
 
-    /// Image `k` of the map: RAM or a ROM.
+    /// Image `k` of the map (not [`IO`]): RAM, a ROM or the cartridge's.
     #[inline(always)]
     pub fn image(&self, k: u8) -> &[u8; 0x10000] {
         if k == RAM as u8 {
@@ -248,6 +262,12 @@ impl Sys {
         } else {
             &self.rom[k as usize - 1]
         }
+    }
+
+    /// The images past the ROMs with nothing mapped: every byte `$FF`, one copy shared.
+    pub fn blank() -> Arc<[u8; 0x10000]> {
+        static BLANK: std::sync::OnceLock<Arc<[u8; 0x10000]>> = std::sync::OnceLock::new();
+        Arc::clone(BLANK.get_or_init(|| Arc::new([0xFF; 0x10000])))
     }
 
     /// ROM `k` (1-3) for writing: unshared first, and pinned so forks copy it.
@@ -262,14 +282,59 @@ impl Sys {
             return;
         }
         self.bits = bits;
-        let (basic, kernal, chars, io) = banking(bits as u8);
-        self.io = io;
-        let pick = |on: bool, rom: usize| if on { rom as u8 } else { RAM as u8 };
-        self.map[0xA] = pick(basic, BASIC);
-        self.map[0xB] = self.map[0xA];
-        self.map[0xD] = if io { IO } else { pick(chars, CHARGEN) };
-        self.map[0xE] = pick(kernal, KERNAL);
-        self.map[0xF] = self.map[0xE];
+        let (exrom, game) = self.cart.as_deref().map_or((false, false), Cart::lines);
+        self.map = cart::pla(bits as u8, exrom, game);
+        self.io = self.map[0xD] == IO;
+    }
+
+    /// The cartridge changed what it maps: the PLA maps afresh and the cartridge's image
+    /// holds its windows.
+    pub fn cart_changed(&mut self) {
+        self.bits = -1;
+        self.remap();
+        if let Some(c) = self.cart.as_deref() {
+            c.fill(Arc::make_mut(&mut self.rom[CART_IMAGE]));
+        }
+    }
+
+    /// The cartridge's answer to a read of I/O1 or I/O2 `addr`, if it drives one.
+    #[cold]
+    #[inline(never)]
+    fn cart_io_read(&self, addr: u16) -> Option<u8> {
+        self.cart.as_deref()?.io_read(addr)
+    }
+
+    /// A write of I/O1 or I/O2 `addr` the cartridge decodes: true when it took it.
+    #[cold]
+    #[inline(never)]
+    fn cart_io_write(&mut self, addr: u16, value: u8) -> bool {
+        let Some(c) = self.cart.as_deref_mut() else {
+            return false;
+        };
+        let (decoded, changed, release) = c.io_write(addr, value);
+        let ram = c.ram_on && addr >> 8 == 0xDF && c.hw == cart::ACTION_REPLAY;
+        if release {
+            self.ln.cart_nmi(false, self.sched.time(PHI1));
+        }
+        if changed {
+            self.cart_changed();
+        } else if decoded && ram {
+            Arc::make_mut(&mut self.rom[CART_IMAGE])[0x9F00 | (addr & 0xFF) as usize] = value;
+        }
+        decoded
+    }
+
+    /// A CPU write to a cartridge page (map kind `k`): whether the RAM below takes it too.
+    #[cold]
+    #[inline(never)]
+    fn cart_store(&mut self, k: u8, addr: u16, value: u8) -> bool {
+        let Some(c) = self.cart.as_deref_mut() else {
+            return true;
+        };
+        if k == CART && addr < 0xA000 && c.store(addr, value) {
+            Arc::make_mut(&mut self.rom[CART_IMAGE])[addr as usize] = value;
+        }
+        !c.ultimax()
     }
 
     /// Hand the events the chips buffered to the sink, in order.
@@ -373,6 +438,11 @@ impl Sys {
             v
         } else if page < 0xD4 {
             self.vic.read(addr, &mut self.sched, &mut self.ln)
+        } else if let Some(v) = (page >= 0xDE && self.cart.is_some())
+            .then(|| self.cart_io_read(addr))
+            .flatten()
+        {
+            v
         } else if !(0xD8..0xDE).contains(&page) {
             let (cycle, reg) = (self.sched.time(PHI1), (addr & 0x1F) as u8);
             match Self::sid(&self.sids, addr) {
@@ -429,6 +499,7 @@ impl Sys {
             }
         } else if page < 0xD4 {
             self.vic.write(addr, value, &mut self.sched, &mut self.ln);
+        } else if page >= 0xDE && self.cart.is_some() && self.cart_io_write(addr, value) {
         } else if !(0xD8..0xDE).contains(&page) {
             let (cycle, reg) = (self.sched.time(PHI1), (addr & 0x1F) as u8);
             match Self::sid(&self.sids, addr) {
@@ -503,7 +574,7 @@ impl Sys {
         } else {
             self.seg_cut::<H>(END_IO);
             if addr != 0 {
-                port_read(self.port_dir, self.port_data)
+                self.port_in()
             } else {
                 self.port_dir
             }
@@ -548,9 +619,15 @@ impl Sys {
     /// A write as the CPU makes it: I/O writes queue until a write cycle.
     #[inline(always)]
     pub fn wr(&mut self, addr: u16, value: u8) {
-        if self.io_mapped(addr) {
-            self.pending.push_back((addr, value));
-            return;
+        let k = self.map[(addr >> 12) as usize];
+        if k >= CART {
+            if k == IO {
+                self.pending.push_back((addr, value));
+                return;
+            }
+            if !self.cart_store(k, addr, value) {
+                return;
+            }
         }
         let mut value = value;
         if addr == 0xFF00 && self.reu.as_ref().is_some_and(|r| r.armed) {
@@ -568,6 +645,31 @@ impl Sys {
             }
             self.remap();
             self.port_dirty = true;
+            if let Some(tape) = self.tape.as_deref_mut() {
+                let t = (self.sched.now >> 1) + 1 + self.rmw as i64;
+                tape.port(self.port_dir, self.port_data, t, &mut self.inputs);
+            }
+        }
+    }
+
+    /// `$01` as the CPU reads it: [`port_read`], the cassette sense low while a key is held.
+    pub fn port_in(&self) -> u8 {
+        let v = port_read(self.port_dir, self.port_data);
+        match &self.tape {
+            Some(t) if t.button != crate::tape::Button::Stop && self.port_dir & SENSE == 0 => {
+                v & !SENSE
+            }
+            _ => v,
+        }
+    }
+
+    /// The tape's edge due at cycle `t` passes the head, falling on FLAG while playing.
+    #[cold]
+    pub fn tape_edge(&mut self, t: i64) {
+        if let Some(tape) = self.tape.as_deref_mut() {
+            if tape.edge(t, &mut self.inputs) {
+                self.cia[0].flag(&mut self.sched, &mut self.ln);
+            }
         }
     }
 }
