@@ -90,12 +90,14 @@ class Frame:
     def intervals(self):
         """Scanline rectangles sharing a display role, base address and extent."""
         for name, (bases, size) in self.regions.items():
+            sizes = np.broadcast_to(size, bases.shape)
+            layout = np.where(bases < 0, -1, (bases << 16) | sizes)
             rows = np.r_[
-                0, np.flatnonzero(np.any(bases[1:] != bases[:-1], axis=1)) + 1, 200
+                0, np.flatnonzero(np.any(layout[1:] != layout[:-1], axis=1)) + 1, 200
             ]
             for y, end in zip(rows, rows[1:]):
                 row = bases[y]
-                cols = np.r_[0, np.flatnonzero(np.diff(row)) + 1, 320]
+                cols = np.r_[0, np.flatnonzero(np.diff(layout[y])) + 1, 320]
                 for x, right in zip(cols, cols[1:]):
                     if row[x] >= 0:
                         addr = int(row[x])
@@ -103,11 +105,7 @@ class Frame:
                         yield dict(
                             role=name,
                             base=addr,
-                            size=(
-                                (3904 if rom else 4096)
-                                if name == "bitmap" and addr & 0x6000 == 0
-                                else size
-                            ),
+                            size=int(sizes[y, x]),
                             device="chargen" if rom else "ram",
                             first_line=int(y + 51),
                             last_line=int(end + 50),
@@ -179,10 +177,13 @@ def _graphics(r, clock):
     bitmap_rom = (font & 0x6000 == 0) & (offset >= 4096)
     regions = {
         "screen": (np.where(active, screen, -1), 1000),
-        "charset": (np.where(active & ~bitmap, font, -1), 2048),
+        "charset": (
+            np.where(active & ~bitmap, font, -1),
+            np.where(extended, 512, 2048),
+        ),
         "bitmap": (
             np.where(active & bitmap, font + np.where(bitmap_rom, 4096, 0), -1),
-            8000,
+            np.where(font & 0x6000 == 0, np.where(bitmap_rom, 3904, 4096), 8000),
         ),
     }
     return Frame(r, pixels.astype(np.uint8), sources, regions), foreground, border

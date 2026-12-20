@@ -206,3 +206,23 @@ def test_multicolour_and_disabled():
     blank = run(" LDA #$00\n STA $D011\n")
     assert not list(blank.intervals())
     assert np.all(blank.pixels == 2)
+
+
+def test_extended_character_extent_and_colour():
+    m, _, _ = fixture(" LDA #$5B\n STA $D011\n LDA #$03\n STA $D024\n")
+    m.ram[0x400] = 0xC1
+    f = render(capture(m))
+    assert f.pixels[0, :3].tolist() == [1, 3, 3]
+    assert f.pixel(0, 0)["sources"]["charset"]["address"] == 0x2008
+    assert [r["size"] for r in f.intervals() if r["role"] == "charset"] == [512]
+
+
+def test_bitmap_rom_interval():
+    f = run(" LDA #$3B\n STA $D011\n LDA #$10\n STA $D018\n")
+    spans = [r for r in f.intervals() if r["role"] == "bitmap"]
+    assert {(r["device"], r["base"], r["size"]) for r in spans} == {
+        ("ram", 0, 4096),
+        ("chargen", 4096, 3904),
+    }
+    assert f.pixel(255, 96)["sources"]["bitmap"]["device"] == "ram"
+    assert f.pixel(256, 96)["sources"]["bitmap"]["device"] == "chargen"
