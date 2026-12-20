@@ -2156,6 +2156,7 @@ impl DriveCore<'_> {
         // SAFETY: as above; the faults do not change during the run.
         let mut hooks = FaultHooks(unsafe { &(*st).faults });
         let mut bus = mem.bus(&mut hooks);
+        debug_assert!(!d.machine.steals());
         let mut dev = DevBus::new(&mut bus, &mut d.machine);
         let cpu = &mut d.cpu;
         let mut smc = d.smc.as_deref_mut();
@@ -2192,12 +2193,10 @@ impl DriveCore<'_> {
                 if d.goal.is_some_and(|g| at.0 >= g.cycle) {
                     d.goal = None;
                     if stop.is_none() {
-                        // SAFETY: between instructions nothing else holds the state.
-                        let last = unsafe { (*st).pc };
                         stop = Some(WpStop::Step {
                             pc: at.1,
                             cycle: at.0 as i64,
-                            entered: watch::entered(cpu, last, d.entered, &probe),
+                            entered: d.entered,
                         });
                     }
                 }
@@ -2227,16 +2226,19 @@ impl DriveCore<'_> {
                 .map(|s| smc_decode(s, mem, unsafe { &*st }, cpu));
             // SAFETY: between instructions nothing else holds the state.
             unsafe { (*st).pc = cpu.pc as i64 };
-            if WATCH {
+            let cycles = if WATCH {
                 cpu.step(&mut watch::WatchBus {
                     inner: &mut dev,
                     w: wp,
                     cpu: std::ptr::null(),
                     probe,
-                });
+                })
             } else {
-                cpu.step(&mut dev);
-            }
+                cpu.step(&mut dev)
+            };
+            // Jennings leaves op zero for BRK and hardware entry. With no bus
+            // steals BRK takes seven cycles, IRQ/NMI adds seven to an opcode.
+            d.entered = cpu.op == 0 && cycles > 7;
             if let (Some(op), Some(s)) = (op, smc.as_deref_mut()) {
                 smc_entered(s, op, cpu);
             }
@@ -2249,7 +2251,6 @@ impl DriveCore<'_> {
         }
         // SAFETY: the run is over.
         unsafe {
-            d.entered = watch::entered(cpu, (*st).pc, d.entered, &probe);
             (*st).pc = -1;
             (*st).wp = std::ptr::null_mut();
             (*st).flush(cpu.cycles.saturating_sub(1));
