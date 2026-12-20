@@ -27,6 +27,7 @@ use moses_core::prog::{self, Alu, Cond, Op, Prog, Src, STATUSES};
 use moses_core::reu::{geometry, REGS, SIZES};
 use moses_core::seg::{Segs, EARLY, ENDS, MAX_CAP};
 use moses_core::smc::{Budget, STOPS, STOP_JAM, STOP_NONE};
+use moses_core::tape::Button;
 use moses_core::trace::{Facts, Scan, Tracer};
 use moses_core::wp::{self, Stop, Watchpoint, Watchpoints, CHIPS};
 use moses_core::{
@@ -1082,6 +1083,9 @@ impl Machine {
             .map(|&(cycle, input)| match input {
                 Input::Key { row, col, down } => (cycle, "key", row, col, down).into_pyobject(py),
                 Input::Joy { port, bits } => (cycle, "joy", port, bits).into_pyobject(py),
+                Input::Freeze => (cycle, "freeze").into_pyobject(py),
+                Input::Tape(button) => (cycle, "tape", tape::name(button)).into_pyobject(py),
+                Input::Seek(pulse) => (cycle, "tape", "seek", pulse).into_pyobject(py),
                 Input::Restore(down) => (cycle, "restore", down).into_pyobject(py),
             })
             .collect()
@@ -1107,7 +1111,18 @@ impl Machine {
                     port: ev.get_item(2)?.extract()?,
                     bits: ev.get_item(3)?.extract()?,
                 },
-                _ => Input::Restore(ev.get_item(2)?.extract()?),
+                "restore" => Input::Restore(ev.get_item(2)?.extract()?),
+                "freeze" => Input::Freeze,
+                "tape" => match ev.get_item(2)?.extract::<String>()?.as_str() {
+                    "play" => Input::Tape(Button::Play),
+                    "record" => Input::Tape(Button::Record),
+                    "stop" => Input::Tape(Button::Stop),
+                    "rewind" => Input::Tape(Button::Rewind),
+                    "forward" => Input::Tape(Button::Forward),
+                    "seek" => Input::Seek(ev.get_item(3)?.extract()?),
+                    _ => return Err(PyValueError::new_err("unknown tape control")),
+                },
+                _ => return Err(PyValueError::new_err("unknown input kind")),
             };
             parsed.push((cycle, input));
         }

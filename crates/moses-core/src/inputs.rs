@@ -1,4 +1,4 @@
-//! Host inputs on a schedule: keys, joysticks and RESTORE, each applied at the start of its
+//! Host inputs on a schedule: keys, joysticks, RESTORE and media controls, each applied at the start of its
 //! cycle, before the chips clock it.
 
 use std::collections::VecDeque;
@@ -7,11 +7,21 @@ use std::collections::VecDeque;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
     /// Hold (`down`) or release the key at PA line `row`, PB line `col`.
-    Key { row: u8, col: u8, down: bool },
+    Key {
+        row: u8,
+        col: u8,
+        down: bool,
+    },
     /// Joystick `port` (1 or 2) holds `bits` (bit 0 up, 1 down, 2 left, 3 right, 4 fire).
-    Joy { port: u8, bits: u8 },
+    Joy {
+        port: u8,
+        bits: u8,
+    },
     /// Hold or release RESTORE.
     Restore(bool),
+    Freeze,
+    Tape(crate::tape::Button),
+    Seek(usize),
 }
 
 /// Pending inputs in cycle order; inputs of one cycle in the order they were scheduled.
