@@ -487,3 +487,10 @@ VIC-II's own Ultimax view (ROMH at `$3000` of each bank) is not modelled. An REU
 answers I/O2 before the cartridge. The SMC recorder, the copy provenance's `"ram"` view and
 the segment profiler's entry bits key on the port's banking alone, and the jennings device
 leaves the cartridge out.
+
+### Named keyboard chords
+
+`machine.schedule_inputs(inputs.chord_events(["SHIFT", "A"], start, hold))`
+holds both keys for `hold` cycles beginning at cycle `start`.
+Key names, aliases and the unshifted and shifted PETSCII codes come from
+`vice_driver.keys.MATRIX`. RESTORE is a separate input line.

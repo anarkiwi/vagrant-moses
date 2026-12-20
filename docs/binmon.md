@@ -25,6 +25,10 @@ with BinMon(auto_resume=False) as client:
     client.quit()
 ```
 
+## Screen snapshots
+
+Use `vice_driver.screen.parse_screen_response(client.screen_get())` for the current VIC bank, screen codes, colour RAM, character glyphs and bitmap address. SCREEN_GET reads the current registers and memory without executing the CPU. It does not capture mid-frame changes.
+
 ## Session
 
 `serve(machine, host="127.0.0.1", port=6502, *, history=65535, ready=None)`

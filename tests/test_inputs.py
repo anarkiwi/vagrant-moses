@@ -349,3 +349,17 @@ def test_seed_beam_rebases_the_frames(ntsc):
     machine.run(now + 1)
     assert machine.io_read(0xD012) == 100 and machine.vic.line_cycle == 20
     assert machine.beam(now) == (frame, line, line_cycle)
+
+
+def test_named_chords():
+    """Aliases of a held key generate a single press and release."""
+    assert vi.chord_events(["SHIFT", "LSHIFT", "A"], 12, 4) == [
+        (12, "key", 1, 7, True),
+        (12, "key", 1, 2, True),
+        (16, "key", 1, 7, False),
+        (16, "key", 1, 2, False),
+    ]
+    with pytest.raises(KeyError):
+        vi.chord_events(["no such key"], 0, 1)
+    with pytest.raises(ValueError):
+        vi.chord_events([], 0, 1)
