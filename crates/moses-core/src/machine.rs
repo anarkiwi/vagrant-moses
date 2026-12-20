@@ -232,6 +232,7 @@ impl Core {
             io: false,
             pending: VecDeque::new(),
             last_read: 0,
+            last_load: -1,
             seed: 3686734,
             sids: cfg.sids,
             events: Vec::new(),
@@ -376,6 +377,7 @@ impl Core {
         self.s.sched.now = cycle << 1 | PHI2;
         self.s.flush(h);
         self.t = cycle;
+        self.s.last_load = -1;
         if let Some(c) = self.s.cart.as_deref_mut() {
             c.reset();
             self.s.ln.nmi_cart = false;

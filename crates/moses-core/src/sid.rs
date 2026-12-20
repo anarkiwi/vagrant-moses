@@ -25,6 +25,7 @@ pub fn readable(reg: u8) -> bool {
 pub struct SidState {
     ttl_model: i64,
     pub writes: Vec<Write>,
+    pub sources: Option<Vec<i32>>,
     pub pcs: Option<Vec<i32>>,
     pub rows: Vec<Write>,
     /// Whether `rows` is kept.
@@ -43,6 +44,7 @@ impl SidState {
             ttl_model: if is_8580 { BUS_TTL_8580 } else { BUS_TTL_6581 },
             writes: Vec::new(),
             pcs: None,
+            sources: None,
             rows: Vec::new(),
             keep_rows: true,
             last: [0; REGS],
@@ -86,10 +88,20 @@ impl SidState {
         self.writes.clear();
         if let Some(pcs) = &mut self.pcs {
             pcs.clear();
+            if let Some(sources) = &mut self.sources {
+                sources.clear();
+            }
         }
     }
 
     pub fn write_at(&mut self, cycle: i64, reg: u8, value: u8, pc: i32) {
+        self.write_from(cycle, reg, value, pc, -1)
+    }
+
+    pub fn write_from(&mut self, cycle: i64, reg: u8, value: u8, pc: i32, source: i32) {
+        if let Some(sources) = &mut self.sources {
+            sources.push(source);
+        }
         if let Some(pcs) = &mut self.pcs {
             pcs.push(pc);
         }
@@ -157,6 +169,7 @@ impl SidState {
             ttl_model: self.ttl_model,
             writes: Vec::new(),
             rows: Vec::new(),
+            sources: self.sources.as_ref().map(|_| Vec::new()),
             pcs: self.pcs.as_ref().map(|_| Vec::new()),
             keep_rows: self.keep_rows,
             last: self.last,
