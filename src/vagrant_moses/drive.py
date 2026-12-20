@@ -86,6 +86,28 @@ def check_media(rpm, index_fraction, wander=(0.0, 1.0)) -> None:
         raise ValueError(f"an index fraction of {frac}")
 
 
+def log_bytes(log):
+    """``(bytes, times)`` of the byte-ready events in a ``mech`` trace."""
+    events = log[log["kind"] == MECH_BYTE]
+    return bytes(events["value"].astype(np.uint8)), events["t0"].copy()
+
+
+def true_syncs(log, data):
+    """``(positions, runs)`` of the logged syncs inside a capture of ``data``.
+
+    The capture must be one contiguous run of the latched bytes.
+    """
+    stream, times = log_bytes(log)
+    first = stream.find(bytes(data))
+    if first < 0:
+        raise ValueError("capture is not a contiguous run of latched bytes")
+    syncs = log[log["kind"] == MECH_SYNC]
+    pos = np.searchsorted(times, syncs["t1"]) - first
+    runs = syncs["value"].astype(np.int64)
+    keep = (pos > 0) & (pos < len(data))
+    return pos[keep], runs[keep]
+
+
 def _cells(a) -> np.ndarray:
     return np.ascontiguousarray(np.asarray(a, np.uint8) != 0, np.uint8)
 
@@ -815,6 +837,8 @@ __all__ = [
     "MECH_BYTE",
     "MECH_DTYPE",
     "MECH_SYNC",
+    "log_bytes",
+    "true_syncs",
     "WATCHED",
     "WdView",
     "line_mask",

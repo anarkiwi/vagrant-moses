@@ -79,7 +79,7 @@ def _viterbi(valid, offsets, slots, params):  # pragma: no cover
             continue
         back = np.zeros((n, 2 * PHASES), np.int8)
         cur = np.full(2 * PHASES, -np.inf)
-        cur[0] = -params[0] if valid[offsets[s]] else -np.inf
+        cur[0] = params[2] - params[0] if valid[offsets[s]] else -np.inf
         cur[PHASES] = params[1]
         for t in range(1, n):
             at = offsets[s] + PHASES * t
@@ -99,12 +99,13 @@ def _estimate(states, grid, first):
     ``beta`` burst persistence; each count carries a uniform prior.
     """
     burst = states >= PHASES
-    enter = burst & (first | ~np.roll(burst, 1))
+    # Each stream starts from a clean phase-zero predecessor.
+    from_burst = ~first & np.roll(burst, 1)
     clean = ~burst
     off = grid[clean].sum() - grid[clean, states[clean]].sum()
     rho = (off + 1) / ((PHASES - 1) * clean.sum() + 2)
-    tau = (enter.sum() + 1) / (clean.sum() + 2)
-    beta = (burst.sum() - enter.sum() + 1) / (burst.sum() + 2)
+    tau = ((burst & ~from_burst).sum() + 1) / ((~from_burst).sum() + 2)
+    beta = ((burst & from_burst).sum() + 1) / (from_burst.sum() + 2)
     return np.log([rho, tau, 1 - tau, beta, (1 - beta) / PHASES])
 
 

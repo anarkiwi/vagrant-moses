@@ -2373,7 +2373,7 @@ impl Machine {
 
     /// Drive `unit`'s WD1772 registers and counters (a 1581's), by name.
     fn drive_wd<'py>(&self, py: Python<'py>, unit: u8) -> PyResult<Bound<'py, PyDict>> {
-        drive::wd_stats(py, self.attached(unit)?)
+        drive::wd_stats(PyDict::new(py), self.attached(unit)?)
     }
 
     /// Arm drive `unit`'s smc trace by per-opcode `table` (256 little-endian `u16`, as

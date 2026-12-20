@@ -342,6 +342,21 @@ from nybulah's corpus survey. The bounds are `sync_short`, `sync_long`,
 `ratio_short`, `ratio_long`, `bad_span`, `similar`, `multipass`, `gap_share`,
 `{header,data}_gap_{short,long}` and `fill_classes`.
 
+## Corpus surveys and repeated reads
+
+`corpus.scan(root, out, workers=None, limit=None)` lists GCR images once, including
+nested zip members. Use one output directory per input snapshot. Running it again
+skips recorded items, including failures. Each part is written by atomic rename.
+`corpus.load_survey(out)` combines the parts and adjusts image and track indices.
+`corpus_stats.summarise(data)` reports distinct images, read failures, error
+classes, clean-track thresholds and agreement between paired NIB and G64 images.
+
+`mfmcap.compare_revolutions(tracks)` accepts decoded revolutions of one physical
+track in read order. It returns sector agreement and half-open payload byte spans
+that differ from the most frequent byte at each offset. Ties use the first read.
+Repeated sector IDs are paired in rotational order. Only complete payloads of the
+largest observed size for that ID and copy participate in byte comparisons.
+
 ## nybulah names
 
 Each module keeps nybulah's names and signatures; switching is an import change.
@@ -381,11 +396,5 @@ KryoFlux streams; D81 and IMD raise `ValueError` (they load with `mfmcap.load_di
 (`from_nibbler`, `load_captures`) stay in nybulah. `image.track_zone` (a G64 track's
 density) is not `p64.track_zone`.
 
-Left in nybulah: the corpus survey (`survey.survey_image`, the corpus scan and its
-parts, `Survey`) and statistics (`scenarios.thresholds`, `summarise`, `prevalence` and
-the rest); the renderers (`viz`, `fluxviz`); `analysis.{pattern,fluxview,fluxsynth,
-synth,mfmmap}`; `formats.image.from_nibbler`, `load_captures` and `CAPTURE_PATTERN`
-(its nibbler records), `assemble`; the rest of `analysis.flux`; and from `analysis.mfm`
-the drive-side parts (`decode_reads`, `status_error`, the `ST_*` bits, `rle`/`unrle`,
-`wd_write_track`, `wd_write_sector`, `plan_track`, `TrackPlan`, `compare_revolutions`,
-`runs`, `read_track_view`, `false_syncs`).
+Nybulah handles hardware capture records, drive-side WD177x operations, disk assembly,
+visualisation and the survey CLI with its optional hardware reference.
