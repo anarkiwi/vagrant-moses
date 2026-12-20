@@ -24,6 +24,9 @@ pub const REGS: u8 = 0x0B;
 
 /// The C64 side of a transfer, as `$01` maps it.
 pub trait Port {
+    fn dma_cycle(&self) -> i64 {
+        0
+    }
     fn dma_read(&mut self, addr: u16) -> u8;
     fn dma_write(&mut self, addr: u16, value: u8);
 }
@@ -55,8 +58,19 @@ fn all(reg: u8, bit: u8) -> bool {
     reg & (INT_ENABLE | bit) == INT_ENABLE | bit
 }
 
+/// Cycle, operation, C64 address, expansion address, bus direction and byte.
+pub type Transfer = (i64, u8, u16, u32, bool, u8);
+
+#[derive(Clone)]
+struct Log {
+    limit: usize,
+    rows: Vec<Transfer>,
+    dropped: usize,
+}
+
 #[derive(Clone)]
 pub struct Reu {
+    log: Option<Box<Log>>,
     pub size_kb: u32,
     pub ram: Vec<u8>,
     wrap: u32,
@@ -105,6 +119,7 @@ impl Reu {
     pub fn new(size_kb: u32) -> Option<Reu> {
         let (wrap, dram_wrap, store_mask, bank_unused, preset) = geometry(size_kb)?;
         let mut r = Reu {
+            log: None,
             size_kb,
             ram: vec![0; (size_kb as usize) << 10],
             wrap,
@@ -303,6 +318,46 @@ impl Reu {
         }
     }
 
+    /// Start a bounded transfer log, or stop recording at zero.
+    pub fn trace(&mut self, limit: usize) {
+        self.log = (limit > 0).then(|| {
+            Box::new(Log {
+                limit,
+                rows: Vec::new(),
+                dropped: 0,
+            })
+        });
+    }
+
+    pub fn take(&mut self) -> (Vec<Transfer>, usize) {
+        self.log
+            .as_mut()
+            .map(|log| {
+                (
+                    std::mem::take(&mut log.rows),
+                    std::mem::take(&mut log.dropped),
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    fn observe<P: Port>(&mut self, port: &P, write: bool, value: u8) {
+        if let Some(log) = &mut self.log {
+            if log.rows.len() == log.limit {
+                log.dropped += 1;
+            } else {
+                log.rows.push((
+                    port.dma_cycle(),
+                    self.kind,
+                    self.host,
+                    self.raddr & (self.dram_wrap - 1),
+                    write,
+                    value,
+                ));
+            }
+        }
+    }
+
     fn advance(&mut self) {
         self.host = self.host.wrapping_add(self.hstep);
         let nxt = (self.raddr & 0x7FFFF) + self.rstep;
@@ -365,6 +420,7 @@ impl Reu {
         match self.kind {
             TO_REU => {
                 self.value = port.dma_read(self.host);
+                self.observe(port, false, self.value);
                 self.store(self.raddr, self.value);
                 self.advance();
             }
@@ -372,23 +428,28 @@ impl Reu {
                 let value = self.load(self.raddr);
                 self.latch = value;
                 port.dma_write(self.host, value);
+                self.observe(port, true, value);
                 self.advance();
                 self.after_write = true;
             }
             SWAP if !self.phase => {
                 self.rv = self.load(self.raddr);
                 self.value = port.dma_read(self.host);
+                self.observe(port, false, self.value);
                 self.phase = true;
             }
             SWAP => {
                 self.store(self.raddr, self.value);
                 port.dma_write(self.host, self.rv);
+                self.observe(port, true, self.rv);
                 self.advance();
                 self.phase = false;
                 self.after_write = true;
             }
             _ => {
-                let differ = self.load(self.raddr) != port.dma_read(self.host);
+                let host = port.dma_read(self.host);
+                self.observe(port, false, host);
+                let differ = self.load(self.raddr) != host;
                 self.advance();
                 if differ {
                     (self.mask, self.over) = (VERIFY_ERROR, true);
@@ -404,8 +465,12 @@ impl Reu {
         if self.kind != VERIFY || left == 0 {
             self.mask |= END_OF_BLOCK;
             left = 1;
-        } else if left == 1 && self.load(self.raddr) == port.dma_read(self.host) {
-            self.mask |= END_OF_BLOCK;
+        } else if left == 1 {
+            let host = port.dma_read(self.host);
+            self.observe(port, false, host);
+            if self.load(self.raddr) == host {
+                self.mask |= END_OF_BLOCK;
+            }
         }
         let raddr = self.raddr & self.store_mask;
         self.status |= self.mask;

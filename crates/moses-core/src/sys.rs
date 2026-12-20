@@ -762,6 +762,10 @@ impl Sys {
 }
 
 impl<H: Host> Port for BusRef<'_, H> {
+    fn dma_cycle(&self) -> i64 {
+        self.s.sched.now >> 1
+    }
+
     fn dma_read(&mut self, addr: u16) -> u8 {
         if addr < 2 {
             self.s.ram[addr as usize]

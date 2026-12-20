@@ -3832,6 +3832,32 @@ impl Reu {
         visit.call(&self.machine)
     }
 
+    /// Enable DMA recording with a limit per take, or disable with zero.
+    fn trace(&self, limit: usize) -> PyResult<()> {
+        self.machine
+            .get()
+            .core()?
+            .s
+            .reu
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("REU unavailable"))?
+            .trace(limit);
+        Ok(())
+    }
+
+    /// Drain DMA transfers and the number dropped since the previous take.
+    fn transfers(&self) -> PyResult<(Vec<moses_core::reu::Transfer>, usize)> {
+        Ok(self
+            .machine
+            .get()
+            .core()?
+            .s
+            .reu
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("REU unavailable"))?
+            .take())
+    }
+
     /// The expansion RAM (bytearray-like, zero-copy).
     #[getter]
     fn ram(&self, py: Python<'_>) -> PyResult<Py<Memory>> {
