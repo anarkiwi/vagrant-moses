@@ -75,6 +75,8 @@ def test_mixed_tape():
     last = tape.kernal_tape(b"\x01\x08END", b"LAST")
     raw = tape.write_tap(np.concatenate((first, turbo, [200, 720], turbo, last)))
     a, b, gap, c, d = media.read_tap(raw)
+    assert a.header == tape.kernal_header(0x801, 0x803, b"FIRST")
+    assert b.header == b""
     assert (a.name, d.name) == ("FIRST", "LAST")
     assert (b.family, b.start, b.end) == (
         "Turbo Tape 250",

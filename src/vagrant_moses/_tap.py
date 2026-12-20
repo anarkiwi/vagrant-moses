@@ -113,7 +113,7 @@ def _blocks(symbols):
 
 
 def programs(pulses, offset=0):
-    """Yield (raw name, PRG, error) records, keeping a header with an unreadable body."""
+    """Yield (raw name, PRG, error, raw header) records, keeping a header with an unreadable body."""
     header = None
     for start, end, body in _blocks(_symbols(pulses)):
         start += offset
@@ -124,12 +124,12 @@ def programs(pulses, offset=0):
             and body[0] in (tape.RELOCATABLE, tape.ABSOLUTE)
         )
         if header is not None:
-            name, addr, size, at = header
+            name, addr, size, at, raw = header
             header = None
             if body is not None and len(body) == size:
-                yield name, addr + body, ""
+                yield name, addr + body, "", raw
                 continue
-            yield name, addr, f"turbo or unreadable TAP data after header at pulse {at}"
+            yield name, addr, f"turbo or unreadable TAP data after header at pulse {at}", raw
             if not is_header:
                 continue
         if is_header:
@@ -137,9 +137,9 @@ def programs(pulses, offset=0):
             size = (
                 int.from_bytes(body[3:5], "little") - int.from_bytes(addr, "little")
             ) & 0xFFFF
-            header = (body[5:21].rstrip(b" \xa0\0"), addr, size, start)
+            header = (body[5:21].rstrip(b" \xa0\0"), addr, size, start, body)
         else:
-            yield b"", b"", f"turbo or unreadable TAP section at pulses [{start}, {end})"
+            yield b"", b"", f"turbo or unreadable TAP section at pulses [{start}, {end})", b""
     if header is not None:
-        name, addr, _, at = header
-        yield name, addr, f"missing TAP data after header at pulse {at}"
+        name, addr, _, at, raw = header
+        yield name, addr, f"missing TAP data after header at pulse {at}", raw

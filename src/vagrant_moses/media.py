@@ -125,6 +125,7 @@ class MediaFile:
     ftype: int = TYPE_PRG
     locked: bool = False
     error: str = ""
+    header: bytes = field(default=b"", compare=False, repr=False)
     family: str = ""
     start: Optional[int] = None
     end: Optional[int] = None
@@ -450,8 +451,8 @@ def _tape_files(pulses):
     from . import _tap, fasttape
 
     def standard(start, end):
-        for name, prg, error in _tap.programs(pulses[start:end], start):
-            yield MediaFile(name.decode("latin-1"), prg, error=error)
+        for name, prg, error, header in _tap.programs(pulses[start:end], start):
+            yield MediaFile(name.decode("latin-1"), prg, error=error, header=header)
 
     names = set()
     offset = 0

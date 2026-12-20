@@ -39,3 +39,6 @@ yields a file per header and data pair. Bleepload and Bleepload Special yield a
 PRG per numbered block. Each payload must pass its XOR checksum. Blank or repeated
 fast-loader names use the family and pulse offset. To inspect only those blocks,
 pass PAL full-wave cycle counts to `vagrant_moses.fasttape.programs`.
+
+`MediaFile.header` holds the raw KERNAL header for restoring the cassette
+buffer at $033C. It is empty for files without a KERNAL tape header.
