@@ -833,18 +833,10 @@ impl<H: Host> BusRef<'_, H> {
             let old = s.ram[addr as usize];
             wp::stepped(s, addr, v, Some(old));
         }
-        let io = match s.rec.as_deref() {
-            Some(r) if s.io_mapped(addr) => {
-                let ram = s.ram[addr as usize];
-                let before = if r.watching(addr) {
-                    crate::prog::peek_io(s, addr).unwrap_or(ram)
-                } else {
-                    ram
-                };
-                Some((v, before))
-            }
-            _ => None,
-        };
+        let io = (s.rec.is_some() && s.io_mapped(addr)).then(|| {
+            let before = crate::prog::peek_io(s, addr).unwrap_or(s.ram[addr as usize]);
+            (v, before)
+        });
         if let Some(r) = s.rec.as_deref_mut() {
             r.note(addr, s.ram[addr as usize], false, io);
         }

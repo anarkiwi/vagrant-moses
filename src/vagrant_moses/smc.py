@@ -286,11 +286,12 @@ class Recorder:
     def writers(self, lo: int, hi: int) -> np.ndarray:
         """The last writer of each byte of ``lo..hi`` (inclusive), :data:`WRITER_FIELDS` rows:
         the bytes whose value a write changed since arming, the writes so far attributed.
+        The current store mapping selects I/O or its underlying RAM independently.
         """
         return np.frombuffer(self.m.smc_writers(lo, hi), WRITER_FIELDS)
 
     def writer(self, addr: int) -> Optional[Writer]:
-        """``addr``'s last writer, None when nothing wrote it since arming (or the host did)."""
+        """Last writer in the current store mapping, or None for an unowned byte."""
         row = self.writers(addr, addr)[0]
         kind = int(row["kind"])
         if kind in (0, WRITERS.index("host")):

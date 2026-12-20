@@ -33,7 +33,7 @@ pub fn host_write(core: &mut Core, addr: u16, value: u8) {
     core.poke(addr, value);
     let bits = core.s.bits;
     if let Some(r) = core.s.rec.as_deref_mut() {
-        r.host(addr, bits);
+        r.host_mapped(addr, bits, core.s.io);
     }
 }
 

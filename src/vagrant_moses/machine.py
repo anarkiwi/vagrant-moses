@@ -161,6 +161,20 @@ class Instruction(NamedTuple):
     bytes: bytes
 
 
+class C64Instruction(NamedTuple):
+    """One C64 instruction start, with the interrupt entering a handler if any."""
+
+    cycle: int
+    pc: int
+    a: int
+    x: int
+    y: int
+    sp: int
+    p: int
+    bytes: bytes
+    interrupt: Optional[str]
+
+
 class Copy(NamedTuple):
     """A logged store of a byte with an origin, as the native ``Machine.copies()`` lists it
     (``docs/native.md``, Copy provenance): the storing instruction's opcode fetch ``cycle``
@@ -1047,9 +1061,9 @@ class Machine(Bus, Inputs):
         del unit
         return None
 
-    def drop_hits(self, unit: Optional[int] = None) -> None:
+    def drop_hits(self, unit: Optional[int] = None, *, hits=True, brk=True) -> None:
         """Nothing to drop: watchpoints are native only."""
-        del unit
+        del unit, hits, brk
 
     def drive_watchpoint(self, *_args, **_kwargs):
         """Disk drives run on the native machine only (``docs/drives.md``, Stops)."""
@@ -1072,6 +1086,23 @@ class Machine(Bus, Inputs):
         raise NotImplementedError(
             f"no drive {unit}: disk drives need the native backend"
         )
+
+    def history_arm(self, *_args, **_kwargs):
+        """Instruction history is native only."""
+        raise NotImplementedError("instruction history is native only")
+
+    def history_disarm(self) -> None:
+        """The Python machine has no instruction history."""
+
+    @property
+    def history_armed(self) -> bool:
+        """The Python machine never records instructions."""
+        return False
+
+    def history(self, take: bool = False) -> List[C64Instruction]:
+        """The Python machine has no recorded instructions."""
+        del take
+        return []
 
     def drive_history_arm(self, *_args, **_kwargs):
         """Disk drives run on the native machine only (``docs/drives.md``, Drive steps)."""
@@ -1156,9 +1187,11 @@ __all__ = [
     "NATIVE",
     "BRK_ENTRIES",
     "Breakpoint",
+    "C64Instruction",
     "Copy",
     "DRIVE_CHIPS",
     "FETCHES",
+    "Instruction",
     "Machine",
     "SOURCES",
     "Stop",

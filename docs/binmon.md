@@ -27,7 +27,10 @@ with BinMon(auto_resume=False) as client:
 
 ## Session
 
-`serve(machine, host="127.0.0.1", port=6502, *, history=65535)` blocks until QUIT.
+`serve(machine, host="127.0.0.1", port=6502, *, history=65535, ready=None)`
+blocks until QUIT and returns `True`. With `port=0`, the OS chooses a free port.
+The optional `ready` callback receives the bound `(host, port)` once the socket
+is listening, before the first accept.
 The protocol grants full machine control without authentication. Bind only to trusted
 interfaces. For an existing connected socket use `serve_client(machine, connection,
 history=...)`. The caller owns that socket. The return value is true for QUIT and
@@ -39,7 +42,8 @@ jam. ADVANCE_INSTRUCTIONS steps the C64, optionally stepping over JSR.
 EXECUTE_UNTIL_RETURN follows nested calls to the matching RTS or RTI.
 The server reports checkpoint hits, register state and STOPPED, RESUMED or JAM
 events. Disconnect drops session checkpoints and history and leaves the machine
-halted for the next client.
+halted for the next client. On QUIT or disconnect, each CPU returns to its
+previous history limit with an empty ring. CPUs that started disarmed stay disarmed.
 
 ## Commands and limits
 

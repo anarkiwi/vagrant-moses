@@ -189,11 +189,14 @@ m.drive_history_armed(8); m.drive_history_disarm(8)
 - A step and a run to a cycle wait for their instruction start (`pending_step(unit)`, its
   cycle) until a run reaches it. A stop met first, of the C64's or any drive's, in time
   order as [stops](#drive-stops) come, ends the run there (`drive_step` returns it,
-  `run_until_drive` gives `"stopped"`), as does the C64 reaching `limit` (its next
-  instruction starting on or after it: `None`, `"limit"`); the next run of any kind, a
+  `run_until_drive` gives `"stopped"`), as does the C64 reaching `limit` (the first decode
+  at or after it, as in `run(limit, boundary=True)`: `None`, `"limit"`); the next run of any kind, a
   plain `run` included, stops at the instruction start waited for. `drive_step` with a step
   waiting runs on to it rather than wait for another; `run_until_drive` replaces what
-  waits. `drop_hits(unit)` drops it with the hits.
+  waits. `drop_hits(unit)` drops it with the hits. Use `drop_hits(unit, brk=False)`
+  to discard only the hits, preserving the breakpoint and goal. Use
+  `drop_hits(unit, hits=False)` to cancel the breakpoint owed and the goal while
+  keeping queued hits in order.
 - With hits waiting or a breakpoint owed where the drive stopped, a step delivers them
   first, one stop a call, the drive not moving (they stand at its instruction start, before
   the next), and runs it on the call after the last: `drop_hits(unit)` first steps at once.
@@ -215,7 +218,7 @@ m.drive_history_armed(8); m.drive_history_disarm(8)
   instruction a stop or step parks the drive before is recorded once, when it runs: the
   rows are the instruction starts the drive ran, the one it stands at not yet among them.
   It is the history the [binary monitor](binmon.md) serves (`Drive.history`, armed by a
-  monitor client while connected and disarmed when it leaves); a re-arm starts afresh, a
+  monitor client while connected and restored to its prior depth on exit); a re-arm starts afresh, a
   clone starts unrecorded. It changes nothing the drive does.
 
 How: a step or a run to a cycle sets a goal on the drive (`Drive::step`, `Drive::until`),

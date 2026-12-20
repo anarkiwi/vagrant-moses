@@ -115,3 +115,36 @@ one of them found. The remaining differences come from c1541 itself:
 nested archives. The kinds `crt` and `tap` preserve complete images for attaching
 to a machine. Other leaves use `prg`, including files extracted from T64.
 `iter_prgs(..., tapes=False)` provides the same payloads as pairs.
+
+## Directory metadata and writing files
+
+```python
+from vagrant_moses import media
+
+image = media.format("d64", "DEMO", "01")
+program = b"\x01\x08\x00\x00"
+media.write_file(image, "HELLO", program)
+directory = media.read_directory(image)
+print(directory.name, directory.disk_id, directory.dos_type, directory.blocks_free)
+for entry in directory.entries:
+    print(entry.name, entry.track, entry.sector, entry.blocks)
+wrapped = media.write_p00("HELLO", program)
+```
+
+`read_directory` follows directory links only. It retains DEL rows, open files
+and named scratched slots in order. Each entry has a padded 16-byte `raw_name`,
+the original `type_byte`, `ftype`, `closed`, `locked`, `side_track`, `side_sector`
+and `record_length`. Block counts come from the slots and free space from the
+BAM, excluding the directory track and its counterpart on D71 side two.
+
+`format` accepts a Geometry or its name and returns a bytearray. Extended D64
+images use the Speed DOS BAM at $AC. Supply PETSCII bytes or strings with
+one Latin-1 character per byte, up to 16 for names and exactly two for the ID.
+`write_file` updates and returns the same bytearray. Use nonempty data and
+`ftype="PRG"` (default), `"SEQ"` or `"USR"`. Include the PRG load address.
+The writer checks the BAM counts and plans allocation before changing the disk.
+Duplicate names and exhausted file or directory space raise `MediaError`.
+
+The compressed `tests/data/c1541.*.gz` images contain original test data
+formatted and written by VICE 3.10. Run `test_write_c1541_images` with
+`c1541` on PATH to reproduce the comparison against a local installation.

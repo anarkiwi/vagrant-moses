@@ -739,3 +739,24 @@ def test_a_break_stop_ends_a_run_with_a_drive_attached(c64, boundary):
     c64.clear_breakpoint(b)
     c64.run(limit)
     assert c64.last_stop is None and c64.cycle >= limit
+
+
+@pytest.mark.parametrize("hits", [True, False])
+def test_drop_hits_and_break_independently(hits):
+    m, start, labels, _ = _machine("  INC $D020\nb: NOP\nl: JMP l\n")
+    m[1] = 0x37
+    m.watchpoint(0xD020, 0xD020)
+    bp = m.breakpoint(labels["b"])
+    limit = start + 1000
+    m.run(limit)
+    assert m.pending_hits() == 2 and m.pending_break() == bp
+    m.drop_hits(hits=hits, brk=not hits)
+    fork = m.clone()
+    assert m.pending_break() == (bp if hits else None)
+    expected = ["break"] if hits else ["watch", "watch"]
+    for reason in expected:
+        m.run(limit)
+        assert m.last_stop.reason == reason
+    m.run(limit)
+    fork.run(limit)
+    assert m.last_stop is None and m.digest() == fork.digest()

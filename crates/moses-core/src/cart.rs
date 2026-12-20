@@ -68,18 +68,17 @@ pub fn pla(bits: u8, exrom: bool, game: bool) -> [u8; 16] {
         pick(loram && hiram, BASIC)
     };
     map[0xB] = map[0xA];
-    let chips = if game { hiram } else { loram || hiram };
-    map[0xD] = if chips && charen {
+    map[0xD] = if (loram || hiram) && charen {
         IO
     } else {
-        pick(chips, CHARGEN)
+        pick(!charen && (hiram || (loram && !game)), CHARGEN)
     };
     map[0xE] = pick(hiram, KERNAL);
     map[0xF] = map[0xE];
     map
 }
 
-/// `n` 8 KiB banks of one window, `$FF` where `pieces` leave them.
+/// `n` banks of one window, `$FF` where `pieces` leave them.
 fn banks(n: usize, pieces: &[(usize, Vec<u8>)]) -> Arc<[u8]> {
     let mut out = vec![0xFF; n * BANK];
     for (bank, data) in pieces {
@@ -429,8 +428,9 @@ mod tests {
         let m16 = pla(5, true, true);
         assert_eq!(
             (m16[8], m16[0xA], m16[0xD], m16[0xE]),
-            (RAM as u8, RAM as u8, RAM as u8, RAM as u8)
+            (RAM as u8, RAM as u8, IO, RAM as u8)
         );
+        assert_eq!(pla(1, true, true)[0xD], RAM as u8);
         assert_eq!(pla(3, true, true)[0xD], CHARGEN as u8);
         let u = pla(0, false, true);
         assert_eq!(u[0], RAM as u8);

@@ -375,3 +375,77 @@ def test_watch_rows_name_the_chip_a_store_reached_and_its_register_before():
     assert log["old"][1] == 0xF2 and log["old"][3] == 0
     row = rec.writes(ram).log
     assert smc.TARGETS[row["target"][0]] == "ram" and row["pc"][0] == labels["spin"] - 3
+
+
+@native
+@pytest.mark.parametrize("watched", [False, True])
+def test_io_and_underlying_ram_keep_separate_writers(watched):
+    m = Machine(backend="native")
+    labels = place(
+        m.ram,
+        """
+border: INC $D020
+        LDA $D020
+volume: STA $D418
+same:   STA $D020
+        LDA #$34
+        STA $01
+under:  STA $D020
+spin:   JMP spin
+""",
+        ORG,
+    )
+    m.ram[0xD020] = m.ram[0xD418] = 0
+    start = m.reset(ORG)
+    rec = smc.Recorder(m, bytes(m.ram))
+    if watched:
+        watch = rec.watch(0xD020, 0xD418)
+    m.run(start + 80)
+    ram = rec.writer(0xD020)
+    assert ram.kind == "cpu" and ram.pc == labels["under"] and ram.op == 0x8D
+    assert rec.writer(0xD418) is None
+    rec.host_write(1, 0x35)
+    border = rec.writer(0xD020)
+    volume = rec.writer(0xD418)
+    assert border == smc.Writer("cpu", ORG, 0xEE, start)
+    assert volume == smc.Writer("cpu", labels["volume"], 0x8D, start + 10)
+    rows = rec.writers(0xD020, 0xD418)
+    assert list(rows["pc"][[0, -1]]) == [ORG, labels["volume"]]
+    if watched:
+        log = rec.writes(watch).log
+        assert list(log["pc"]) == [ORG, labels["volume"], labels["same"], ram.pc]
+        assert [smc.TARGETS[t] for t in log["target"]] == ["vic", "sid", "vic", "ram"]
+        assert log[2]["old"] == log[2]["value"] == log[0]["value"]
+        assert log[3]["old"] == 0 and log[3]["value"] == 0x34
+    rec.host_write(0xD020, 1)
+    assert rec.writer(0xD020) is None
+    rec.host_write(1, 0x34)
+    assert rec.writer(0xD020) == ram
+
+
+@native
+def test_unwatched_cia_store_preserves_ram_writer_and_ignores_same_value():
+    m = Machine(backend="native")
+    labels = place(
+        m.ram,
+        """
+        LDA #$34
+        STA $01
+        LDA #$3F
+ram:    STA $DC02
+        LDA #$37
+        STA $01
+        LDA #$3F
+cia:    STA $DC02
+        STA $DC02
+spin:   JMP spin
+""",
+        ORG,
+    )
+    m.ram[0xDC02] = 0
+    start = m.reset(ORG)
+    rec = smc.Recorder(m, bytes(m.ram))
+    m.run(start + 80)
+    assert rec.writer(0xDC02).pc == labels["cia"]
+    rec.host_write(1, 0x34)
+    assert rec.writer(0xDC02).pc == labels["ram"]

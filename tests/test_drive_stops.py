@@ -379,3 +379,27 @@ def test_code_sent_by_m_w_and_run_by_m_e_stops_at_its_breakpoint_and_watch(real,
     while _next(m) is None and bytes(m.ram[0x400:0x7E8]).count(READY) <= readies:
         assert m.cycle - start < 40_000_000
     assert m.last_stop is None
+
+
+@pytest.mark.parametrize("hits", [True, False])
+def test_drop_drive_hits_and_break_independently(hits):
+    m = _machine()
+    w = m.drive_watchpoint(8, 0x0400, 0x0400, "rw")
+    bp = m.drive_breakpoint(8, LOOP)
+    limit = m.cycle + 1000
+    m.run(limit)
+    if m.last_stop.reason == "break":
+        m.run(limit)
+    assert m.pending_hits(8) == 1 and m.pending_break(8) == bp
+    m.drop_hits(8, hits=hits, brk=not hits)
+    fork = m.clone()
+    assert m.pending_break(8) == (bp if hits else None)
+    m.run(limit)
+    assert m.last_stop.reason == ("break" if hits else "watch")
+    m.drive_clear_watchpoint(8, w)
+    m.run(limit)
+    assert m.last_stop.reason == "break" and m.cycle > fork.cycle
+    m.drive_clear_breakpoint(8, bp)
+    m.run(limit)
+    fork.run(limit)
+    assert m.digest() == fork.digest()

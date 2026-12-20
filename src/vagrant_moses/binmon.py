@@ -177,10 +177,10 @@ def serve_client(machine, connection, *, history=65535):
     if not 0 <= history <= 65535:
         raise ValueError("history must be in 0..65535")
     session = _Session(machine, connection)
-    units = (0, *machine.drives)
+    depths = {}
     try:
-        for unit in units:
-            machine._monitor_record(unit, history)
+        for unit in (0, *machine.drives):
+            depths[unit] = machine._monitor_record(unit, history)
         machine.run(machine.cycle, boundary=True)
         session.event(_STOPPED)
         return session.listen()
@@ -188,16 +188,18 @@ def serve_client(machine, connection, *, history=65535):
         return False
     finally:
         session.points.close()
-        for unit in units:
-            machine._monitor_record(unit, 0)
+        for unit, depth in depths.items():
+            machine._monitor_record(unit, depth)
 
 
-def serve(machine, host="127.0.0.1", port=6502, *, history=65535):
+def serve(machine, host="127.0.0.1", port=6502, *, history=65535, ready=None):
     """Serve successive TCP clients until QUIT. Only bind to trusted interfaces."""
     with socket.create_server((host, port)) as listener:
+        if ready is not None:
+            ready(listener.getsockname())
         while True:
             connection, _ = listener.accept()
             with connection:
                 connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 if serve_client(machine, connection, history=history):
-                    return
+                    return True

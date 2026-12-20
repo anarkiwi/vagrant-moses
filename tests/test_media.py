@@ -10,6 +10,7 @@ import random
 import shutil
 import subprocess
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -385,3 +386,99 @@ def test_whole_cartridge_and_tape_leaves():
     assert list(iter_prgs("tape", tap)) == [("tape/PROGRAM", program)]
     t64 = build_t64([("REAL", program, 0)])
     assert list(media.iter_leaves("t64", t64)) == [("t64/REAL", program, "prg")]
+
+
+@pytest.mark.parametrize(
+    "kind,repeats,free", [("d64", 400, 664), ("d71", 760, 1328), ("d81", 1600, 3160)]
+)
+def test_write_c1541_images(kind, repeats, free, tmp_path):
+    """VICE 3.10 images with a file spanning both sides of the directory and ten entries."""
+    img = media.format(kind, "TEST", "ID")
+    files = []
+    args = ["-format", "test,id", kind, "test." + kind]
+    for i in range(10):
+        data = bytes(range(256)) * (repeats if not i else 1) + b"X"
+        name = f"f{i}"
+        files.append(MediaFile(name.upper(), data))
+        media.write_file(img, name.upper(), data)
+        (tmp_path / name).write_bytes(data)
+        args.extend(["-write", name, name])
+    fixture = Path(__file__).with_name("data") / f"c1541.{kind}.gz"
+    assert img == gzip.decompress(fixture.read_bytes())
+    if C1541:
+        run_c1541(*args, cwd=tmp_path)
+        assert img == (tmp_path / ("test." + kind)).read_bytes()
+    assert media.read_disk(img) == files
+    directory = media.read_directory(img)
+    assert directory.blocks_free == free - sum(
+        (len(f.data) + 253) // 254 for f in files
+    )
+    assert directory.name == "TEST" and directory.disk_id == "ID"
+    assert directory.dos_type == ("3D" if kind == "d81" else "2A")
+
+
+def test_extended_directory_metadata():
+    img = media.format(GEOM["d64-40"], "DISK", "01")
+    assert media.read_directory(img).blocks_free == 749
+    pos = GEOM["d64"].offset(18, 1) + 2
+    for i, kind in enumerate((0x80, 0xC2, 0x04, 0)):
+        slot = pos + 32 * i
+        img[slot : slot + 22] = (
+            bytes((kind, 17, 10)) + b"NAME" + b"\xa0" * 12 + bytes((2, 8, 90))
+        )
+        img[slot + 28 : slot + 30] = b"\x23\x01"
+    separator, locked, splat, scratched = media.read_directory(img).entries
+    assert scratched.name == "NAME" and scratched.type_byte == 0
+    assert separator.ftype == 0 and separator.closed
+    assert locked.raw_name == b"NAME" + b"\xa0" * 12 and locked.locked
+    assert (locked.track, locked.sector, locked.blocks) == (17, 10, 291)
+    assert not splat.closed and splat.type_byte == 4
+    assert (splat.side_track, splat.side_sector, splat.record_length) == (2, 8, 90)
+
+
+def test_write_refusals_leave_disk_intact():
+    image = media.format("d64", "DISK", "01")
+    media.write_file(image, "NAME", b"A", "USR")
+    before = bytes(image)
+    for name, data in (
+        ("NAME", b"B"),
+        ("X" * 17, b"A"),
+        ("FULL", bytes(664 * 254)),
+        ("EMPTY", b""),
+    ):
+        with pytest.raises(MediaError):
+            media.write_file(image, name, data)
+        assert image == before
+    media.write_file(image, "FULL", bytes(663 * 254), "SEQ")
+    assert media.read_directory(image).blocks_free == 0
+    with pytest.raises(MediaError, match="disk full"):
+        media.write_file(image, "MORE", b"X")
+
+
+def test_write_p00():
+    prg_data = b"\x01\x08\x00\x00"
+    wrapped = media.write_p00("DEMO", prg_data)
+    assert wrapped == b"C64File\0DEMO" + bytes(14) + prg_data
+    assert media.read_p00(wrapped) == MediaFile("DEMO", prg_data)
+
+
+def test_directory_capacity_and_corrupt_bam():
+    image = media.format("d64", "TEST", "ID")
+    for index in range(144):
+        media.write_file(image, str(index), b"X")
+    before = bytes(image)
+    with pytest.raises(MediaError, match="disk full"):
+        media.write_file(image, "EXTRA", b"X")
+    assert image == before
+    image[GEOM["d64"].offset(18, 0) + 4] = 0
+    with pytest.raises(MediaError, match="invalid BAM"):
+        media.write_file(image, "EXTRA", b"X")
+
+
+def test_format_validation():
+    with pytest.raises(MediaError, match="geometry"):
+        media.format("bad", "NAME", "ID")
+    with pytest.raises(MediaError, match="disk ID"):
+        media.format("d64", "NAME", "ABC")
+    with pytest.raises(MediaError, match="file type"):
+        media.write_file(media.format("d64", "NAME", "ID"), "FILE", b"X", "REL")

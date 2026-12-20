@@ -7,7 +7,7 @@ import time
 import numpy as np
 import pytest
 
-from vagrant_moses import iec, kernal, roms
+from vagrant_moses import iec, kernal, media, roms
 from vagrant_moses.drive import Disk, MfmDisk, disk_of
 from vagrant_moses.machine import Machine
 
@@ -263,3 +263,22 @@ def test_a_run_after_the_host_moves_pc_runs_the_instruction_there(real, dos, wat
         m = Machine(roms=real, backend="native")
         m.attach_drive(8, "1541", None, rom=dos)
         assert _set_pc_steps(m, boundary, watched) == (plain, True)
+
+
+@pytest.mark.parametrize(
+    "kind,model,cls", [("d64", "1541", Disk), ("d81", "1581", MfmDisk)]
+)
+def test_written_disk_loads_and_validates(real, request, kind, model, cls):
+    dos = request.getfixturevalue("dos" if model == "1541" else "dos81")
+    image = media.format(kind, "TEST", "01")
+    media.write_file(image, "HELLO", PRG)
+    m = kernal.boot(Machine(roms=real, backend="native"))
+    m.attach_drive(8, model, cls.from_image(bytes(image)), rom=dos)
+    _command(m, 'LOAD"HELLO",8,1\r')
+    assert bytes(m.ram[0xC000 : 0xC000 + len(PRG) - 2]) == PRG[2:]
+    _command(m, "NEW\r")
+    m.ram[0xC000] = 255
+    _command(m, '10 OPEN15,8,15,"V":INPUT#15,E,E$,T,S:POKE49152,E:CLOSE15\rRUN\r')
+    assert m.ram[0xC000] == 0, media.decode_text(
+        bytes(m.ram[0x400:0x7E8]), "screen"
+    ).strip()

@@ -119,20 +119,27 @@ pub struct Instruction {
     pub pc: u16,
     pub regs: [u8; 5],
     pub bytes: [u8; 3],
+    pub via: u8,
 }
 
 #[derive(Default)]
 pub struct History {
     depth: usize,
     pub rows: VecDeque<Instruction>,
+    fetched: Option<(u64, [u8; 3])>,
+    via: u8,
 }
 
 impl History {
     pub fn new(depth: usize) -> Self {
         Self {
             depth,
-            rows: VecDeque::new(),
+            ..Self::default()
         }
+    }
+
+    pub fn depth(&self) -> usize {
+        self.depth
     }
 
     pub fn enabled(&self) -> bool {
@@ -148,6 +155,7 @@ impl History {
             pc: cpu.pc,
             regs: [cpu.a, cpu.x, cpu.y, cpu.sp, cpu.p()],
             bytes,
+            via: std::mem::take(&mut self.via),
         });
     }
 }
@@ -390,6 +398,8 @@ impl Core {
         self.base = 6;
         self.s.ln.cc = self.base;
         self.ikind = K_NONE;
+        self.history.fetched = None;
+        self.history.via = 0;
         self.redecode = false;
         self.last_stop = None;
         self.stop = false;
@@ -405,6 +415,8 @@ impl Core {
         self.idx = 6;
         self.base = 0;
         self.ikind = K_NONE;
+        self.history.fetched = None;
+        self.history.via = 0;
         self.s.ln.cc = 6;
     }
 
@@ -580,6 +592,9 @@ impl Core {
         self.layout = op;
         self.idx = 0;
         self.op_pc = pc;
+        if H::WATCH && self.history.enabled() {
+            self.history.fetched = Some((fetch as u64, self.instruction_bytes()));
+        }
         self.s.rmw = self.rmw;
         let nxt = pc.wrapping_add(2);
         if let Some((mask, want)) = branch {
@@ -914,8 +929,12 @@ impl Core {
             FN => {
                 self.cpu.pc = self.target;
                 if H::WATCH {
+                    let via = profile::via(self.ikind);
+                    if self.history.enabled() {
+                        self.history.via = via;
+                    }
                     if let Some(p) = self.s.pf.as_deref_mut() {
-                        p.via = profile::via(self.ikind);
+                        p.via = via;
                     }
                 }
                 self.entered();
@@ -1010,6 +1029,7 @@ impl Core {
     /// Run the CPU and the chips up to cycle `limit`.
     pub fn run<H: Host>(&mut self, h: &mut H, limit: i64) {
         let watching = self.s.wp.as_deref().is_some_and(wp::Watchpoints::any)
+            || self.history.enabled()
             || self.s.cp.is_some()
             || self.s.pf.is_some();
         match (self.s.seg.is_some(), watching) {
@@ -1132,6 +1152,14 @@ impl Core {
         self.layout < BRK_LAYOUT && self.idx == 0 && self.cpu.pc != self.op_pc
     }
 
+    fn instruction_bytes(&self) -> [u8; 3] {
+        let operand = |offset| {
+            let addr = self.cpu.pc.wrapping_add(offset);
+            crate::prog::peek(&self.s, addr).unwrap_or_else(|| self.s.io_peek(addr))
+        };
+        [self.layout as u8, operand(1), operand(2)]
+    }
+
     fn cycles<H: Host>(&mut self, h: &mut H, limit: i64) {
         self.stop = false;
         self.last_stop = None;
@@ -1186,14 +1214,13 @@ impl Core {
                     continue;
                 }
             }
-            if self.history.enabled() && self.idx == 0 && self.layout < BRK_LAYOUT {
-                let pc = self.cpu.pc;
-                let operand = |offset| {
-                    let addr = pc.wrapping_add(offset);
-                    crate::prog::peek(&self.s, addr).unwrap_or_else(|| self.s.io_peek(addr))
-                };
-                let bytes = [self.layout as u8, operand(1), operand(2)];
-                self.history.push(&self.cpu, (t - 1) as u64, bytes);
+            if H::WATCH && self.idx == 0 && self.layout < BRK_LAYOUT && self.history.enabled() {
+                let (clock, bytes) = self
+                    .history
+                    .fetched
+                    .take()
+                    .unwrap_or_else(|| ((t - 1) as u64, self.instruction_bytes()));
+                self.history.push(&self.cpu, clock, bytes);
             }
             self.idx += 1;
             if H::WATCH {

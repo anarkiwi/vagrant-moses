@@ -496,7 +496,9 @@ m.clear_breakpoint(b)
   - `clear_breakpoint` drops it once no breakpoint is left at its address. Clearing one of
     several there keeps it; setting a new one there after the last was cleared does not bring
     it back;
-  - `drop_hits()` drops it with the hits;
+  - `drop_hits()` drops it with the hits. Use `drop_hits(brk=False)` to keep
+    the breakpoint, or `drop_hits(hits=False)` to keep the hits in order.
+    Both flags default to true. With both false the queue is unchanged.
   - a clone carries no watchpoints or breakpoints, so it owes none.
 - `cycle` is computed for accesses inside the instruction's execution: the core runs an
   instruction's RAM accesses together on one of its cycles, not each on its own. Each is
@@ -537,6 +539,22 @@ and the bank number starts at bit 7. ROML and ROMH share the bank selector.
 - The segment profiler includes the mapping in every entry key. Its `top`
   rows separate mappings at the same PC and include `mapping` and `bank` when
   a cartridge was attached.
+
+## Instruction history
+
+On a native machine, `m.history_arm(limit=4096)` starts an empty ring of the
+latest `limit` C64 instructions (positive). `m.history()` returns a list of
+`vagrant_moses.machine.C64Instruction(cycle, pc, a, x, y, sp, p, bytes, interrupt)`
+in execution order. `cycle` is the opcode fetch cycle. The three bytes are the
+opcode and the next two bytes under the mapping at decode, including any
+bytes beyond the instruction. The first instruction of a handler carries
+`"IRQ"`, `"NMI"` or `"BRK"` in `interrupt`, otherwise `None`. An interrupt
+sequence has no opcode of its own. A stopped instruction enters the ring
+once it runs, so an instruction parked at a breakpoint appears on resume.
+
+`m.history(take=True)` drains the ring. `m.history_armed` reports whether it
+is recording. `m.history_disarm()` clears it and stops recording. Like drive
+history, it is excluded from the digest and a clone starts disarmed.
 
 ## Copy provenance
 
@@ -711,6 +729,11 @@ writer), `pc` (`<u2`), `op` (`u1`) and `kind` (`u1`, an index of `smc.WRITERS`: 
 `cpu`, `irq_push`, `nmi_push`, `brk_push`, `reu_dma`, `cpu_port`, `reset`, `host`).
 `writer(addr)` returns `Writer(kind, pc, op, cycle)` or None when nothing but the host wrote
 the byte since arming. A byte's writer is the last write that changed it.
+For `$D000-$DFFF`, the recorder keeps separate writers for I/O and underlying
+RAM. Both queries use the current store mapping. For example, `$01 = $35`
+selects I/O and `$01 = $34` selects RAM on a standard C64. Changing the mapping
+preserves both writers. The I/O comparison uses the same old byte as the
+watch log, even when no watch is armed.
 
 `watch(lo, hi, limit=4096)` logs every CPU store, interrupt or BRK push and DMA write to
 `lo..hi` from then on, a store of the value already held included, keeping the latest `limit`
@@ -721,8 +744,8 @@ counts the writes the watch has dropped since it was set. `target` indexes `smc.
 `ram`, or the chip a store in the I/O window reached (`vic`, `sid`, `colour`, `cia1`, `cia2`,
 `io1`, `io2`). For an I/O store `value` is the byte stored and `old` the register as a read
 just before it would have returned; SID and the expansion areas have no such read, so their
-`old` is the RAM byte under them. Host writes are not logged. Watches cost one
-range check per write while any is set; stops at an address are jennings' breakpoints, not
+`old` is the RAM byte under them. Host writes are not logged. Each watch costs one
+range check per write; stops at an address are jennings' breakpoints, not
 these.
 
 ## Trace
