@@ -146,5 +146,8 @@ The writer checks the BAM counts and plans allocation before changing the disk.
 Duplicate names and exhausted file or directory space raise `MediaError`.
 
 The compressed `tests/data/c1541.*.gz` images contain original test data
-formatted and written by VICE 3.10. Run `test_write_c1541_images` with
-`c1541` on PATH to reproduce the comparison against a local installation.
+formatted and written by VICE 3.10. The media tests also run live comparisons
+through `tools/dev/c1541`. Docker fetches the pinned `anarkiwi/headlessvice`
+image on first use. The launcher caches its executable and runtime libraries
+in `build/` by image digest. The dev runner prepares this cache on the host
+so the test container needs no Docker socket.
