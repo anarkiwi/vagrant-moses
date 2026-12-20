@@ -1835,6 +1835,10 @@ impl Machine {
             .map(|e| {
                 let row = PyDict::new(py);
                 row.set_item("pc", e.pc)?;
+                if e.mapping != 0 {
+                    row.set_item("mapping", e.mapping)?;
+                    row.set_item("bank", e.mapping >> 7)?;
+                }
                 row.set_item("keys", e.keys)?;
                 row.set_item("occurrences", e.n)?;
                 row.set_item("cycles", e.cycles)?;
@@ -2296,7 +2300,17 @@ impl Machine {
             .iter()
             .map(|e| {
                 let (chip, src_chip) = (CHIPS[e.chip as usize], CHIPS[e.src_chip as usize]);
-                cls.call1((e.cycle, e.pc, e.dst, e.src, chip, src_chip, e.under_io()))
+                cls.call1((
+                    e.cycle,
+                    e.pc,
+                    e.dst,
+                    e.src,
+                    chip,
+                    src_chip,
+                    e.under_io(),
+                    e.src_mapping,
+                    e.dst_mapping,
+                ))
             })
             .collect();
         if take {
@@ -3030,7 +3044,7 @@ type FactsOut = (
     Vec<(u16, Vec<u8>)>,
     Vec<(u16, u16, u16)>,
     Vec<(u16, Vec<i16>)>,
-    Vec<(u16, Vec<u8>)>,
+    Vec<(u16, Vec<u16>)>,
     Vec<(u16, Vec<u8>)>,
     Vec<(u16, bool, Vec<u16>)>,
     Vec<(u16, Vec<u8>)>,

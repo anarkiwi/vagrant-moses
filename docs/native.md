@@ -515,6 +515,24 @@ m.clear_breakpoint(b)
   drive's (`unit=None`, the default, the C64's). C64 and drive stops come in time order.
   `last_stop` is the C64's stop, else the stop of the drive that ended the run.
 
+## Cartridge mappings in recorders
+
+Use `vagrant_moses.cartridge.mapping(value)` to decode a mapping integer. It returns
+`Mapping(port, bank, exrom, game, ram_on)` for a cartridge and `None` without one.
+The low three bits are the effective CPU port bits. Bits 3 and 4 indicate asserted
+EXROM and GAME, bit 5 selects cartridge RAM, bit 6 indicates a cartridge is present
+and the bank number starts at bit 7. ROML and ROMH share the bank selector.
+
+- `smc.Tracer.facts().banks` lists the mappings observed at each instruction
+  start. Without a cartridge these are the port bits alone.
+- `Copy.src_mapping` and `Copy.dst_mapping` describe the load and store separately
+  (zero without a cartridge). `src_bank` and `dst_bank` give the bank number for a
+  ROML or ROMH access and `None` for other chips. A store to RAM under ROM has
+  no destination bank.
+- The segment profiler includes the mapping in every entry key. Its `top`
+  rows separate mappings at the same PC and include `mapping` and `bank` when
+  a cartridge was attached.
+
 ## Copy provenance
 
 The copy provenance recorder logs the C64 CPU's stores of a byte it loaded from memory
@@ -524,7 +542,7 @@ unchanged, with the address it was loaded from (no pure-Python equivalent: the P
 ```python
 m.copies_arm(limit=65536)   # track from now, the latest `limit` copies kept; re-arm: afresh
 m.run(limit)
-m.copies()            # [Copy(cycle, pc, dst, src, chip, src_chip, under_io), ...]
+m.copies()            # [Copy(cycle, pc, dst, src, chip, src_chip, under_io, src_mapping, dst_mapping), ...]
 m.copies(take=True)   # the same, the log emptied
 m.copies_dropped()    # copies the log dropped, oldest first, since it was armed
 m.copies_armed        # True

@@ -191,6 +191,18 @@ impl Sys {
         }
     }
 
+    /// Port bits, EXROM, GAME, cartridge RAM, presence and the selected bank.
+    pub fn mapping(&self) -> u16 {
+        self.cart.as_deref().map_or(0, |c| {
+            (self.bits as u16 & 7)
+                | (u16::from(c.exrom) << 3)
+                | (u16::from(c.game) << 4)
+                | (u16::from(c.ram_on) << 5)
+                | 64
+                | c.bank << 7
+        })
+    }
+
     /// An independent copy while no SMC recorder is armed (else `None`). Each logged SID's
     /// state is copied with empty write logs; host devices keep their index. A segment
     /// profiler is armed afresh with the same boundaries; watchpoints are not copied.

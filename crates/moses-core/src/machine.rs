@@ -537,8 +537,9 @@ impl Core {
             let entry = regs.unwrap_or_else(|| seg::regs(&self.cpu))
                 | ((self.s.bits & 7) as u64) << 56
                 | self.s.ln.seg_bits() << 59;
+            let mapping = self.s.mapping();
             if let Some(g) = self.s.seg.as_deref_mut() {
-                g.open(entry, self.t);
+                g.open_mapped(entry, self.t, mapping);
             }
         }
         let op = self.s.look(h, pc) as usize;
@@ -1129,6 +1130,7 @@ impl Core {
             }
         }
         let copying = H::WATCH && self.s.cp.is_some();
+        let mapping = if copying { self.s.mapping() } else { 0 };
         if copying {
             if let Some(c) = self.s.cp.as_deref_mut() {
                 c.begin(self.layout as u8, self.cpu.a, self.cpu.x);
@@ -1136,7 +1138,7 @@ impl Core {
         }
         self.cpu.step(&mut BusRef { s: &mut self.s, h });
         if copying {
-            copies::end(&mut self.s, self.op_pc, self.layout as u8);
+            copies::end(&mut self.s, self.op_pc, self.layout as u8, mapping);
         }
         let s = &mut self.s;
         if self.rmw {

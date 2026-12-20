@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from . import digest as _digest
-from . import iec
+from . import cartridge, iec
 from . import memmap as mm
 from .bus import Bus
 from .c64 import poweron_ram
@@ -155,6 +155,20 @@ class Copy(NamedTuple):
     chip: str
     src_chip: str
     under_io: bool
+    src_mapping: int = 0
+    dst_mapping: int = 0
+
+    @property
+    def src_bank(self):
+        """The source cartridge bank if the byte came from ROML or ROMH."""
+        state = cartridge.mapping(self.src_mapping)
+        return state.bank if state and self.src_chip in ("roml", "romh") else None
+
+    @property
+    def dst_bank(self):
+        """The destination cartridge bank for a store reaching ROML or ROMH."""
+        state = cartridge.mapping(self.dst_mapping)
+        return state.bank if state and self.chip in ("roml", "romh") else None
 
 
 def _cpu():

@@ -3,11 +3,11 @@
 //!
 //! Fed at the recorder's decodes and at the CPU and DMA accesses the machine makes to its I/O
 //! page, which it observes without answering. Its state is fixed-size bitsets and tables
-//! except the edge set, which grows only by new edges.
+//! except for distinct edges and cartridge mappings.
 
 use crate::smc::{ind_ptr, peek, view, zp_ptr, V_IO};
 use crate::sys::Sys;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The memory a traced CPU sees, as the trace reads it between instructions.
 pub trait Space {
@@ -17,6 +17,9 @@ pub trait Space {
     fn ram(&self, addr: u16) -> u8;
     /// The bank bits now.
     fn bits(&self) -> i32;
+    fn mapping(&self) -> u16 {
+        0
+    }
     /// Whether a store to `addr` under bank bits `bits` reaches a device, not RAM.
     fn io(&self, bits: i32, addr: u16) -> bool;
 }
@@ -33,6 +36,10 @@ impl Space for Sys {
     }
 
     #[inline(always)]
+    fn mapping(&self) -> u16 {
+        Sys::mapping(self)
+    }
+
     fn bits(&self) -> i32 {
         self.bits
     }
@@ -99,7 +106,7 @@ pub struct Facts {
     pub writes: Vec<(u16, Vec<u8>)>,
     pub page1: Vec<(u16, u16, u16)>,
     pub heights: Vec<(u16, Vec<i16>)>,
-    pub banks: Vec<(u16, Vec<u8>)>,
+    pub banks: Vec<(u16, Vec<u16>)>,
     pub fetches: Vec<(u16, Vec<u8>)>,
     pub accesses: Vec<(u16, bool, Vec<u16>)>,
     pub entries: Vec<(u16, Vec<u8>)>,
@@ -234,6 +241,7 @@ pub struct Tracer {
     pub cycles: bool,
     starts: Box<[u64]>,
     banks: Box<[u8]>,
+    mappings: HashMap<u16, Vec<u16>>,
     heights: Box<[u64]>,
     succ: Box<[[u32; 2]]>,
     edges: HashSet<u32>,
@@ -263,6 +271,7 @@ impl Tracer {
             sp0: 0,
             facts: true,
             starts: vec![0; 0x10000 / 64].into_boxed_slice(),
+            mappings: HashMap::new(),
             banks: vec![0; 0x10000].into_boxed_slice(),
             heights: vec![0; 0x10000 * HWORDS].into_boxed_slice(),
             succ: vec![[0; 2]; 0x10000].into_boxed_slice(),
@@ -379,7 +388,15 @@ impl Tracer {
         set(&mut self.starts, pc as usize);
         set(&mut self.heights, pc as usize * HWORDS * 64 + h);
         let bits = s.bits();
-        self.banks[pc as usize] |= 1 << bits;
+        let mapping = s.mapping();
+        if mapping == 0 {
+            self.banks[pc as usize] |= 1 << bits;
+        } else {
+            let seen = self.mappings.entry(pc).or_default();
+            if let Err(i) = seen.binary_search(&mapping) {
+                seen.insert(i, mapping);
+            }
+        }
         if let Some(p) = self.last.replace(pc) {
             self.edge(p, pc);
         }
@@ -500,7 +517,13 @@ impl Tracer {
             .iter()
             .map(|&p| {
                 let b = self.banks[per(p)];
-                (p, (0..8).filter(|k| b >> k & 1 != 0).collect())
+                let plain = (0..8).filter(|k| b >> k & 1 != 0);
+                (
+                    p,
+                    plain
+                        .chain(self.mappings.get(&p).into_iter().flatten().copied())
+                        .collect(),
+                )
             })
             .collect();
         let writes = (0..0x10000)

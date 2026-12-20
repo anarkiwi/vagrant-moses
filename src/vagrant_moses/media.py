@@ -1,7 +1,7 @@
 """Native extraction of C64 files from release media.
 
 :func:`iter_prgs` walks zip/gzip nesting down to disk images (GCR, flux and IMD ones
-through their decoded sectors, KryoFlux stream sets inside a zip), ``.t64`` tapes and
+through their decoded sectors, KryoFlux stream sets inside a zip), TAP and T64 tapes and
 ``.p00`` wrappers. Disk images are recognised by size (35/40/42-track d64, d71, d81,
 each with or without an error-info block) and read by one CBM DOS directory walk.
 :data:`CHARSETS` render bytes as ASCII, PETSCII or screen codes for a hex dump.
@@ -16,7 +16,9 @@ from dataclasses import dataclass, field
 from itertools import accumulate
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
+from .cartridge import SIGNATURE as CRT_SIGNATURE
 from .drive import Disk, MfmDisk
+from .tape import SIGNATURE as TAP_SIGNATURE
 
 SECTOR_SIZE = 256
 FILE_TYPES = ("DEL", "SEQ", "PRG", "USR", "REL")
@@ -182,13 +184,35 @@ def read_disk(data: bytes, geom: Optional[Geometry] = None) -> List[MediaFile]:
     return files
 
 
+def read_tap(data: bytes) -> List[MediaFile]:
+    """Standard KERNAL programs and unreadable sections in tape order.
+
+    A header without readable data retains the load address and an error.
+    Unidentified sections have no name or data and an error giving their pulse range.
+    """
+    from . import _tap, tape
+
+    try:
+        pulses = tape.read_tap(data, ntsc=False)
+    except ValueError as exc:
+        raise MediaError(str(exc)) from exc
+    return [
+        MediaFile(name.decode("latin-1"), prg, error=error)
+        for name, prg, error in _tap.programs(pulses)
+    ]
+
+
 def read_t64(data: bytes) -> List[MediaFile]:
     """Every normal file on a ``.t64`` tape image, load address prepended.
 
     End addresses are unreliable in the wild (0, or a fixed bogus value), so a
     file's length is clamped to the gap before the next file's offset.
     """
-    if not data.startswith(b"C64") or len(data) < 0x40:
+    if (
+        len(data) < 0x40
+        or not data.startswith(b"C64")
+        or data.startswith((CRT_SIGNATURE, TAP_SIGNATURE))
+    ):
         raise MediaError("not a t64: bad signature")
     slots = min(data[0x22] | data[0x23] << 8, (len(data) - 0x40) // 32)
     entries = [data[0x40 + 32 * i : 0x60 + 32 * i] for i in range(slots)]
@@ -284,14 +308,17 @@ def iter_prgs(
     data: bytes | Disk | MfmDisk,
     on_error: ErrorHandler = None,
     disks: bool = True,
+    *,
+    tapes: bool = True,
 ) -> Iterator[Tuple[str, bytes]]:
-    """``(path, bytes)`` for every leaf reached through gzip/zip/disk/t64/p00 nesting.
+    """``(path, bytes)`` for every leaf reached through gzip/zip/disk/tap/t64/p00 nesting.
 
     A loaded Disk or MfmDisk uses its current tracks, yielding the sector image
     with ``disks=False``. Containers are detected by content (disk images by size or
     signature, or by extension when truncated); KryoFlux stream files in a zip are read as one disk per
     set (``prefix/FILE`` paths); paths join names with ``/``; ``disks=False`` yields
-    disk images (and stream files) whole.
+    disk images (and stream files) whole. CRT images are returned whole, as are
+    TAP images with ``tapes=False``.
     ``on_error(path, exc)`` receives unreadable members and truncated disk files, and
     iteration continues; without it, only unreadable members raise.
     """
@@ -305,7 +332,9 @@ def iter_prgs(
                 yield name, sectors
         elif data[:2] == b"\x1f\x8b":
             inner = name[:-3] if low.endswith(".gz") else name
-            yield from iter_prgs(inner, gzip.decompress(data), on_error, disks)
+            yield from iter_prgs(
+                inner, gzip.decompress(data), on_error, disks, tapes=tapes
+            )
         elif data[:4] == b"PK\x03\x04":
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 infos = [i for i in zf.infolist() if not i.is_dir()]
@@ -317,7 +346,21 @@ def iter_prgs(
                 for info in infos:
                     if info.filename not in in_sets:
                         member = f"{name}/{info.filename}"
-                        yield from iter_prgs(member, zf.read(info), on_error, disks)
+                        yield from iter_prgs(
+                            member, zf.read(info), on_error, disks, tapes=tapes
+                        )
+        elif data.startswith(CRT_SIGNATURE) or (
+            not tapes and data.startswith(TAP_SIGNATURE)
+        ):
+            yield name, data
+        elif data.startswith(TAP_SIGNATURE) or low.endswith(".tap"):
+            for f in read_tap(data):
+                path = f"{name}/{f.name}" if f.name else name
+                if f.error:
+                    if on_error:
+                        on_error(path, MediaError(f.error))
+                else:
+                    yield path, f.data
         elif not disks and (
             len(data) in GEOMETRY_BY_SIZE
             or low.endswith(DISK_EXTS + GCR_EXTS + MFM_EXTS)
@@ -343,3 +386,21 @@ def iter_prgs(
         if on_error is None:
             raise
         on_error(name, exc)
+
+
+def iter_leaves(
+    name: str, data: bytes, on_error: ErrorHandler = None
+) -> Iterator[Tuple[str, bytes, str]]:
+    """Walk archives and disk directories with intact CRT and TAP images.
+
+    Each result is ``(path, payload, kind)``. Other leaves follow :func:`iter_prgs`
+    and have kind ``"prg"``.
+    """
+    for path, payload in iter_prgs(name, data, on_error, tapes=False):
+        if payload.startswith(CRT_SIGNATURE):
+            kind = "crt"
+        elif payload.startswith(TAP_SIGNATURE):
+            kind = "tap"
+        else:
+            kind = "prg"
+        yield path, payload, kind

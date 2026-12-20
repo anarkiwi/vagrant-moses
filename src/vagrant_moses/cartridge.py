@@ -30,6 +30,25 @@ _HEADER = struct.Struct(">16sIHHBBB5x32s")
 _CHIP = struct.Struct(">4sIHHHH")
 
 
+class Mapping(NamedTuple):
+    """Cartridge selection and effective CPU port bits at an access or decode."""
+
+    port: int
+    bank: int
+    exrom: bool
+    game: bool
+    ram_on: bool
+
+
+def mapping(value: int) -> Mapping | None:
+    """Decode a trace bank, copy mapping or segment mapping. None without a cartridge."""
+    if not value & 64:
+        return None
+    return Mapping(
+        value & 7, value >> 7, bool(value & 8), bool(value & 16), bool(value & 32)
+    )
+
+
 class CrtError(ValueError):
     """A damaged or unsupported CRT image."""
 
@@ -138,6 +157,8 @@ __all__ = [
     "Cartridge",
     "Chip",
     "CrtError",
+    "Mapping",
+    "mapping",
     "attach",
     "cartridge_of",
     "read_crt",

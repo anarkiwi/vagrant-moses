@@ -172,7 +172,8 @@ class Facts(NamedTuple):
     call's entry ``sp``) and bank bits per start; the opcodes fetched per start, the data
     addresses each start read (``store`` false) or stored (true) as ``((pc, store),
     addresses)``, and the interrupt kinds (:data:`SOURCES` index, 4 BRK) entered at each
-    handler pc."""
+    handler pc. Use ``cartridge.mapping`` to decode the bank bits when a cartridge is attached.
+    """
 
     starts: List[int]
     edges: List[Tuple[int, int]]
