@@ -10,7 +10,7 @@
 use jennings_core::{Core, System, Wires};
 
 use super::{Drive, Stop, IEC_LINES, LINE_BYTES};
-use crate::bus::{set_rise, ticks, Peer};
+use crate::bus::{set_rise, ticks};
 use crate::iec::{self, ACK_MASK, ATN, CLK, DATA, RESET, SRQ};
 
 /// Leader cycles between catch-ups.
@@ -24,12 +24,12 @@ const IEC_MASK: u32 = (1 << IEC_LINES) - 1;
 /// sample, at most a cycle and a half back.
 const HISTORY: u64 = 4_000;
 /// Drive cycles past which a limit is no limit: their ticks stay in range.
-const FOREVER: u64 = 1 << 50;
+pub(super) const FOREVER: u64 = 1 << 50;
 /// Ticks short of a time asked for that a run goes in one go; past them it checks each
 /// instruction against that time.
 const UNTIL_MARGIN: u64 = 24_000;
-/// Ticks a drive catching up with the leader may run past it: an instruction at 1 MHz.
-const LAG_TICKS: u64 = 8_000;
+/// A fenced follower can be parked one instruction behind the leader at 1 MHz.
+const MAX_INSTRUCTION: u64 = 8_000;
 /// The lines only the host drives, as they stand.
 const HOST_ONLY: u32 = 1 << ATN | 1 << RESET;
 const COPIED: [u32; 3] = [CLK, DATA, SRQ];
@@ -107,7 +107,7 @@ impl Standalone {
         let slices: Vec<&[u64]> = clocks.iter().map(Vec::as_slice).collect();
         let wires = Wires::with_clocks(&slices).map_err(str::to_string)?;
         set_rise(&wires, rise_us);
-        wires.set_history(HISTORY);
+        wires.set_history(HISTORY + if drives.len() > 1 { MAX_INSTRUCTION } else { 0 });
         let host = wires.add_source();
         wires.schedule(host, None, &[(0, host_extra(0))], HOST_MASK)?;
         for (i, d) in drives.iter_mut().enumerate() {
@@ -134,12 +134,18 @@ impl Standalone {
         drives
     }
 
-    fn system(&mut self) -> System<'_> {
+    fn system(&mut self, fence: Option<u64>) -> System<'_> {
         let cores: Vec<Box<dyn Core + '_>> = self
             .drives
             .iter_mut()
             .enumerate()
-            .map(|(i, d)| d.core(i as u32))
+            .map(|(i, d)| {
+                Box::new(super::DriveCore {
+                    d,
+                    index: i as u32,
+                    fence: fence.filter(|_| i != 0).map(|t| (&*self.wires, t)),
+                }) as Box<dyn Core>
+            })
             .chain(std::iter::once(Box::new(Clock) as Box<dyn Core>))
             .collect();
         System::new(&self.wires, cores, QUANTUM).expect("cores on their wires")
@@ -165,16 +171,28 @@ impl Standalone {
         self.tick(0)
     }
 
+    /// Has any completed cycle sampled the wires at or after `at`?
+    pub fn sampled_since(&self, at: u64) -> bool {
+        self.drives.iter().enumerate().any(|(i, d)| {
+            let cycles = d.cpu().cycles;
+            cycles > 0 && self.wires.access_tick(i, cycles - 1) >= at
+        })
+    }
+
     /// Run every drive to its first instruction boundary at or after tick `limit`, or until
     /// a line in `mask` changes: the tick of the change. A change the run went past, as
     /// when an instruction that starts before `limit` makes it after `limit`, counts.
     pub(crate) fn run_ticks(&mut self, mask: u32, limit: u64) -> Option<u64> {
+        self.run_step(mask, limit, None)
+    }
+
+    fn run_step(&mut self, mask: u32, limit: u64, fence: Option<u64>) -> Option<u64> {
         if self.now() >= limit && mask == 0 {
             return None;
         }
         let from = self.now();
         let base = self.wires.low_at(from) & mask;
-        if let Some(t) = self.system().run_until(mask, limit) {
+        if let Some(t) = self.system(fence).run_until(mask, limit) {
             return Some(t);
         }
         if mask == 0 {
@@ -198,7 +216,7 @@ impl Standalone {
     /// or after that time.
     pub fn run_drive(&mut self, i: usize, cycles: u64) {
         if i == 0 {
-            self.system().run(cycles.min(FOREVER));
+            self.system(None).run(cycles.min(FOREVER));
             return;
         }
         let limit = self.tick_at(i, self.drives[i].cpu().cycles.saturating_add(cycles));
@@ -243,7 +261,10 @@ impl Standalone {
             .fold(0, |m, &i| m | iec::own_mask(i as u32, mask));
         let end = self.tick_at(first, start.saturating_add(limit));
         let (changed, fenced) = match until {
-            Some(u) => self.run_fenced(bits, end, u),
+            Some(u) => {
+                let (changed, fenced) = self.run_fenced(bits, end, u);
+                (changed.is_some(), fenced)
+            }
             None => (self.run_ticks(bits, end).is_some(), false),
         };
         let cycles = self.drives[first].cpu().cycles;
@@ -263,37 +284,21 @@ impl Standalone {
         (why, cycles)
     }
 
-    /// Run as [`Standalone::run_ticks`] to tick `end`, but with every drive stopping at its
-    /// last instruction boundary from which the next instruction's last cycle reaches the
-    /// wires before tick `until`: the leader exactly, the others catching up with it no
-    /// more than [`LAG_TICKS`] past it. Whether a watched line changed, and whether
-    /// `until` stopped it.
-    fn run_fenced(&mut self, bits: u32, end: u64, until: u64) -> (bool, bool) {
-        let (changed, fenced) = self.run_fenced_lag(bits, end, until, true);
-        (changed.is_some(), fenced)
-    }
-
     /// Run every drive to tick `end` or, the leader exactly, to its last instruction
     /// boundary from which the next instruction's last cycle reaches the wires before tick
-    /// `until`, the others catching up with it, each to its first boundary at or after
-    /// it: whether `until` stopped it first.
+    /// `until`, the others catching up only while their accesses also precede
+    /// that tick: whether `until` stopped it first.
     pub(crate) fn fence_leader(&mut self, end: u64, until: u64) -> bool {
-        self.run_fenced_lag(0, end, until, false).1
+        self.run_fenced(0, end, until).1
     }
 
     /// [`Standalone::fence_leader`], also stopping as [`Standalone::run_ticks`] does when a
     /// line of `mask` changes: the tick of the change, and whether `until` stopped it.
     pub(crate) fn change_before(&mut self, mask: u32, end: u64, until: u64) -> (Option<u64>, bool) {
-        self.run_fenced_lag(mask, end, until, false)
+        self.run_fenced(mask, end, until)
     }
 
-    fn run_fenced_lag(
-        &mut self,
-        bits: u32,
-        end: u64,
-        until: u64,
-        lag: bool,
-    ) -> (Option<u64>, bool) {
+    fn run_fenced(&mut self, bits: u32, end: u64, until: u64) -> (Option<u64>, bool) {
         let early = until.saturating_sub(UNTIL_MARGIN).min(end);
         if self.now() < early {
             if let Some(t) = self.run_ticks(bits, early) {
@@ -306,15 +311,11 @@ impl Standalone {
             }
             let c = self.drives[0].cpu().cycles;
             let span = self.drives[0].next_span();
-            let next = self.tick_at(0, c + span);
-            let lagging = (1..self.drives.len()).any(|i| self.tick(i) < next);
-            if self.wires.access_tick(0, c + span - 1) >= until
-                || lag && lagging && next + LAG_TICKS > until
-            {
+            if self.wires.access_tick(0, c + span - 1) >= until {
                 return (None, true);
             }
             let step = self.tick_at(0, c + 1);
-            if let Some(t) = self.run_ticks(bits, step) {
+            if let Some(t) = self.run_step(bits, step, Some(until)) {
                 return (Some(t), false);
             }
         }
@@ -455,7 +456,7 @@ impl Standalone {
         }
     }
 
-    /// The lines the host holds low as of tick `at`.
+    /// The lines the host holds low at tick `at`.
     pub fn host_low(&self, at: u64) -> u32 {
         let low = self.wires.low_at(at);
         COPIED
@@ -463,7 +464,7 @@ impl Standalone {
             .fold(low & HOST_ONLY, |m, &l| m | (low >> iec::host(l) & 1) << l)
     }
 
-    /// The lines low on the bus as of tick `at`, rise included, with the serial port
+    /// The lines low on the bus at tick `at`, rise included, with the serial port
     /// changes each drive makes before `at` that its run has not reached yet.
     pub fn bus_low(&self, at: u64) -> u32 {
         let ahead: Vec<(usize, u64)> = (0..self.drives.len())
@@ -538,7 +539,7 @@ impl Standalone {
             out.extend(j.to_le_bytes());
             out.extend(seed.to_le_bytes());
         }
-        out.extend(self.system().save());
+        out.extend(self.system(None).save());
         out
     }
 
@@ -549,7 +550,9 @@ impl Standalone {
         }
         let f = |at: usize| f64::from_le_bytes(state[at..at + 8].try_into().expect("8"));
         let u = |at: usize| u64::from_le_bytes(state[at..at + 8].try_into().expect("8"));
-        self.system().load(&state[head..]).map_err(str::to_string)?;
+        self.system(None)
+            .load(&state[head..])
+            .map_err(str::to_string)?;
         self.rise_us = f(4);
         for i in 0..self.jitter.len() {
             self.jitter[i] = (f(12 + 16 * i), u(20 + 16 * i));

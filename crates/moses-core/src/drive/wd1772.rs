@@ -219,6 +219,8 @@ pub struct WdConfig {
     pub spinup: i64,
     pub force_busy: i64,
     pub drq_lead: i64,
+    /// Extra read deadline in cycles. Zero disables it, -1 applies DRQ_WINDOW
+    /// only outside Read Sector, where the next byte sets the deadline.
     pub drq_window: i64,
     pub tr00: i64,
     pub stops: (i64, i64),
@@ -237,7 +239,7 @@ impl Default for WdConfig {
             spinup: 0,
             force_busy: 0,
             drq_lead: 0,
-            drq_window: DRQ_WINDOW,
+            drq_window: -1,
             tr00: T0_OK,
             stops: (OUTER_STOP, INNER_STOP),
             busy_min: BUSY_MIN,
@@ -691,7 +693,12 @@ impl Wd {
 
     fn expire(&mut self, t: i64) {
         let w = &mut self.w;
-        if w.win != 0 && w.stat & DRQ != 0 && t - w.drqt > w.win {
+        let window = match w.win {
+            -1 if w.cmd & 0xE0 == 0x80 => 0,
+            -1 => DRQ_WINDOW,
+            cycles => cycles,
+        };
+        if window != 0 && w.stat & DRQ != 0 && t - w.drqt > window {
             w.stat = w.stat & !DRQ | LD;
         }
     }

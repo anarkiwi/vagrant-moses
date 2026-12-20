@@ -362,6 +362,15 @@ def test_a_read_byte_waiting_past_the_drq_window_is_lost(media, window, poll, lo
     assert (wd.drq_wait > simwd.DRQ_WINDOW) == (not window)
 
 
+def test_read_sector_keeps_data_until_the_next_byte(media):
+    wd = drive(media)
+    c = seek(wd, 3)
+    data, _, _, status = read_sector(wd, c, 1, poll=50)
+    assert wd.drq_wait > simwd.DRQ_WINDOW
+    assert not status & LD
+    assert data == sector_payload(3, 0)[0].tobytes()
+
+
 def test_read_sector_errors(media):
     wd = drive(media)
     data, mark, _ = wd.media.track(0, 1)

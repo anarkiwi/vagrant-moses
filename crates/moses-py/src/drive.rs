@@ -521,7 +521,7 @@ impl Drive {
     /// `(reason, state, host_low, cycle)`: the lines the host holds at the end, `follow`
     /// included, and this drive's cycle count. `resume` continues a state a limit stopped;
     /// `after` starts this program at another's time and lines; else `at_us` (None: now)
-    /// is its origin, `"late"` if behind now.
+    /// is its origin, `"late"` if a drive already sampled at or past it.
     #[pyo3(signature = (ops, n, data, budget, limit, cut, follow, stamps, clock_hz, sync, resume=None, after=None, at_us=None))]
     #[allow(clippy::too_many_arguments)]
     fn run_host(
@@ -564,8 +564,8 @@ impl Drive {
             (None, None) => {
                 let now = bus.now();
                 let origin = at.unwrap_or(now);
-                let run = HostRun::new(origin, bus.host_low(origin.max(now)) & lines);
-                if at.is_some_and(|t| t < now) {
+                let run = HostRun::new(origin, bus.host_low(origin) & lines);
+                if at.is_some_and(|t| t < now && bus.sampled_since(t)) {
                     let cycle = bus.drives[self.i].cpu().cycles;
                     let low = bus.host_low(now) & lines;
                     return Ok(("late", HostState { run, clock_hz }, low, cycle));
