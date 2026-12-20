@@ -15,6 +15,11 @@ value ([native.md](native.md#nativesid)).
   to each `drain_writes()` tuple and each little-endian i64 record in `drain_packed()`.
   Host and DMA writes report -1. Both bus writes of an INC share a PC. The default
   keeps triples and allocates no PC log. `drain_rows()` always returns triples.
+- **Data reads.** On the native backend, `NativeSid(model, source=True)` appends both
+  the instruction PC and the most recent CPU data-load address to each write. Fetches,
+  stack traffic and dummy reads leave the address unchanged. Host and DMA writes and
+  writes before the first load report -1. `machine.clear_last_load()` starts a fresh
+  interval, for example after boot. Draining the logs preserves the address.
 - **One chip per SID, at caller-given bases.** `Machine(sids={0xD400: NativeSid("6581"),
   0xD420: NativeSid("8580"), 0xDE00: NativeSid("6581")})` places any number of them. The
   host passes the bases and models from the PSID header, since vagrant-moses knows no

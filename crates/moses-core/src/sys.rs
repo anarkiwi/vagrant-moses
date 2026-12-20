@@ -130,6 +130,7 @@ pub struct Sys {
     pub io: bool,
     pub pending: VecDeque<(u16, u8)>,
     pub last_read: u8,
+    pub last_load: i32,
     pub seed: u32,
     /// SID device bases (as keyed by the caller) and their host index.
     pub sids: Vec<(u32, SidDev)>,
@@ -227,6 +228,7 @@ impl Sys {
             io,
             pending,
             last_read,
+            last_load,
             seed,
             sids,
             events,
@@ -283,6 +285,7 @@ impl Sys {
             io: *io,
             pending: pending.clone(),
             last_read: *last_read,
+            last_load: *last_load,
             seed: *seed,
             sids,
             events: events.clone(),
@@ -566,9 +569,13 @@ impl Sys {
                     h.sid_write(dev, cycle, reg, value);
                 }
                 // SAFETY: serialised by the machine's run claim; no reference outlives the call.
-                Some(SidDev::Logged(state, _)) => {
-                    unsafe { state.state() }.write_at(cycle, reg, value, pc)
-                }
+                Some(SidDev::Logged(state, _)) => unsafe { state.state() }.write_from(
+                    cycle,
+                    reg,
+                    value,
+                    pc,
+                    if pc < 0 { -1 } else { self.last_load },
+                ),
             }
         } else if page < 0xDC {
             self.colour[(addr & 0x3FF) as usize] = value & 0x0F;
@@ -784,6 +791,7 @@ impl<H: Host> Bus for BusRef<'_, H> {
 
     #[inline(always)]
     fn load(&mut self, addr: u16) -> u8 {
+        self.s.last_load = i32::from(addr);
         if H::WATCH {
             if let Some(c) = self.s.cp.as_deref_mut() {
                 c.notes.load = Some(addr);

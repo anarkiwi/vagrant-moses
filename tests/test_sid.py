@@ -240,3 +240,34 @@ def test_instruction_pcs_on_both_chips(backend):
     first.write(200, 0, 3)
     assert first.drain_writes() == [(200, 0, 3, -1)]
     assert second.drain_packed() == b""
+
+
+@pytest.mark.skipif(not vm.NATIVE, reason="native data-load log")
+def test_source_addresses():
+    first, second = (vm.NativeSid("6581", print, source=True) for _ in range(2))
+    machine = Machine(sids={0xD400: first, 0xD420: second})
+    place(
+        machine.ram,
+        """
+        LDA #$12
+        STA $D400
+        LDA $3000
+        PHA
+        PLA
+        STA $D420
+        INC $D400
+    done: JMP done
+    """,
+        ORG,
+    )
+    machine.ram[0x3000] = 73
+    machine.run(machine.reset(ORG) + 100)
+    assert [w[1:] for w in first.drain_writes()] == [
+        (0, 18, ORG + 2, -1),
+        (0, 18, ORG + 13, 0xD400),
+        (0, 19, ORG + 13, 0xD400),
+    ]
+    assert struct.unpack("<5q", second.drain_packed())[1:] == (0, 73, ORG + 10, 0x3000)
+    machine.clear_last_load()
+    machine.io_write(0xD420, 7)
+    assert second.drain_writes()[0][1:] == (0, 7, -1, -1)

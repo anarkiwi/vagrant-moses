@@ -1742,6 +1742,12 @@ impl Machine {
         Self::port_hook(slf, core)
     }
 
+    /// Start a new interval for NativeSid source addresses.
+    fn clear_last_load(&self) -> PyResult<()> {
+        self.core()?.s.last_load = -1;
+        Ok(())
+    }
+
     /// A read of the I/O page `$D000-$DFFF`, whatever the banking.
     fn io_read(&self, addr: i64) -> PyResult<u8> {
         let core = self.core()?;
@@ -3166,13 +3172,14 @@ impl NativeSid {
     }
 
     #[new]
-    #[pyo3(signature = (model, on_read=None, rows=true, pc=false))]
+    #[pyo3(signature = (model, on_read=None, rows=true, pc=false, source=false))]
     fn new(
         py: Python<'_>,
         model: &str,
         on_read: Option<Py<PyAny>>,
         rows: bool,
         pc: bool,
+        source: bool,
     ) -> PyResult<Self> {
         if !matches!(model, "6581" | "8580") {
             return Err(PyValueError::new_err("model must be '6581' or '8580'"));
@@ -3187,7 +3194,8 @@ impl NativeSid {
         // SAFETY: the state is not shared yet.
         let state = unsafe { shared.state() };
         state.keep_rows = rows;
-        state.pcs = pc.then(Vec::new);
+        state.pcs = (pc || source).then(Vec::new);
+        state.sources = source.then(Vec::new);
         Ok(NativeSid {
             shared: Arc::new(shared),
             on_read,
@@ -3227,6 +3235,12 @@ impl NativeSid {
                 .into_iter()
                 .zip(std::mem::take(pcs))
                 .map(|((c, r, v), pc)| (c, r, v, pc));
+            if let Some(sources) = &mut state.sources {
+                let rows = rows
+                    .zip(std::mem::take(sources))
+                    .map(|((c, r, v, pc), addr)| (c, r, v, pc, addr));
+                return Ok(PyList::new(py, rows)?.into_any());
+            }
             return Ok(PyList::new(py, rows)?.into_any());
         }
         Ok(writes.into_pyobject(py)?.into_any())
@@ -3235,14 +3249,25 @@ impl NativeSid {
     /// Little-endian i64 fields in drain_writes order.
     fn drain_packed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let state = self.state()?;
-        let mut b =
-            Vec::with_capacity(state.writes.len() * if state.pcs.is_some() { 32 } else { 24 });
+        let mut b = Vec::with_capacity(
+            state.writes.len()
+                * if state.sources.is_some() {
+                    40
+                } else if state.pcs.is_some() {
+                    32
+                } else {
+                    24
+                },
+        );
         for (i, &(c, r, v)) in state.writes.iter().enumerate() {
             for x in [c, i64::from(r), i64::from(v)] {
                 b.extend(x.to_le_bytes());
             }
             if let Some(pcs) = &state.pcs {
                 b.extend(i64::from(pcs[i]).to_le_bytes());
+                if let Some(sources) = &state.sources {
+                    b.extend(i64::from(sources[i]).to_le_bytes());
+                }
             }
         }
         state.clear_writes();
