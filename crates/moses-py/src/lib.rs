@@ -1225,6 +1225,17 @@ impl Machine {
         Ok(core.s.wp.get_or_insert_with(Box::default).add_break(addr))
     }
 
+    fn _break_range(&self, lo: u16, hi: u16, unit: Option<u8>) -> PyResult<u32> {
+        if lo > hi {
+            return Err(PyValueError::new_err("empty breakpoint range"));
+        }
+        let wp = match unit {
+            Some(u) => self.stopping(u)?.wp_mut(),
+            None => self.core()?.s.wp.get_or_insert_with(Box::default),
+        };
+        Ok(wp.add_break_range(lo, hi))
+    }
+
     /// Clear breakpoint `id`.
     fn clear_breakpoint(&self, id: u32) -> PyResult<()> {
         let core = self.core()?;
@@ -1389,6 +1400,123 @@ impl Machine {
         host.err.map_or(Ok(v), Err)
     }
 
+    fn _monitor_record(&self, unit: u8, depth: usize) -> PyResult<()> {
+        let history = moses_core::machine::History::new(depth);
+        if unit == 0 {
+            self.core()?.history = history;
+        } else {
+            self.attached(unit)?.history = history;
+        }
+        Ok(())
+    }
+
+    fn _monitor_history<'py>(
+        &self,
+        py: Python<'py>,
+        unit: u8,
+        count: usize,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let history = if unit == 0 {
+            &self.core()?.history
+        } else {
+            &self.attached(unit)?.history
+        };
+        let n = history.rows.len().min(count);
+        let mut out = Vec::with_capacity(4 + n * 48);
+        out.extend((n as u32).to_le_bytes());
+        for row in history.rows.iter().skip(history.rows.len() - n) {
+            out.extend([47, 8, 0]);
+            let [a, x, y, sp, p] = row.regs;
+            for (id, v) in [a.into(), x.into(), y.into(), row.pc, sp.into(), p.into()]
+                .into_iter()
+                .enumerate()
+            {
+                out.extend([3, id as u8]);
+                out.extend(v.to_le_bytes());
+            }
+            out.extend([3, 8, 255, 255, 3, 9, 255, 255]);
+            out.extend(row.clock.to_le_bytes());
+            out.push(4);
+            out.extend(row.bytes);
+            out.push(255);
+        }
+        Ok(PyBytes::new(py, &out))
+    }
+
+    fn _monitor_reset_drive(&self, unit: u8) -> PyResult<()> {
+        self.attached(unit)?.reset();
+        Ok(())
+    }
+
+    fn _monitor_read<'py>(
+        &self,
+        py: Python<'py>,
+        space: u8,
+        start: u16,
+        count: u32,
+        bank: u16,
+        effects: bool,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let range = start as u32..(start as u32 + count.min(65536)).min(65536);
+        let mut out = Vec::with_capacity(range.len());
+        if space != 0 {
+            let drive = self.attached(space.saturating_add(7))?;
+            for addr in range {
+                out.push(if effects {
+                    drive.cpu_read(addr as u16)
+                } else {
+                    drive.peek(addr as u16)
+                });
+            }
+        } else {
+            let core = self.core()?;
+            let mut host = self.host();
+            for addr in range {
+                let addr = addr as u16;
+                let page = core.s.monitor_page(bank, addr);
+                out.push(if bank == 0 && addr < 2 {
+                    core.peek(&mut host, addr)
+                } else if page != moses_core::sys::IO {
+                    core.s.image(page)[addr as usize]
+                } else if effects {
+                    core.s.io_get(&mut host, addr)
+                } else {
+                    core.s.io_peek(addr)
+                });
+            }
+            if effects {
+                core.s.flush(&mut host);
+            }
+            if let Some(err) = host.err {
+                return Err(err);
+            }
+        }
+        Ok(PyBytes::new(py, &out))
+    }
+
+    fn _monitor_write(slf: &Bound<'_, Self>, start: u16, bank: u16, data: &[u8]) -> PyResult<()> {
+        let me = slf.get();
+        let core = me.core()?;
+        let mut host = me.host();
+        core.monitor_edit();
+        for (offset, value) in data.iter().copied().enumerate() {
+            let addr = start.wrapping_add(offset as u16);
+            let page = core.s.monitor_page(bank, addr);
+            if page == moses_core::sys::IO {
+                core.s.io_put(&mut host, addr, value);
+            } else if bank == 0 {
+                core.poke(addr, value);
+            } else if page == 0 {
+                core.s.ram[addr as usize] = value;
+            }
+        }
+        core.s.flush(&mut host);
+        if let Some(err) = host.err {
+            return Err(err);
+        }
+        Self::port_hook(slf, core)
+    }
+
     /// A read of the I/O page `$D000-$DFFF`, whatever the banking.
     fn io_read(&self, addr: i64) -> PyResult<u8> {
         let core = self.core()?;
@@ -1434,6 +1562,10 @@ impl Machine {
             // SAFETY: as above; the pointees outlive this closure.
             let (core, bus) = unsafe { (&mut *core.0, &mut *bus.0) };
             match bus {
+                // A staged reset fetch precedes the first bus instruction.
+                Some(_) if boundary && limit == core.t && !core.boundary() => {
+                    core.run_boundary(&mut host, limit)
+                }
                 Some(bus) => bus.run(core, &mut host, limit),
                 None if boundary => core.run_boundary(&mut host, limit),
                 None => core.run(&mut host, limit),
@@ -1873,6 +2005,20 @@ impl Machine {
         for (i, &v) in data.iter().enumerate() {
             d.poke(addr.wrapping_add(i as u16), v);
         }
+        Ok(())
+    }
+
+    fn _monitor_set_regs(&self, unit: u8, regs: (u16, u8, u8, u8, u8, u8)) -> PyResult<()> {
+        let cpu = if unit == 0 {
+            let core = self.core()?;
+            core.monitor_edit();
+            core.forget_regs();
+            &mut core.cpu
+        } else {
+            self.attached(unit)?.cpu_mut()
+        };
+        (cpu.pc, cpu.a, cpu.x, cpu.y, cpu.sp) = (regs.0, regs.1, regs.2, regs.3, regs.4);
+        cpu.set_p(regs.5);
         Ok(())
     }
 

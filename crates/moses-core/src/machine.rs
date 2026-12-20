@@ -111,7 +111,46 @@ pub struct Config {
     pub reu: Option<u32>,
 }
 
+pub struct Instruction {
+    pub clock: u64,
+    pub pc: u16,
+    pub regs: [u8; 5],
+    pub bytes: [u8; 3],
+}
+
+#[derive(Default)]
+pub struct History {
+    depth: usize,
+    pub rows: VecDeque<Instruction>,
+}
+
+impl History {
+    pub fn new(depth: usize) -> Self {
+        Self {
+            depth,
+            rows: VecDeque::new(),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.depth != 0
+    }
+
+    pub(crate) fn push(&mut self, cpu: &Cpu, clock: u64, bytes: [u8; 3]) {
+        if self.rows.len() == self.depth {
+            self.rows.pop_front();
+        }
+        self.rows.push_back(Instruction {
+            clock,
+            pc: cpu.pc,
+            regs: [cpu.a, cpu.x, cpu.y, cpu.sp, cpu.p()],
+            bytes,
+        });
+    }
+}
+
 pub struct Core {
+    pub history: History,
     pub cpu: Cpu,
     pub s: Sys,
     layouts: Arc<[Layout]>,
@@ -142,7 +181,7 @@ pub struct Core {
     pub parked: bool,
     /// The watchpoint hit or breakpoint the last run stopped at, if it stopped at one.
     pub last_stop: Option<wp::Stop>,
-    /// The decode in progress is a run's re-decode of a pc the host moved.
+    /// A host edit requires an opcode fetch on the original fetch cycle.
     redecode: bool,
 }
 
@@ -227,6 +266,7 @@ impl Core {
             port_set: false,
             parked: false,
             last_stop: None,
+            history: History::default(),
             redecode: false,
         }
     }
@@ -263,7 +303,8 @@ impl Core {
             port_set,
             parked,
             last_stop: _,
-            redecode: _,
+            history: _,
+            redecode,
         } = self;
         Some(Core {
             cpu: cpu.clone(),
@@ -294,7 +335,8 @@ impl Core {
             port_set: *port_set,
             parked: *parked,
             last_stop: None,
-            redecode: false,
+            history: History::default(),
+            redecode: *redecode,
         })
     }
 
@@ -317,11 +359,13 @@ impl Core {
         cpu.set_p(0);
         self.forget_regs();
         self.restart(entry);
+        self.jammed = false;
         self.parked = false;
     }
 
     /// Continue at `pc` through the BRK sequence's last cycle ([`FN`]).
     fn restart(&mut self, pc: u16) {
+        self.redecode = false;
         self.target = pc;
         self.layout = BRK_LAYOUT;
         self.idx = 6;
@@ -922,6 +966,11 @@ impl Core {
         self.s.wp.as_deref()?.owed_at(self.t - 1, self.cpu.pc)
     }
 
+    /// A monitor edit can change the opcode, effective address or branch decision.
+    pub fn monitor_edit(&mut self) {
+        self.redecode = self.boundary() && self.layout != BRK_LAYOUT;
+    }
+
     /// Whether the host moved `pc` since the CPU stopped at a decode.
     pub fn moved(&self) -> bool {
         self.layout != BRK_LAYOUT && self.idx == 0 && self.cpu.pc != self.op_pc
@@ -934,7 +983,7 @@ impl Core {
         let start = t;
         if t < limit {
             self.parked = false;
-            if self.moved() {
+            if self.redecode || self.moved() {
                 self.redecode = true;
                 self.decode(h);
                 self.redecode = false;
@@ -980,6 +1029,15 @@ impl Core {
                     t += 1;
                     continue;
                 }
+            }
+            if self.history.enabled() && self.idx == 0 && self.layout != BRK_LAYOUT {
+                let pc = self.cpu.pc;
+                let operand = |offset| {
+                    let addr = pc.wrapping_add(offset);
+                    crate::prog::peek(&self.s, addr).unwrap_or_else(|| self.s.io_peek(addr))
+                };
+                let bytes = [self.layout as u8, operand(1), operand(2)];
+                self.history.push(&self.cpu, (t - 1) as u64, bytes);
             }
             self.idx += 1;
             if H::WATCH {
