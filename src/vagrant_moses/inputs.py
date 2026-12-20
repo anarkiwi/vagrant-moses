@@ -8,9 +8,11 @@ clock it. The beam helpers map machine cycles to ``(frame, line, line_cycle)`` a
 
 from __future__ import annotations
 
+from itertools import batched
 from typing import List, Tuple
 
 import numpy as np
+from vice_driver import keys as matrix
 
 _ARITY = {"key": 3, "joy": 2, "restore": 1, "freeze": 0}
 KINDS = (*_ARITY, "tape")
@@ -19,33 +21,23 @@ JOY_UP, JOY_DOWN, JOY_LEFT, JOY_RIGHT, JOY_FIRE = (1 << n for n in range(5))
 NEVER = 1 << 62
 Event = Tuple
 
-#: The left SHIFT key's ``(row, col)``.
-KEY_SHIFT = (1, 7)
-_ = None
-#: The PETSCII code each key types, by ``[row][col]`` (PA line, PB line); ``None`` for SHIFT,
-#: CTRL and C=.
-UNSHIFTED = (
-    (0x14, 0x0D, 0x1D, 0x88, 0x85, 0x86, 0x87, 0x11),
-    (*b"3WA4ZSE", _),
-    tuple(b"5RD6CFTX"),
-    tuple(b"7YG8BHUV"),
-    tuple(b"9IJ0MKON"),
-    tuple(b"+PL-.:@,"),
-    (0x5C, *b"*;", 0x13, _, *b"=", 0x5E, *b"/"),
-    (*b"1", 0x5F, _, *b"2 ", _, *b"Q", 0x03),
-)
-#: As :data:`UNSHIFTED`, with SHIFT held.
-SHIFTED = (
-    (0x94, 0x8D, 0x9D, 0x8C, 0x89, 0x8A, 0x8B, 0x91),
-    (*b"#", 0xD7, 0xC1, *b"$", 0xDA, 0xD3, 0xC5, _),
-    (*b"%", 0xD2, 0xC4, *b"&", 0xC3, 0xC6, 0xD4, 0xD8),
-    (*b"'", 0xD9, 0xC7, *b"(", 0xC2, 0xC8, 0xD5, 0xD6),
-    (*b")", 0xC9, 0xCA, *b"0", 0xCD, 0xCB, 0xCF, 0xCE),
-    (0xDB, 0xD0, 0xCC, 0xDD, *b">[", 0xBA, *b"<"),
-    (0xA9, 0xC0, *b"]", 0x93, _, *b"=", 0xDE, *b"?"),
-    (*b"!", 0x5F, _, *b'"', 0xA0, _, 0xD1, 0x83),
-)
-del _
+KEY_SHIFT = matrix.lookup("LSHIFT")
+UNSHIFTED = tuple(tuple(key.plain for key in row) for row in batched(matrix.MATRIX, 8))
+SHIFTED = tuple(tuple(key.shifted for key in row) for row in batched(matrix.MATRIX, 8))
+
+
+def chord_events(names, start: int, hold: int) -> List[Event]:
+    """Press a named chord together, then release it after hold cycles."""
+    chord = tuple(dict.fromkeys(matrix.chord_to_keys(*names)))
+    if not chord or start < 0 or hold < 1:
+        raise ValueError(
+            "a nonempty chord, nonnegative start and positive hold required"
+        )
+    return [
+        (cycle, "key", row, col, down)
+        for cycle, down in ((start, True), (start + hold, False))
+        for row, col in chord
+    ]
 
 
 def _petscii_keys():
@@ -296,6 +288,7 @@ __all__ = [
     "SHIFTED",
     "UNSHIFTED",
     "key_events",
+    "chord_events",
     "petscii",
     "JOY_DOWN",
     "JOY_FIRE",

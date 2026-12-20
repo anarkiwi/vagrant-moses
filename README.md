@@ -7,7 +7,7 @@ machine matching libsidplayfp, an optional 17xx REU matching VICE, a datasette r
 installed-interrupt-vector discovery, the ROM-free IRQ dispatch path, and native
 extraction of files from release media (zip/gzip, d64/d71/d81, t64, p00).
 
-Pure Python with no runtime dependencies (wheels also carry a native Rust `Machine`); the CPU-driven parts (`Machine`, `flat_mpu`,
+Python with NumPy and vice-driver (wheels also carry a native Rust `Machine`); the CPU-driven parts (`Machine`, `flat_mpu`,
 `KernalHost`) run on jennings via the `cpu` extra; the media CLI's progress bar
 needs the `cli` extra. The native SID is libresidfp, built in from the pinned pylibresidfp
 sources; the pure-Python twin uses pylibresidfp (the `sid` extra). The I/O chips are also a

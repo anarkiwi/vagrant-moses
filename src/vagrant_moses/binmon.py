@@ -95,7 +95,11 @@ class _Session:
                 self.send(code, data, request)
             return
         data = b""
-        if cmd == 0x85:
+        if cmd == 0x77:
+            if body:
+                raise struct.error
+            data = _monitor_memory.screen_packet(m)
+        elif cmd == 0x85:
             version = bytes(int(n) for n in __version__.split("+")[0].split("."))
             data = b"\4" + version[:4].ljust(4, b"\0") + b"\4" + bytes(4)
         elif cmd == 0x86:

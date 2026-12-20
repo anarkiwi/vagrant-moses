@@ -2,6 +2,9 @@
 
 from struct import Struct, error, pack, unpack_from
 
+import numpy as np
+from vice_driver import screen
+
 _BANKS = ((0, b"default"), (0, b"cpu"), (1, b"ram"), (2, b"rom"), (3, b"io"))
 _CPU = (b"A", b"X", b"Y", b"PC", b"SP", b"FL")
 _MAIN = _CPU + (b"00", b"01", b"LIN", b"CYC")
@@ -100,4 +103,45 @@ def dispatch(machine, command: int, body: bytes) -> bytes:
     regs = values(machine, space)
     return pack("<H", len(regs)) + b"".join(
         _REG.pack(3, index, value & 65535) for index, value in enumerate(regs)
+    )
+
+
+def screen_packet(machine):
+    """Pack an asid-vice SCREEN_GET snapshot without advancing the machine."""
+    regs = machine.vic.regs
+    cia = machine.cia2.regs
+    bank = ~cia[0] & cia[2] & 3
+    base = bank << 14
+    control, scroll, layout = regs[17], regs[22], regs[24]
+    mode = ((control & 0x60) | (scroll & 0x10)) >> 4
+    page = base | (layout & 0xF0) << 6
+    chars = base | (layout & 14) << 10
+    bitmap = base | (layout & 8) << 10 if mode & 2 else 0
+    if chars & 0x7000 == 0x1000:
+        kind = (chars >> 11) & 1
+        glyphs = machine._monitor_read(
+            0, 0xD000 + (chars & 0x800), screen.CHARSET_BYTES, 2, False
+        )
+    else:
+        kind = screen.CHARSET_RAM
+        glyphs = machine.ram[chars : chars + screen.CHARSET_BYTES]
+    header = pack(
+        "<13Bx3HI",
+        mode,
+        screen.ROWS,
+        screen.COLS,
+        kind,
+        bank,
+        *(v & 15 for v in regs[32:37]),
+        control,
+        scroll,
+        layout,
+        page,
+        chars,
+        bitmap,
+        screen.PAYLOAD_BYTES,
+    )
+    colours = np.frombuffer(machine.colour, np.uint8, screen.COLOR_BYTES) & 15
+    return b"".join(
+        (header, machine.ram[page : page + screen.SCREEN_BYTES], colours, glyphs)
     )

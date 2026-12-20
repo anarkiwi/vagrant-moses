@@ -7,6 +7,7 @@ from contextlib import contextmanager
 
 import pytest
 from vice_driver.binmon import BinMon, CHECK_STORE, OPCODE
+from vice_driver.screen import parse_screen_response, CHARSET_RAM, CHARSET_ROM_LOWER
 
 from vagrant_moses import binmon, kernal
 from vagrant_moses.machine import Machine, NATIVE
@@ -179,3 +180,36 @@ def test_reconnect_and_framing():
                 client.quit()
         assert server.result(timeout=5) is True
         assert m.history_armed
+
+
+def test_screen_snapshot():
+    """Read both a chargen window and a relocated bitmap in RAM."""
+    machine = Machine(backend="native", roms={0xD000: b"X" * 2048 + b"Y" * 2048})
+    machine.reset(0x1000)
+    with _client(machine) as (client, _):
+        client.mem_set(0xD018, b"\x16", bank="io")
+        client.mem_set(0xD800, b"\xf5", bank="io")
+        client.mem_set(0x0400, b"\x01", bank="ram")
+        cycle = machine.cycle
+        snap = parse_screen_response(client.screen_get())
+        assert (snap.screen_addr, snap.charset_addr, snap.charset_kind) == (
+            0x400,
+            0x1800,
+            CHARSET_ROM_LOWER,
+        )
+        assert (
+            snap.charset == b"Y" * 2048 and snap.cell(0, 0) == 1 and snap.color[0] == 5
+        )
+        assert machine.cycle == cycle
+        client.mem_set(0xDD02, b"\x03", bank="io")
+        client.mem_set(0xDD00, b"\x02", bank="io")
+        client.mem_set(0xD011, b"\x20", bank="io")
+        client.mem_set(0xD018, b"\x28", bank="io")
+        client.mem_set(0x6000, b"\xaa", bank="ram")
+        snap = parse_screen_response(client.screen_get())
+        assert (snap.vic_bank, snap.screen_addr, snap.bitmap_addr) == (
+            1,
+            0x4800,
+            0x6000,
+        )
+        assert snap.charset_kind == CHARSET_RAM and snap.charset[0] == 0xAA
