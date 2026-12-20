@@ -1056,6 +1056,22 @@ class Machine(Bus, Inputs):
         del take
         return []
 
+    def profile_arm(self, *_args, **_kwargs):
+        """The call-stack profiler is native only (``docs/native.md``, Call-stack profile)."""
+        raise NotImplementedError("the call-stack profiler is native only")
+
+    def profile_disarm(self) -> None:
+        """Nothing to disarm: the call-stack profiler is native only."""
+
+    @property
+    def profile_armed(self) -> bool:
+        """Never armed: the call-stack profiler is native only."""
+        return False
+
+    def profile(self, take: bool = False):
+        """``None``: the call-stack profiler is native only."""
+        del take
+
 
 __all__ = [
     "NATIVE",

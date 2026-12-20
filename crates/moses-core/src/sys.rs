@@ -10,6 +10,7 @@ use crate::cia::Cia;
 use crate::copies::Copies;
 use crate::inputs::Inputs;
 use crate::lines::{Lines, REU};
+use crate::profile::Profiler;
 use crate::reu::{Port, Reu};
 use crate::sched::{Sched, E_BADLINE, E_CLEAR_INT, E_EDGE, E_VIC, PHI1};
 use crate::seg::{Segs, END_IO};
@@ -157,6 +158,8 @@ pub struct Sys {
     pub tape: Option<Box<Tape>>,
     /// The cartridge on the expansion port, if any.
     pub cart: Option<Box<Cart>>,
+    /// The call-stack profiler, when armed.
+    pub pf: Option<Box<Profiler>>,
 }
 
 impl Sys {
@@ -193,7 +196,8 @@ impl Sys {
 
     /// An independent copy while no SMC recorder is armed (else `None`). Each logged SID's
     /// state is copied with empty write logs; host devices keep their index. A segment
-    /// profiler is armed afresh with the same boundaries; watchpoints are not copied.
+    /// profiler is armed afresh with the same boundaries; watchpoints are not copied; a
+    /// call-stack profiler is copied with its counts.
     pub fn fork(&self) -> Option<Sys> {
         let Sys {
             sched,
@@ -227,6 +231,7 @@ impl Sys {
             cp,
             tape,
             cart,
+            pf,
         } = self;
         if rec.is_some() {
             return None;
@@ -282,6 +287,7 @@ impl Sys {
             cp: cp.clone(),
             tape: tape.clone(),
             cart: cart.clone(),
+            pf: pf.clone(),
         })
     }
 

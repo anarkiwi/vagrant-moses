@@ -2375,6 +2375,71 @@ impl Machine {
         })
     }
 
+    /// Arm the call-stack profiler afresh (docs/native.md, Call-stack profile): from the
+    /// instruction to run next, the C64 CPU's cycles per routine and raster line.
+    fn profile_arm(&self) -> PyResult<()> {
+        self.core()?.profile_arm();
+        Ok(())
+    }
+
+    /// Disarm the call-stack profiler, dropping its counts.
+    fn profile_disarm(&self) -> PyResult<()> {
+        self.core()?.s.pf = None;
+        Ok(())
+    }
+
+    #[getter]
+    fn profile_armed(&self) -> PyResult<bool> {
+        Ok(self.core()?.s.pf.is_some())
+    }
+
+    /// The call-stack profile so far as a `vagrant_moses.profile.Profile` (`None` while
+    /// disarmed); `take` zeroes the counts, keeping the routines and the shadow stack.
+    #[pyo3(signature = (take=false))]
+    fn profile<'py>(&self, py: Python<'py>, take: bool) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let Some(p) = self.core()?.s.pf.as_deref_mut() else {
+            return Ok(None);
+        };
+        let rs = &p.routines;
+        let col = |f: &dyn Fn(&moses_core::profile::Routine) -> u64| {
+            PyBytes::new(py, &le64(&rs.iter().map(f).collect::<Vec<_>>()))
+        };
+        let entries: Vec<u8> = rs.iter().flat_map(|r| r.entry.to_le_bytes()).collect();
+        let kinds: Vec<u8> = rs.iter().map(|r| r.kind).collect();
+        let mut edges: Vec<_> = p.edges.iter().map(|(&(a, b), &n)| (a, b, n)).collect();
+        edges.sort_unstable();
+        let edge_bytes: Vec<u8> = edges
+            .iter()
+            .flat_map(|&(a, b, n)| {
+                [&a.to_le_bytes()[..], &b.to_le_bytes(), &n.to_le_bytes()].concat()
+            })
+            .collect();
+        let stack: Vec<u8> = p.stack().iter().flat_map(|r| r.to_le_bytes()).collect();
+        let args = (
+            p.cycles(),
+            (
+                PyBytes::new(py, &entries),
+                PyBytes::new(py, &kinds),
+                col(&|r| r.calls),
+                col(&|r| r.self_cycles),
+                PyBytes::new(py, &le64(&p.totals())),
+                col(&|r| r.stalls),
+            ),
+            PyBytes::new(py, &edge_bytes),
+            PyBytes::new(py, &le64(&p.raster)),
+            PyBytes::new(py, &le64(&p.by_line)),
+            PyBytes::new(py, &stack),
+        );
+        let out = py
+            .import("vagrant_moses.profile")?
+            .getattr("build")?
+            .call1(args)?;
+        if take {
+            p.clear();
+        }
+        Ok(Some(out))
+    }
+
     /// Arm the SMC recorder over the lift-time whole-address-space `image` with the per-opcode `table`
     /// (256 bytes, `vagrant_moses.smc.opcode_table`); a re-arm starts afresh.
     #[pyo3(signature = (image, table, banked=true))]

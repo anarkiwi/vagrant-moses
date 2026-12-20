@@ -14,6 +14,7 @@ pub mod iec;
 pub mod inputs;
 pub mod lines;
 pub mod machine;
+pub mod profile;
 pub mod prog;
 pub mod residfp;
 pub mod reu;
