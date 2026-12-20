@@ -25,6 +25,7 @@ vagrant-moses = "vagrant_moses.cli:main"
 
 [project.optional-dependencies]
 cli = ["tqdm>=4"]
+monitor = ["cloudchaymber>=0.13.0", "vice-driver>=0.7.1"]
 # vagrant_moses.images: disk image codecs, GCR/MFM tracks and track statistics.
 images = ["numba>=0.60", "tqdm>=4"]
 # flat_mpu steps jennings' native 6510; the Python Machine and KernalHost cloudchaymber's P-Code one.
