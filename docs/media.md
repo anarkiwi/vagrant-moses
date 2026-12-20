@@ -28,6 +28,24 @@ directory) goes to `on_error(path, exc)` and iteration continues; without a
 handler it raises. A disk file cut short by a broken sector link is still
 yielded and is also passed to `on_error`.
 
+## Listing and mounting one capture
+
+Pass the result of `disks.load` directly to `iter_prgs` to use the same decoded
+tracks for file selection and drive emulation.
+
+```python
+from vagrant_moses import media
+from vagrant_moses.images import disks
+
+disk = disks.load("capture.scp")
+programs = dict(media.iter_prgs("capture", disk))
+machine.attach_drive(8, "1541", disk)
+```
+
+`gcr_sectors(disk)` and `mfm_sectors(disk)` also accept a loaded `drive.Disk`
+or `drive.MfmDisk`, respectively. They read the current tracks each time.
+With a loaded disk, `disks=False` yields the D64, D71 or D81 sector image.
+
 ## Disk images
 
 `read_disk(data, geom=None) -> [MediaFile]` lists every closed file (DEL, SEQ,

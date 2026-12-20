@@ -54,6 +54,7 @@ from .p64 import P64, P64Track, read_p64, write_p64
 from .scp import SCP, FluxTrack, read_scp, write_scp
 from .sector import SectorError
 from .stats import disk_stats, mfm_stats
+from .synth import simulate_flux, synthesize_flux
 
 __all__ = [
     "D64",
@@ -120,9 +121,11 @@ __all__ = [
     "scenarios",
     "scp",
     "sector",
+    "simulate_flux",
     "sniff",
     "stats",
     "survey",
+    "synthesize_flux",
     "to_disk",
     "write_d64",
     "write_d71",

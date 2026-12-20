@@ -217,6 +217,11 @@ def load_disk(path, progress=False):
     if kind not in disks.MFM_KINDS:
         return None
     _, image = disks.parse(head, kind)
+    return from_image(kind, image, progress)
+
+
+def from_image(kind, image, progress=False):
+    """Decode D81 or IMD for analysis, retaining the source rate and oversized layouts."""
     if kind == "imd":
-        return MfmDisk.from_media("imd", imd.to_tracks(image), image)
+        return MfmDisk.from_media("imd", imd.to_tracks(image, analysis=True), image)
     return MfmDisk.from_media("d81", d81.to_tracks(image, progress), image)

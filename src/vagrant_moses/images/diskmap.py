@@ -105,6 +105,8 @@ class Kind(IntEnum):
     ID_NO_DATA = 40
     DATA_SIZE = 41
     DATA_DELETED = 42
+    ID_MISSING = 43
+    INTERLEAVE = 44
 
 
 KIND_CLASS = np.array(
@@ -116,7 +118,7 @@ KIND_CLASS = np.array(
     + [Cls.WEAK] * 4
     + [Cls.DENSITY] * 7
     + [Cls.NONE, Cls.FAULT]
-    + [Cls.HEADER, Cls.DATA, Cls.DATA],
+    + [Cls.HEADER, Cls.DATA, Cls.DATA, Cls.HEADER, Cls.HEADER],
     np.uint8,
 )
 TRACK_SCENARIOS = {
@@ -641,6 +643,12 @@ class DiskMap:
 def disk_map(image, captures=None, bins=2048, thresholds=None, progress=False):
     """:class:`DiskMap` of a DiskImage; ``captures`` are other images of the same disk."""
     thr = load_thresholds() if thresholds is None else thresholds
+    from ._mfmmap import is_mfm, mfm_map
+
+    if is_mfm(image):
+        if captures:
+            raise ValueError("additional MFM captures must be grouped in MfmDisk")
+        return mfm_map(image, bins, thr, progress)
     measured = survey.measure_image(image)
     keys = np.array(sorted(image.tracks), np.int64)
     caps = [
