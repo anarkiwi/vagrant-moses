@@ -9,17 +9,22 @@ from __future__ import annotations
 
 import gzip
 import json
-import urllib.request
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 from cloudchaymber.isa import OPCODES
+from fixturecache import Cache, Entry
 
 from vagrant_moses.machine import Machine
 
 SHA = "2f6980a2d95757486c7bee24355c360e40e2a224"
 URL = "https://raw.githubusercontent.com/SingleStepTests/65x02/{sha}/6502/v1/{op:02x}.json"
 CACHE = Path(__file__).resolve().parent.parent / ".harte-cache" / "v2"
+PINS = Path(__file__).with_suffix(".sha256")
+DIGESTS = {
+    int(Path(name).stem, 16): digest
+    for digest, name in map(str.split, PINS.read_text(encoding="ascii").splitlines())
+}
 OPS = [op for op in range(256) if OPCODES[op][0] != "JAM"]
 START = 1000
 # ADC, SBC and ARR, and the opcodes that run them (SBC #imm $EB, RRA, ISC): all their cases.
@@ -50,8 +55,9 @@ def cached_path(op: int, cache: Path = CACHE) -> Path:
     """Fetch and trim a missing opcode corpus and return its path."""
     path = cache / SHA[:12] / f"{op:02x}.json.gz"
     if not path.exists():
-        with urllib.request.urlopen(URL.format(sha=SHA, op=op), timeout=120) as resp:
-            data = json.load(resp)
+        entry = Entry(DIGESTS[op], sources=(URL.format(sha=SHA, op=op),))
+        with Cache().resolve(entry).open("rb") as source:
+            data = json.load(source)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         with gzip.open(tmp, "wt") as out:
