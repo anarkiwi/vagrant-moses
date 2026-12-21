@@ -256,7 +256,7 @@ fn wait(
         let p = run.poll;
         let r = run.tick(p - sync, opts.clock_hz);
         let halted = watch.iter().all(|&i| bus.drives[i].halted());
-        if r > bus.now() && !halted && !fence(bus, watch, r, end) {
+        if !halted && !fence(bus, watch, r, end) {
             return HostStop::Limit;
         }
         run.polls += 1;

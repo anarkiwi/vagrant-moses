@@ -425,6 +425,39 @@ fn data_write_before_host_deadline_is_independent_of_drive_order() {
 }
 
 #[test]
+fn host_wait_samples_a_peer_behind_the_leader() {
+    use hostprog::{HostOpts, HostRun, HostStop, Op, WAIT};
+
+    let leader = drive(DriveModel::D1541, &[0xEE, 0, 2], &[], None);
+    let writer = drive(DriveModel::D1541, &[0xA9, 2, 0x8D, 0, 0x18], &[], None);
+    let mut s = Standalone::join(vec![leader, writer], 0.0).unwrap();
+    for d in &mut s.drives {
+        d.poke(0x1802, 0x1A);
+        d.poke(0x1800, 0);
+    }
+    s.set_line(CLK, true, Some(1500));
+    assert_eq!(s.run_ticks(1 << CLK, 10000), Some(1500));
+    assert_eq!((s.tick(0), s.tick(1)), (6000, 2000));
+    let mask = 1 << DATA;
+    let poll = Op {
+        op: WAIT,
+        a: mask | mask << 8,
+        d: 1,
+        ..Op::default()
+    };
+    let mut run = HostRun::new(s.now(), 1 << CLK);
+    let opts = HostOpts {
+        sync: 0,
+        ..HostOpts::default()
+    };
+    assert_eq!(
+        hostprog::run(&mut s, &[1, 0], &[poll], 1, None, &opts, &mut run),
+        HostStop::Done
+    );
+    assert_eq!(s.bus_low(s.now()) & mask, mask);
+}
+
+#[test]
 fn follower_samples_a_host_edge_inside_its_next_instruction() {
     let leader = drive(DriveModel::D1541, &[0xEA], &[], None);
     let reader = drive(DriveModel::D1541, &[0xAD, 0x00, 0x18], &[], None);

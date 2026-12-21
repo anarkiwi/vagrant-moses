@@ -420,7 +420,11 @@ impl Cia {
         if v & CRA_LOAD != 0 || (v ^ self.cra) & CRA_START != 0 || v & CRA_START == 0 {
             (self.t0, self.c0) = (c, count);
         }
-        if (v ^ self.cra) & CRA_SPOUT != 0 || v & CRA_START == 0 {
+        let direction_changed = (v ^ self.cra) & CRA_SPOUT != 0;
+        if direction_changed {
+            self.bits = 0;
+        }
+        if direction_changed || v & CRA_START == 0 {
             (self.u1, self.pend) = (-1, -1);
         }
         self.cra = v & !CRA_LOAD;
@@ -538,6 +542,22 @@ mod tests {
                 "{ta} {tb} {oneshot_a} {oneshot_b} {at}"
             );
         }
+    }
+
+    #[test]
+    fn direction_change_discards_partial_serial_input() {
+        let mut c = Cia::default();
+        for _ in 0..4 {
+            c.edge(true);
+        }
+        c.write(14, CRA_SPOUT | CRA_START, 1);
+        c.write(14, CRA_START, 2);
+        for bit in (0..8).rev() {
+            assert_eq!(c.read(13, 3) & ICR_SP, 0);
+            c.edge(0xA5 & (1 << bit) != 0);
+        }
+        assert_eq!(c.read(13, 4) & ICR_SP, ICR_SP);
+        assert_eq!(c.read(12, 5), 0xA5);
     }
 
     #[test]
