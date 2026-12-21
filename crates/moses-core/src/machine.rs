@@ -115,6 +115,7 @@ pub struct Config {
 }
 
 pub struct Instruction {
+    pub mapping: u16,
     pub clock: u64,
     pub pc: u16,
     pub regs: [u8; 5],
@@ -126,7 +127,7 @@ pub struct Instruction {
 pub struct History {
     depth: usize,
     pub rows: VecDeque<Instruction>,
-    fetched: Option<(u64, [u8; 3])>,
+    fetched: Option<(u64, [u8; 3], u16)>,
     via: u8,
 }
 
@@ -146,11 +147,12 @@ impl History {
         self.depth != 0
     }
 
-    pub(crate) fn push(&mut self, cpu: &Cpu, clock: u64, bytes: [u8; 3]) {
+    pub(crate) fn push(&mut self, cpu: &Cpu, clock: u64, bytes: [u8; 3], mapping: u16) {
         if self.rows.len() == self.depth {
             self.rows.pop_front();
         }
         self.rows.push_back(Instruction {
+            mapping,
             clock,
             pc: cpu.pc,
             regs: [cpu.a, cpu.x, cpu.y, cpu.sp, cpu.p()],
@@ -595,7 +597,7 @@ impl Core {
         self.idx = 0;
         self.op_pc = pc;
         if H::WATCH && self.history.enabled() {
-            self.history.fetched = Some((fetch as u64, self.instruction_bytes()));
+            self.history.fetched = Some(self.history_fetch(fetch as u64));
         }
         self.s.rmw = self.rmw;
         let nxt = pc.wrapping_add(2);
@@ -1155,6 +1157,11 @@ impl Core {
         self.layout < BRK_LAYOUT && self.idx == 0 && self.cpu.pc != self.op_pc
     }
 
+    fn history_fetch(&self, cycle: u64) -> (u64, [u8; 3], u16) {
+        let mapping = self.s.mapping() | (self.s.bits as u16 & 7);
+        (cycle, self.instruction_bytes(), mapping)
+    }
+
     fn instruction_bytes(&self) -> [u8; 3] {
         let operand = |offset| {
             let addr = self.cpu.pc.wrapping_add(offset);
@@ -1218,12 +1225,12 @@ impl Core {
                 }
             }
             if H::WATCH && self.idx == 0 && self.layout < BRK_LAYOUT && self.history.enabled() {
-                let (clock, bytes) = self
+                let (clock, bytes, mapping) = self
                     .history
                     .fetched
                     .take()
-                    .unwrap_or_else(|| ((t - 1) as u64, self.instruction_bytes()));
-                self.history.push(&self.cpu, clock, bytes);
+                    .unwrap_or_else(|| self.history_fetch((t - 1) as u64));
+                self.history.push(&self.cpu, clock, bytes, mapping);
             }
             self.idx += 1;
             if H::WATCH {

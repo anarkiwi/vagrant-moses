@@ -556,6 +556,17 @@ once it runs, so an instruction parked at a breakpoint appears on resume.
 is recording. `m.history_disarm()` clears it and stops recording. Like drive
 history, it is excluded from the digest and a clone starts disarmed.
 
+`m.history_array(take=True)` drains the same ring into a read-only NumPy
+array in execution order. Use `take=False` to retain the records. The
+array owns a snapshot through its backing bytes and stays valid as the
+machine runs. Its packed `vagrant_moses.machine.HISTORY_DTYPE` fields are
+`cycle` (uint64), `pc` (uint16), `mapping` (uint16) and `bytes` (three
+uint8s per row). Bits 0–2 of `mapping` give the processor port mapping
+at opcode fetch, even without a cartridge. Bits 3–6 hold asserted EXROM, asserted GAME,
+cartridge RAM enable and cartridge presence. The selected bank starts
+at bit 7. Use `rows["mapping"] >> 7` for the bank per fetch and
+`cartridge.mapping(int(row["mapping"]))` for the full cartridge selection.
+
 ## Copy provenance
 
 The copy provenance recorder logs the C64 CPU's stores of a byte it loaded from memory
