@@ -397,6 +397,34 @@ fn faults_act_on_cpu_accesses_and_are_saved() {
 }
 
 #[test]
+fn data_write_before_host_deadline_is_independent_of_drive_order() {
+    for writer in 0..2 {
+        let tx = drive(DriveModel::D1541, &[0xA9, 2, 0x8D, 0, 0x18], &[], None);
+        let peer = drive(DriveModel::D1541, &[0xEA, 0xEE, 0, 2], &[], None);
+        let mut drives = vec![tx, peer];
+        drives.swap(0, writer);
+        let mut s = Standalone::join(drives, 0.0).unwrap();
+        for d in &mut s.drives {
+            d.poke(0x1802, 0x1A);
+            d.poke(0x1800, 0);
+        }
+        let edge = s.now() + 6_000;
+        let mask = 1 << DATA;
+        assert_eq!(s.bus_low(edge) & mask, 0);
+        assert_eq!(
+            s.run_until_at(&[writer], mask, 20, Some(edge)),
+            (Stop::Changed, 6)
+        );
+        assert_eq!(s.bus_low(edge) & mask, mask);
+        assert_eq!(s.drives[1 - writer].cpu().cycles, 2);
+        assert_eq!(
+            s.run_until_at(&[writer], mask, 20, Some(edge)),
+            (Stop::Until, 6)
+        );
+    }
+}
+
+#[test]
 fn follower_samples_a_host_edge_inside_its_next_instruction() {
     let leader = drive(DriveModel::D1541, &[0xEA], &[], None);
     let reader = drive(DriveModel::D1541, &[0xAD, 0x00, 0x18], &[], None);

@@ -48,16 +48,16 @@ fn host_extra(low: u32) -> u32 {
 const HOST_MASK: u32 = IEC_MASK | ACK_MASK | 0b111 << iec::HOST;
 const CONFIG_MAGIC: &[u8; 4] = b"VMS1";
 
-/// A core that only sets the wires' tick: parked past any time the drives reach.
-struct Clock;
+/// A clock parked at a cycle boundary without running a CPU.
+struct Clock(u64, u64);
 
 impl Core for Clock {
     fn hz(&self) -> u64 {
-        HOST_HZ
+        self.0
     }
 
     fn cycles(&self) -> u64 {
-        u64::MAX / 4
+        self.1
     }
 
     fn run(&mut self, _until: u64, _wires: &Wires) -> u64 {
@@ -135,18 +135,27 @@ impl Standalone {
     }
 
     fn system(&mut self, fence: Option<u64>) -> System<'_> {
+        self.system_at(fence, None)
+    }
+
+    fn system_at(&mut self, fence: Option<u64>, parked: Option<u64>) -> System<'_> {
         let cores: Vec<Box<dyn Core + '_>> = self
             .drives
             .iter_mut()
             .enumerate()
             .map(|(i, d)| {
+                if let (0, Some(c)) = (i, parked) {
+                    return Box::new(Clock(d.hz(), c)) as Box<dyn Core>;
+                }
                 Box::new(super::DriveCore {
                     d,
                     index: i as u32,
                     fence: fence.filter(|_| i != 0).map(|t| (&*self.wires, t)),
                 }) as Box<dyn Core>
             })
-            .chain(std::iter::once(Box::new(Clock) as Box<dyn Core>))
+            .chain(std::iter::once(
+                Box::new(Clock(HOST_HZ, u64::MAX / 4)) as Box<dyn Core>
+            ))
             .collect();
         System::new(&self.wires, cores, QUANTUM).expect("cores on their wires")
     }
@@ -195,10 +204,13 @@ impl Standalone {
         if let Some(t) = self.system(fence).run_until(mask, limit) {
             return Some(t);
         }
+        self.changed_since(mask, base, from, self.now())
+    }
+
+    fn changed_since(&self, mask: u32, base: u32, from: u64, now: u64) -> Option<u64> {
         if mask == 0 {
             return None;
         }
-        let now = self.now();
         if self.wires.low_at(from) & mask != base {
             return Some(from);
         }
@@ -312,6 +324,25 @@ impl Standalone {
             let c = self.drives[0].cpu().cycles;
             let span = self.drives[0].next_span();
             if self.wires.access_tick(0, c + span - 1) >= until {
+                let next = (1..self.drives.len())
+                    .filter(|&i| {
+                        let d = &self.drives[i];
+                        self.wires
+                            .access_tick(i, d.cpu().cycles + d.next_span() - 1)
+                            < until
+                    })
+                    .map(|i| self.tick(i))
+                    .min();
+                if let Some(from) = next {
+                    // A parked leader supplies the catch-up time without executing the
+                    // instruction that crosses the fence. Each peer still checks its span.
+                    let base = self.wires.low_at(from) & bits;
+                    self.system_at(Some(until), Some(c + span))
+                        .run_until(0, until);
+                    if let Some(t) = self.changed_since(bits, base, from, until.saturating_sub(1)) {
+                        return (Some(t), false);
+                    }
+                }
                 return (None, true);
             }
             let step = self.tick_at(0, c + 1);
