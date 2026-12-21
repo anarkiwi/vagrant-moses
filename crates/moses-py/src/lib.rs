@@ -1474,6 +1474,29 @@ impl Machine {
         Ok(out)
     }
 
+    /// Packed C64 instruction starts in fetch order. Both history views share a ring.
+    #[pyo3(signature = (take=true))]
+    fn history_array<'py>(&self, py: Python<'py>, take: bool) -> PyResult<Bound<'py, PyAny>> {
+        const SIZE: usize = 15;
+        let numpy = py.import("numpy")?;
+        let dtype = machine_tuple(py, "HISTORY_DTYPE")?;
+        let h = &mut self.core()?.history;
+        let data = PyBytes::new_with(py, h.rows.len() * SIZE, |buf| {
+            for (row, chunk) in h.rows.iter().zip(buf.chunks_exact_mut(SIZE)) {
+                chunk[..8].copy_from_slice(&row.clock.to_ne_bytes());
+                chunk[8..10].copy_from_slice(&row.pc.to_ne_bytes());
+                chunk[10..12].copy_from_slice(&row.mapping.to_ne_bytes());
+                chunk[12..].copy_from_slice(&row.bytes);
+            }
+            Ok(())
+        })?;
+        let out = numpy.call_method1("frombuffer", (data, dtype))?;
+        if take {
+            h.rows.clear();
+        }
+        Ok(out)
+    }
+
     /// Record drive `unit`'s latest `limit` instruction starts from now, in the history the
     /// binary monitor serves (docs/drives.md, Drive steps); a re-arm starts afresh.
     #[pyo3(signature = (unit, limit=4096))]

@@ -11,6 +11,8 @@ from __future__ import annotations
 from functools import cache
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
+import numpy as np
+
 from . import digest as _digest
 from . import cartridge, iec
 from . import memmap as mm
@@ -160,6 +162,17 @@ class Instruction(NamedTuple):
     sp: int
     p: int
     bytes: bytes
+
+
+HISTORY_DTYPE = np.dtype(
+    [
+        ("cycle", np.uint64),
+        ("pc", np.uint16),
+        ("mapping", np.uint16),
+        ("bytes", np.uint8, (3,)),
+    ]
+)
+"""Fetch records returned by ``Machine.history_array``."""
 
 
 class C64Instruction(NamedTuple):
@@ -1105,6 +1118,11 @@ class Machine(Bus, Inputs):
         """The Python machine has no recorded instructions."""
         del take
         return []
+
+    def history_array(self, take: bool = True) -> np.ndarray:
+        """The Python machine has no recorded instructions."""
+        del take
+        return np.frombuffer(b"", dtype=HISTORY_DTYPE)
 
     def drive_history_arm(self, *_args, **_kwargs):
         """Disk drives run on the native machine only (``docs/drives.md``, Drive steps)."""
