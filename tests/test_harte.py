@@ -59,3 +59,27 @@ def test_an_interrupt_reads_pc_twice_then_pushes_and_takes_the_vector():
         (5, 0xFFFA, "r"),
         (6, 0xFFFB, "r"),
     ]
+
+
+def test_verified_source_trims_without_http(tmp_path, monkeypatch):
+    """Resolve local JSON and cache trimmed cases for later test runs."""
+    import hashlib
+    import json
+
+    source = tmp_path / "source"
+    source.mkdir()
+    state = dict(pc=0x2000, s=0xFF, a=1, x=2, y=3, p=0, ram=[])
+    case = {"initial": state, "final": state, "cycles": [[0x2000, 0xEA, "read"]]}
+    raw = json.dumps([case]).encode()
+    (source / "sample.json").write_bytes(raw)
+    monkeypatch.setitem(harte.DIGESTS, 0xEA, hashlib.sha256(raw).hexdigest())
+    monkeypatch.setenv("FIXTURECACHE_DIR", str(tmp_path / "objects"))
+    monkeypatch.setenv("FIXTURECACHE_OFFLINE", "1")
+    monkeypatch.setenv("FIXTURECACHE_SOURCES", str(source))
+    cache = tmp_path / "trimmed"
+    assert harte.cases(0xEA, cache=cache)[0]["cycles"] == [[0x2000, "r"]]
+    monkeypatch.setenv("FIXTURECACHE_DIR", str(tmp_path / "empty"))
+    monkeypatch.setenv("FIXTURECACHE_SOURCES", "")
+    assert harte.cases(0xEA, cache=cache)[0]["regs"] == [0x2000, 0xFF, 1, 2, 3, 0]
+    with pytest.raises(FileNotFoundError):
+        harte.cases(0xEA, cache=tmp_path / "cold")

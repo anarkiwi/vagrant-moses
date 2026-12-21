@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import os
-import urllib.error
 from pathlib import Path
 
 import pytest
+from fixturecache import fetch
 
 from vagrant_moses import memmap as mm
 from vagrant_moses import roms
@@ -41,14 +41,13 @@ FAKE = {
 
 
 @pytest.fixture(autouse=True)
-def _no_env(monkeypatch):
+def _no_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("FIXTURECACHE_DIR", str(tmp_path / "objects"))
+    monkeypatch.setenv("FIXTURECACHE_SOURCES", "")
+    monkeypatch.setenv("FIXTURECACHE_OFFLINE", "0")
     for var in ("C64_ROMS", "C64_ROM_MIRROR", "VAGRANT_MOSES_ROMCACHE"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(roms, "VICE_DIRS", ())
-
-
-def _offline(url, **_kw):
-    raise RomFetchError(f"{url}: offline")
 
 
 @pytest.fixture
@@ -59,11 +58,11 @@ def served(monkeypatch):
         monkeypatch.setitem(ROMS, name, ROMS[name]._replace(sha256=digest))
     calls = []
 
-    def fake(url, **_kw):
+    def fake(url, output, **_kw):
         calls.append(url)
-        return next(FAKE[n] for n, s in ROMS.items() if url.endswith(s.filename))
+        output.write(next(FAKE[n] for n, s in ROMS.items() if url.endswith(s.filename)))
 
-    monkeypatch.setattr(roms, "_download", fake)
+    monkeypatch.setattr(fetch, "download", fake)
     return calls
 
 
@@ -118,17 +117,19 @@ def test_fetch_rom_downloads_then_caches(served, tmp_path):
     assert len(served) == 2
 
 
-def test_fetch_rom_refetches_a_corrupt_cache_entry(served, tmp_path):
+def test_fetch_rom_repairs_a_corrupt_named_copy(served, tmp_path):
     fetch_rom("basic", cache_dir=tmp_path).write_bytes(bytes(ROMS["basic"].size))
     assert fetch_rom("basic", cache_dir=tmp_path).read_bytes() == FAKE["basic"]
-    assert len(served) == 2
+    assert len(served) == 1
 
 
 def test_fetch_rom_checksum_mismatch_raises(monkeypatch, tmp_path):
-    monkeypatch.setattr(roms, "_download", lambda url, **kw: b"\xea" * 0x2000)
+    monkeypatch.setattr(
+        fetch, "download", lambda url, out, **kw: out.write(b"\xea" * 0x2000)
+    )
     with pytest.raises(RomFetchError, match="checksum mismatch"):
         fetch_rom("kernal", cache_dir=tmp_path)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / ROMS["kernal"].filename).exists()
 
 
 def test_fetch_rom_honours_the_mirror_env(served, monkeypatch, tmp_path):
@@ -151,7 +152,7 @@ def test_resolve_rom_prefers_a_verified_local_dir(served, monkeypatch, tmp_path)
 
 
 def test_resolve_rom_none_when_offline(monkeypatch, tmp_path):
-    monkeypatch.setattr(roms, "_download", _offline)
+    monkeypatch.setenv("FIXTURECACHE_OFFLINE", "1")
     assert resolve_rom("kernal", cache_dir=tmp_path) is None
     assert roms_available(cache_dir=tmp_path) is False
     assert roms.poweron_writes(cache_dir=tmp_path) is None
@@ -200,46 +201,14 @@ def test_poweron_is_pinned_to_the_oracles_libsidplayfp():
     assert spec.url.endswith(f"/{spec.filename}") and "9c464110" in spec.url
 
 
-class _Resp:
-    def __init__(self, data):
-        self.data = data
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def read(self):
-        return self.data
-
-
-def test_download_retries_then_reports(monkeypatch):
-    attempts = []
-
-    def flaky(req, **_kw):
-        attempts.append(req.full_url)
-        if len(attempts) < 2:
-            raise urllib.error.URLError("reset")
-        return _Resp(b"ok")
-
-    monkeypatch.setattr(roms.time, "sleep", lambda s: None)
-    monkeypatch.setattr(roms.urllib.request, "urlopen", flaky)
-    assert roms._download("https://x/y") == b"ok" and len(attempts) == 2
-
-    def down(req, **_kw):
-        raise urllib.error.HTTPError(req.full_url, 503, "busy", None, None)
-
-    monkeypatch.setattr(roms.urllib.request, "urlopen", down)
-    with pytest.raises(RomFetchError, match="unreachable after 3"):
-        roms._download("https://x/y", retries=3)
-
-    def missing(req, **_kw):
-        raise urllib.error.HTTPError(req.full_url, 404, "gone", None, None)
-
-    monkeypatch.setattr(roms.urllib.request, "urlopen", missing)
-    with pytest.raises(RomFetchError, match="not found"):
-        roms._download("https://x/y")
+def test_fresh_rom_directory_uses_shared_offline_cache(served, monkeypatch, tmp_path):
+    fetch_rom("kernal", cache_dir=tmp_path / "first")
+    monkeypatch.setenv("FIXTURECACHE_OFFLINE", "1")
+    path = fetch_rom("kernal", cache_dir=tmp_path / "second")
+    assert path.read_bytes() == FAKE["kernal"]
+    assert len(served) == 1
+    with pytest.raises(RomFetchError, match="unavailable"):
+        fetch_rom("kernal", cache_dir=path.parent, force=True)
 
 
 @pytest.mark.roms
@@ -274,7 +243,7 @@ def test_resolve_rom_finds_an_installed_vice_offline(served, monkeypatch, tmp_pa
     (vice / ROMS["basic"].filename).write_bytes(FAKE["basic"])
     (vice / ROMS["kernal"].filename).write_bytes(bytes(ROMS["kernal"].size))
     monkeypatch.setattr(roms, "VICE_DIRS", (str(vice),))
-    monkeypatch.setattr(roms, "_download", _offline)
+    monkeypatch.setenv("FIXTURECACHE_OFFLINE", "1")
     assert (
         resolve_rom("basic", cache_dir=tmp_path / "cache")
         == vice / "basic-901226-01.bin"
@@ -360,11 +329,13 @@ def test_drive_rom_fetches_verifies_and_refuses(monkeypatch, tmp_path):
     digest = hashlib.sha256(data).hexdigest()
     monkeypatch.setitem(roms.DRIVE_ROMS, "dos1541", spec._replace(sha256=digest))
     urls = []
-    monkeypatch.setattr(roms, "_download", lambda url, **_kw: urls.append(url) or data)
+    monkeypatch.setattr(
+        fetch, "download", lambda url, out, **_kw: urls.append(url) or out.write(data)
+    )
     assert roms.drive_rom("1541", cache_dir=tmp_path) == data
     assert urls == [spec.url] and "/DRIVES/" in spec.url
     with pytest.raises(RomFetchError, match="no DOS ROM"):
         roms.drive_rom("1551")
-    monkeypatch.setattr(roms, "_download", _offline)
+    monkeypatch.setenv("FIXTURECACHE_OFFLINE", "1")
     with pytest.raises(RomFetchError, match="unavailable"):
         roms.drive_rom("1571", cache_dir=tmp_path)

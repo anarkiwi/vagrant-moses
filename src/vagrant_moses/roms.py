@@ -11,11 +11,11 @@ import hashlib
 import os
 import re
 import tempfile
-import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
+
+from fixturecache import Cache, Entry
+from fixturecache.fetch import acquire
 
 from . import memmap as mm
 
@@ -349,25 +349,6 @@ def _verified(spec: Rom, data: bytes) -> bool:
     return len(data) == spec.size and hashlib.sha256(data).hexdigest() == spec.sha256
 
 
-def _download(url: str, *, retries: int = 4) -> bytes:
-    """``url``'s bytes, retrying transient failures with exponential backoff."""
-    req = urllib.request.Request(url, headers={"User-Agent": "vagrant-moses/fetch"})
-    last = None
-    for attempt in range(retries):
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310
-                return resp.read()
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise RomFetchError(f"{url}: not found") from exc
-            last = exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last = exc
-        if attempt + 1 < retries:
-            time.sleep(min(2**attempt, 5))
-    raise RomFetchError(f"{url}: unreachable after {retries} attempts ({last})")
-
-
 def _atomic_write(dest: Path, data: bytes) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=dest.parent, suffix=".part")
@@ -393,12 +374,17 @@ def fetch_rom(
     if not force and dest.exists() and _verified(spec, dest.read_bytes()):
         return dest
     base = os.environ.get("C64_ROM_MIRROR", mirror).rstrip("/")
-    data = _download(spec.url or f"{base}/{spec.filename}")
-    if not _verified(spec, data):
-        digest = hashlib.sha256(data).hexdigest()
-        raise RomFetchError(
-            f"{name}: checksum mismatch ({len(data)} bytes, sha256 {digest})"
-        )
+    try:
+        store = Cache(os.getenv("FIXTURECACHE_DIR") or dest.parent / ".fixturecache")
+        entry = Entry(spec.sha256, sources=(spec.url or f"{base}/{spec.filename}",))
+        source = acquire(store, entry) if force else store.resolve(entry)
+        data = source.read_bytes()
+    except OSError as exc:
+        raise RomFetchError(f"{name}: unavailable ({exc})") from exc
+    except ValueError as exc:
+        raise RomFetchError(f"{name}: checksum mismatch ({exc})") from exc
+    if len(data) != spec.size:
+        raise RomFetchError(f"{name}: unexpected size ({len(data)} bytes)")
     _atomic_write(dest, data)
     return dest
 
