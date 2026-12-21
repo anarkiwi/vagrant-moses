@@ -1482,7 +1482,7 @@ impl Machine {
         let dtype = machine_tuple(py, "HISTORY_DTYPE")?;
         let h = &mut self.core()?.history;
         let data = PyBytes::new_with(py, h.rows.len() * SIZE, |buf| {
-            for (row, chunk) in h.rows.iter().zip(buf.chunks_exact_mut(SIZE)) {
+            for (row, chunk) in h.rows.iter().zip(buf.as_chunks_mut::<SIZE>().0) {
                 chunk[..8].copy_from_slice(&row.clock.to_ne_bytes());
                 chunk[8..10].copy_from_slice(&row.pc.to_ne_bytes());
                 chunk[10..12].copy_from_slice(&row.mapping.to_ne_bytes());
