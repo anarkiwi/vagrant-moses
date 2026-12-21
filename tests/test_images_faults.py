@@ -15,7 +15,7 @@ from vagrant_moses.images.faults import (
     stream_faults,
 )
 from vagrant_moses.images.sector import format_track
-from imagegen import byte_capture, simulate_capture
+from vagrant_moses.images.synth import byte_capture, simulate_capture
 
 
 def _block(seed=0):

@@ -151,3 +151,19 @@ through `tools/dev/c1541`. Docker fetches the pinned `anarkiwi/headlessvice`
 image on first use. The launcher caches its executable and runtime libraries
 in `build/` by image digest. The dev runner prepares this cache on the host
 so the test container needs no Docker socket.
+
+## Reproducible capture inputs
+
+The images extra provides capture generators in `vagrant_moses.images.synth`.
+Use `simulate_capture(bits, length, start=0, noise=0, weak=None, rng=None)`
+to read a circular bit track. A weak region is a pair of bit offset and
+length. Pass the stream to `byte_capture(stream, nbytes, rng=seed)` to
+model byte-ready framing and sync length errors. The `phase` keyword of
+`simulate_flux` sets the transition offset in cells, defaulting to 0.25.
+
+For cross-tool survey comparisons, `vagrant_moses.images.samples.survey_nib()`
+returns a synthetic NIB with DOS tracks, sector and tail faults, repeated
+tracks, noise, a killer track and a track without sync. `survey_track(18)`
+returns the corresponding formatted GCR bytes. `weak_nb2()` returns a
+four-pass NB2 sample with a weak region on that track. Serialize either
+image with `write_nib`.

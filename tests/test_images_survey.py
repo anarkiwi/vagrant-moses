@@ -6,85 +6,24 @@ import zipfile
 import numpy as np
 import pytest
 
-from vagrant_moses.images import Nib, NibEntry, gcr, regions, write_g64, write_nib
+from vagrant_moses.images import gcr, regions, write_g64, write_nib
 from vagrant_moses.images import corpus as storage, corpus_stats, survey
 from vagrant_moses.images.cycle import TrackKind
 from vagrant_moses.images.diskmap import Kind, disk_map, load_thresholds
 from vagrant_moses.images.image import loads, to_g64
-from vagrant_moses.images.nib import NIB_TRACK
+from vagrant_moses.images.sector import GAP_BYTE, SectorError
 from vagrant_moses.images.scenarios import ILLEGAL_FILL, derive, neighbour, scenarios
-from vagrant_moses.images.sector import (
-    GAP_BYTE,
-    HEADER_GAP_BYTES,
-    HEADER_GCR_BYTES,
-    SECTOR_BYTES,
-    SYNC_BYTES,
-    SectorError,
-    format_track,
-)
-from imagegen import simulate_capture
+from vagrant_moses.images.samples import survey_track, survey_nib, weak_nb2
 
 DISK_ID = b"AB"
 BAM_ID = b"XY"
 ERROR_TRACK, TAIL_TRACK, FAT_TRACK = 5, 7, 34
 KILLER_HT, NOISE_HT, NOSYNC_HT = 72, 74, 76
-BLOCK_START = 2 * SYNC_BYTES + HEADER_GCR_BYTES + HEADER_GAP_BYTES
-
-
-def _sectors(track, seed):
-    data = np.random.default_rng(seed).integers(
-        0, 256, (gcr.sectors_per_track(track), 256), np.uint8
-    )
-    if track == 18:
-        data[0, 0xA2:0xA4] = list(BAM_ID)
-    return data
-
-
-def _sector_start(track, sector):
-    n = gcr.sectors_per_track(track)
-    gap = (gcr.track_capacity(gcr.speed_zone(track)) - n * SECTOR_BYTES) // n
-    return sector * (SECTOR_BYTES + gap)
-
-
-def _gcr(track):
-    errors = None
-    if track == ERROR_TRACK:
-        errors = np.full(gcr.sectors_per_track(track), SectorError.OK, np.uint8)
-        errors[[2, 4]] = SectorError.DATA_CHECKSUM, SectorError.HEADER_NOT_FOUND
-    out = format_track(track, _sectors(track, track), DISK_ID, errors)
-    if track == TAIL_TRACK:
-        out[_sector_start(track, 1) + BLOCK_START + 323] = 0
-    return out
-
-
-def _nib_disk():
-    """Standard tracks 1-35 with errors, a tail-only bad GCR block, a fat 34/34.5/35,
-    a half track, a killer, a noise and a no-sync track."""
-    rng = np.random.default_rng(1)
-    entries = []
-    for half in range(2, 78):
-        track = half // 2
-        zone = gcr.speed_zone(min(track, 35))
-        if half in (KILLER_HT, NOISE_HT, NOSYNC_HT):
-            bits = {
-                KILLER_HT: np.ones(8 * NIB_TRACK, np.uint8),
-                NOISE_HT: rng.integers(0, 2, 8 * NIB_TRACK, np.uint8),
-                NOSYNC_HT: simulate_capture(
-                    gcr.encode_bits(rng.integers(0, 256, 5000, np.uint8)), 8 * NIB_TRACK
-                ),
-            }[half]
-        elif track > 35 or (half % 2 and track not in (1, FAT_TRACK)):
-            continue
-        else:
-            source = FAT_TRACK if FAT_TRACK <= half / 2 <= FAT_TRACK + 1 else track
-            bits = simulate_capture(gcr.to_bits(_gcr(source)), 8 * NIB_TRACK)
-        entries.append(NibEntry(half, zone, gcr.to_bytes(bits)))
-    return Nib(entries)
 
 
 @pytest.fixture(name="measured", scope="module")
 def measured_fixture():
-    nib = loads(write_nib(_nib_disk()))
+    nib = loads(write_nib(survey_nib()))
     return survey.measure_image(nib, pair=loads(write_g64(to_g64(nib))))
 
 
@@ -174,12 +113,7 @@ def test_scenarios(measured):
 
 
 def test_multipass_weak_region():
-    track_bits = gcr.to_bits(_gcr(18))
-    data = np.zeros((4, 4, NIB_TRACK), np.uint8)
-    for k in range(4):
-        cap = simulate_capture(track_bits, 8 * NIB_TRACK, weak=(20000, 400), rng=k)
-        data[2, k] = gcr.to_bytes(cap)
-    image = loads(write_nib(Nib([NibEntry(36, 2, data)], 2, False, 4)))
+    image = loads(write_nib(weak_nb2()))
     rows = survey.measure_image(image).rows
     assert rows["captures"][0] == 4 and 0 < rows["mp_disagree"][0] < 0.01
     assert 300 <= rows["mp_span"][0] <= 400 + 2 * regions.GROUP_BITS
@@ -188,7 +122,7 @@ def test_multipass_weak_region():
 def test_primitives():
     empty = (np.zeros(0, np.int64), np.zeros((0, 8), np.uint8), 100)
     assert survey.header_period(*empty) == (-1, 0, 0)
-    bits = gcr.to_bits(_gcr(18))
+    bits = gcr.to_bits(survey_track(18))
     pos, hdr = survey.linear_headers(np.concatenate((bits, bits)))
     assert len(pos) == 2 * gcr.sectors_per_track(18) and (hdr[:, 3] == 18).all()
     assert survey.header_period(pos, hdr, len(bits))[:2] == (len(bits), len(pos) // 2)
@@ -226,7 +160,7 @@ def test_fast_size_and_cached_alignment():
 
 
 def test_nib_and_g64_images():
-    nib = loads(write_nib(_nib_disk()))
+    nib = loads(write_nib(survey_nib()))
     for image in (nib, loads(write_g64(to_g64(nib)))):
         dmap = disk_map(image, bins=64)
         assert not dmap.aligned.any()
@@ -257,7 +191,7 @@ def _zip(members):
 @pytest.fixture(name="corpus", scope="module")
 def corpus_fixture(tmp_path_factory):
     root = tmp_path_factory.mktemp("corpus")
-    nib = write_nib(_nib_disk())
+    nib = write_nib(survey_nib())
     g64 = write_g64(to_g64(loads(nib)))
     inner = _zip({"disk.nib": nib, "disk.g64": g64, "notes.txt": b"x"})
     (root / "outer.zip").write_bytes(_zip({"set/inner.zip": inner, "bad.zip": b"no"}))

@@ -27,7 +27,8 @@ from vagrant_moses.images.image import Capture, DiskImage, framed
 from vagrant_moses.images.scenarios import ILLEGAL_FILL
 from vagrant_moses.images.survey import measure_image, physical_track, zone_track
 from vagrant_moses.images.regions import ILLEGAL_ZEROS, parse
-from imagegen import NIB_BITS, simulate_capture
+from imagegen import NIB_BITS
+from vagrant_moses.images.synth import simulate_capture
 from trackmap import dos_track, synthetic_disk
 
 REVS = 4

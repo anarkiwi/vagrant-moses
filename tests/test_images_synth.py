@@ -14,6 +14,7 @@ from vagrant_moses.images import (
     gcr,
     image,
     read_stream,
+    simulate_flux,
     synthesize_flux,
     write_scp,
     write_stream,
@@ -113,3 +114,11 @@ def test_variable_speed_g64():
     pulses = synthesize_flux(G64({2: track}), 1).tracks[0]
     assert len(pulses.intervals) == 2
     assert np.sum(pulses.intervals) == round(int(ROTATION_TICKS * 16 / 29) * 2.5)
+
+
+def test_transition_phase_shifts_only_pulses():
+    bits = np.array([1, 0, 0, 1], np.uint8)
+    pulses, marks = simulate_flux(bits, 3, 2, phase=0.5)
+    cell = 1.0 / gcr.bit_rate(3)
+    np.testing.assert_allclose(pulses, np.array([0.5, 3.5, 4.5, 7.5]) * cell)
+    np.testing.assert_allclose(marks, np.array([0, 4, 8]) * cell)

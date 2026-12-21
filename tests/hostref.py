@@ -40,7 +40,8 @@ class Clock:
 
     def tick(self, c: int) -> int:
         """Clock ``c``'s tick, rounded to the nearest (half up)."""
-        return max(0, self.origin + (c * 2_000_000_000 + self.hz) // (2 * self.hz))
+        whole, remainder = divmod(c * 1_000_000_000, self.hz)
+        return max(0, self.origin + whole + (2 * remainder >= self.hz))
 
     def clock_from(self, t: int) -> int:
         """The first clock whose tick is at or after ``t``."""
