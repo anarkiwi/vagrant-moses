@@ -116,6 +116,52 @@ pub struct Reu {
 }
 
 impl Reu {
+    pub(crate) fn checkpoint(
+        &mut self,
+        io: &mut crate::machine::checkpoint::Codec,
+    ) -> crate::machine::checkpoint::Result<()> {
+        io.expect(self.size_kb)?;
+        crate::machine::checkpoint::fields!(
+            io,
+            self,
+            latch,
+            armed,
+            busy,
+            line,
+            signalled,
+            status,
+            command,
+            c64,
+            c64_shadow,
+            base,
+            base_shadow,
+            bank,
+            bank_shadow,
+            length,
+            length_shadow,
+            int_mask,
+            control,
+            kind,
+            left,
+            host,
+            raddr,
+            hstep,
+            rstep,
+            phase,
+            after_write,
+            delay,
+            last,
+            over,
+            tail,
+            phantom,
+            mask,
+            value,
+            rv
+        );
+        io.bytes(&mut self.ram)?;
+        Ok(())
+    }
+
     pub fn new(size_kb: u32) -> Option<Reu> {
         let (wrap, dram_wrap, store_mask, bank_unused, preset) = geometry(size_kb)?;
         let mut r = Reu {

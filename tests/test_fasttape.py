@@ -111,6 +111,46 @@ def test_mixed_tape():
         ),
         ("Freeload", 0x24, 0x41, b"@" * 128 + b"Z", b"\x00\xc0\x03\xc0", ""),
         ("Freeload", 0x24, 0x41, b"@" * 64 + b"Z", b"\x00\xc0\x03\xc0", ""),
+        (
+            "Microload",
+            0x1C,
+            0x36,
+            b"\xa0" * 255 + bytes(range(10, 0, -1)),
+            bytes.fromhex("00 c0 fd ff"),
+            "",
+        ),
+        (
+            "Firebird",
+            0x44,
+            0x7E,
+            b"\x02" * 254 + b"RB",
+            bytes.fromhex("00 c0 03 c0"),
+            "",
+        ),
+        (
+            "Firebird",
+            0x45,
+            0x65,
+            b"\x02" * 254 + b"RB",
+            bytes.fromhex("00 c0 03 c0"),
+            "",
+        ),
+        (
+            "Hi-Tec or Virgin",
+            0x25,
+            0x45,
+            b"\xaa" * 256 + b"\xa0",
+            bytes.fromhex("00 10 00 c0 03 c0 00 00"),
+            "",
+        ),
+        (
+            "Hi-Tec or Virgin",
+            0x21,
+            0x3B,
+            b"\xaa" * 256 + b"\xa0",
+            bytes.fromhex("07 00 00 c0 03 c0 00 10"),
+            "",
+        ),
         ("Flashload", 0x1F, 0x31, b"\xff" * 255 + b"\xfe\x33", b"\x00\xc0\x02\xc0", ""),
         (
             "Atlantis",
@@ -124,7 +164,7 @@ def test_mixed_tape():
 )
 def test_single(family, zero, one, pilot, header, name):
     def encode(data):
-        order = "little" if family == "Atlantis" else "big"
+        order = "little" if family in ("Atlantis", "Microload", "Firebird") else "big"
         bits = np.unpackbits(np.frombuffer(data, np.uint8), bitorder=order)
         return np.where(bits, one, zero) * 8
 

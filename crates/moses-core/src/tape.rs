@@ -59,6 +59,37 @@ pub fn write_level(ddr: u8, data: u8) -> bool {
 }
 
 impl Tape {
+    pub(crate) fn checkpoint(
+        &mut self,
+        io: &mut crate::machine::checkpoint::Codec,
+    ) -> crate::machine::checkpoint::Result<()> {
+        io.expect(self.hash)?;
+        let mut pos = self.pos as u64;
+        io.field(&mut pos)?;
+        if pos > self.pulses.len() as u64 {
+            return Err("invalid tape position");
+        }
+        self.pos = pos as usize;
+        let mut key = self.button as u8;
+        io.field(&mut key)?;
+        self.button = Self::button_from(key)?;
+        crate::machine::checkpoint::fields!(io, self, left, due, motor, write);
+        io.pairs(&mut self.written)?;
+        Ok(())
+    }
+
+    pub(crate) fn button_from(v: u8) -> Result<Button, &'static str> {
+        [
+            Button::Stop,
+            Button::Play,
+            Button::Record,
+            Button::Rewind,
+            Button::Forward,
+        ]
+        .get(v as usize)
+        .copied()
+        .ok_or("invalid tape control")
+    }
     /// A tape of `pulses` (cycles, each at least 1) at its start, every key up, the port
     /// lines as `(ddr, data)` drive them.
     pub fn new(pulses: Vec<u32>, ddr: u8, data: u8) -> Tape {

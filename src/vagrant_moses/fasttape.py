@@ -140,7 +140,18 @@ def _bleep(pulses):
 
 
 # Each group shares the same pulse discriminator and wire bit order.
+_FIREBIRD = (("Firebird", b"\x02" * 254 + b"RB", Struct("<HH")),)
+_HITEC = (("Hi-Tec or Virgin", b"\xaa" * 256 + b"\xa0", Struct("<xBHH2x")),)
 _RECORDS = (
+    (0x320, "little", _FIREBIRD),
+    (0x29A, "little", _FIREBIRD),
+    (0x17E, "big", _HITEC),
+    (0x15E, "big", _HITEC),
+    (
+        0x14D,
+        "little",
+        (("Microload", b"\xa0" * 255 + bytes(range(10, 0, -1)), Struct("<HH")),),
+    ),
     (
         0x168,
         "big",
@@ -169,7 +180,11 @@ def _single(raw, phase, family, marker, header):
             break
         fields = header.unpack_from(raw, pos)
         name = b""
-        if family == "US Gold":
+        if family == "Hi-Tec or Virgin":
+            screen, load, end = fields
+            if screen not in (0, 16):
+                continue
+        elif family == "US Gold":
             name, load, end = fields
         elif family == "Ace of Aces":
             load, end, name = fields
@@ -177,10 +192,14 @@ def _single(raw, phase, family, marker, header):
             end, load = fields
         else:
             load, end = fields
+            if family == "Microload":
+                end = load + 65536 - end
+                if end > 65536:
+                    continue
             if (
                 family == "Freeload"
                 and available >= 64
-                and raw[start - 64 : start] == b"\x40" * 64
+                and raw[start - 64 : start] == b"@" * 64
             ):
                 start -= 64
         check = body + end - load + (family == "Flashload")
@@ -208,7 +227,15 @@ def _records(pulses):
             raw = packed.tobytes()
             for fmt in formats:
                 records.extend(_single(raw, phase, *fmt))
-    return sorted(records, key=attrgetter("start"))
+    # Compatible thresholds can describe the same physical record.
+    unique = {}
+    for record in records:
+        key = record.family, record.start
+        if key in unique and unique[key] != record:
+            unique[key] = None
+        else:
+            unique[key] = record
+    return sorted(filter(None, unique.values()), key=attrgetter("start"))
 
 
 def programs(pulses):

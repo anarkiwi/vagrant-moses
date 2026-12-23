@@ -1205,6 +1205,17 @@ fn device_ranges(top: u32, holes: &[(u16, u32)]) -> Vec<(u32, u32)> {
 }
 
 impl Drive {
+    pub(crate) fn checkpoint(
+        &mut self,
+        io: &mut crate::machine::checkpoint::Codec,
+    ) -> crate::machine::checkpoint::Result<()> {
+        io.expect(self.rom_hash)?;
+        if let Some(bytes) = io.data(|| self.save())? {
+            self.load(bytes).map_err(|_| "invalid drive checkpoint")?;
+        }
+        Ok(())
+    }
+
     /// A drive of `model` running `rom` as unit `unit` (8-11, the VIA1 PB5-6 jumpers), with
     /// `disk` inserted or none.
     pub fn new(

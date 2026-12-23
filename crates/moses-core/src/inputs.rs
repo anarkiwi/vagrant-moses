@@ -45,6 +45,57 @@ impl Default for Inputs {
 }
 
 impl Inputs {
+    pub(crate) fn checkpoint(
+        &mut self,
+        io: &mut crate::machine::checkpoint::Codec,
+    ) -> crate::machine::checkpoint::Result<()> {
+        use crate::wire::Wire;
+        io.field(&mut self.tape)?;
+        if let Some(mut r) = io.data(|| {
+            let mut out = Vec::new();
+            for &(cycle, event) in &self.queue {
+                cycle.put(&mut out);
+                let (tag, value) = match event {
+                    Input::Key { row, col, down } => ([0, row, col, down as u8], 0),
+                    Input::Joy { port, bits } => ([1, port, bits, 0], 0),
+                    Input::Restore(v) => ([2, v as u8, 0, 0], 0),
+                    Input::Freeze => ([3, 0, 0, 0], 0),
+                    Input::Tape(v) => ([4, v as u8, 0, 0], 0),
+                    Input::Seek(pos) => ([5, 0, 0, 0], pos as u64),
+                };
+                tag.put(&mut out);
+                value.put(&mut out);
+            }
+            out
+        })? {
+            if !r.len().is_multiple_of(20) {
+                return Err("invalid input list");
+            }
+            self.queue.clear();
+            while !r.is_empty() {
+                let cycle = i64::take(&mut r);
+                let [kind, a, b, c] = <[u8; 4]>::take(&mut r);
+                let value = u64::take(&mut r);
+                let input = match kind {
+                    0 if a < 8 && b < 8 => Input::Key {
+                        row: a,
+                        col: b,
+                        down: c != 0,
+                    },
+                    1 if (1..=2).contains(&a) => Input::Joy { port: a, bits: b },
+                    2 => Input::Restore(a != 0),
+                    3 => Input::Freeze,
+                    4 => Input::Tape(crate::tape::Tape::button_from(a)?),
+                    5 => Input::Seek(value as usize),
+                    _ => return Err("invalid input event"),
+                };
+                self.queue.push_back((cycle, input));
+            }
+            self.refresh();
+        }
+        Ok(())
+    }
+
     /// Add `input` at `cycle`, after every input already pending at or before it.
     pub fn schedule(&mut self, cycle: i64, input: Input) {
         let at = self.queue.partition_point(|&(c, _)| c <= cycle);
