@@ -674,3 +674,16 @@ Force Interrupt) run the same instructions, accesses, bus levels and RAM but for
   of the comparison by `busy_min = ra_tail = 0`.
 - nybulah's drive raises on an access to VIA2 at `$1C10` and its VIA2 keeps IER as a plain
   register; here VIA2 is mirrored (`$1C10` is `$1C00`) and IER reads back as the 6522's.
+
+### Comparing instruction times
+
+Arm the native machine with `history_arm(limit)` and
+`drive_history_arm(unit, limit)`. Read each ring using
+`execution_array(unit=None, take=True)`, passing the drive number for a drive.
+The NumPy records use `vagrant_moses.machine.EXECUTION_DTYPE`. Each has the
+local CPU cycle (`local`), the containing C64 cycle (`cycle`), PC, mapping,
+three bytes starting at PC, A, X, Y, SP, P and interrupt entry code (`via`).
+C64 codes 2, 3 and 4 mean IRQ, NMI and BRK. Drive mapping and via are zero.
+The scheduler converts time at instruction start so rate changes preserve
+alignment. Equal host cycles do not establish subcycle order. Reading drains
+only the selected history unless `take=False`.

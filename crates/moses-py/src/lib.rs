@@ -1568,6 +1568,40 @@ impl Machine {
         Ok(out)
     }
 
+    /// C64 or attached drive instruction starts in host and local cycles.
+    #[pyo3(signature = (unit=None, take=true))]
+    fn execution_array<'py>(
+        &self,
+        py: Python<'py>,
+        unit: Option<u8>,
+        take: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        const SIZE: usize = 29;
+        let numpy = py.import("numpy")?;
+        let dtype = machine_tuple(py, "EXECUTION_DTYPE")?;
+        let h = match unit {
+            Some(unit) => &mut self.attached(unit)?.history,
+            None => &mut self.core()?.history,
+        };
+        let data = PyBytes::new_with(py, h.rows.len() * SIZE, |buf| {
+            for (row, chunk) in h.rows.iter().zip(buf.as_chunks_mut::<SIZE>().0) {
+                chunk[..8].copy_from_slice(&row.host_cycle.to_ne_bytes());
+                chunk[8..16].copy_from_slice(&row.clock.to_ne_bytes());
+                chunk[16..18].copy_from_slice(&row.pc.to_ne_bytes());
+                chunk[18..20].copy_from_slice(&row.mapping.to_ne_bytes());
+                chunk[20..23].copy_from_slice(&row.bytes);
+                chunk[23..28].copy_from_slice(&row.regs);
+                chunk[28] = row.via;
+            }
+            Ok(())
+        })?;
+        let out = numpy.call_method1("frombuffer", (data, dtype))?;
+        if take {
+            h.rows.clear();
+        }
+        Ok(out)
+    }
+
     /// Record drive `unit`'s latest `limit` instruction starts from now, in the history the
     /// binary monitor serves (docs/drives.md, Drive steps); a re-arm starts afresh.
     #[pyo3(signature = (unit, limit=4096))]

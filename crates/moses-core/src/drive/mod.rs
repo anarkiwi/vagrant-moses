@@ -2241,7 +2241,10 @@ impl DriveCore<'_> {
             if d.history.enabled() {
                 let bytes =
                     std::array::from_fn(|i| probe.peek(cpu.pc.wrapping_add(i as u16), cpu.cycles));
-                d.history.push(cpu, cpu.cycles, bytes, 0);
+                let host_cycle = wires.map_or(cpu.cycles, |w| {
+                    w.tick_of(self.index as usize, cpu.cycles) / w.ticks_per_cycle(0)
+                });
+                d.history.push(cpu, cpu.cycles, host_cycle, bytes, 0);
             }
             if tracing {
                 // SAFETY: between instructions nothing else holds the state.

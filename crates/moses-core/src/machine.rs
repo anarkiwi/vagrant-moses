@@ -115,6 +115,7 @@ pub struct Config {
 }
 
 pub struct Instruction {
+    pub host_cycle: u64,
     pub mapping: u16,
     pub clock: u64,
     pub pc: u16,
@@ -147,11 +148,19 @@ impl History {
         self.depth != 0
     }
 
-    pub(crate) fn push(&mut self, cpu: &Cpu, clock: u64, bytes: [u8; 3], mapping: u16) {
+    pub(crate) fn push(
+        &mut self,
+        cpu: &Cpu,
+        clock: u64,
+        host_cycle: u64,
+        bytes: [u8; 3],
+        mapping: u16,
+    ) {
         if self.rows.len() == self.depth {
             self.rows.pop_front();
         }
         self.rows.push_back(Instruction {
+            host_cycle,
             mapping,
             clock,
             pc: cpu.pc,
@@ -1243,7 +1252,7 @@ impl Core {
                     .fetched
                     .take()
                     .unwrap_or_else(|| self.history_fetch((t - 1) as u64));
-                self.history.push(&self.cpu, clock, bytes, mapping);
+                self.history.push(&self.cpu, clock, clock, bytes, mapping);
             }
             self.idx += 1;
             if H::WATCH {
