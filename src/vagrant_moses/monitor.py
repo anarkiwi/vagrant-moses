@@ -11,8 +11,9 @@ import copy
 import dataclasses
 
 from . import _monitor_memory
+from ._monitor_io import MonitorIO
 from vagrant_moses import memmap as vmm
-from vice_driver.binmon import CHECK_EXEC, TAP_MODE_FIXED, BinmonError, Checkpoint
+from vice_driver.binmon import CHECK_EXEC, BinMon, BinmonError, Checkpoint, HISTORY_MAX
 
 PAL_FRAME_CYCLES = vmm.PAL.cycles_per_frame
 
@@ -22,17 +23,18 @@ def cycles(seconds):
     return max(1, int(seconds * vmm.PAL.clock_hz))
 
 
-class EmuMon:
+class EmuMon(MonitorIO):
     """BinMon over a vagrant-moses ``Machine``, whose trap it owns.
 
     Every stop leaves the CPU about to execute the instruction at ``pc``. The machine's
     unread ``events`` log is emptied on every machine taken, so forks do not copy it."""
 
-    def __init__(self, machine, marker=None):
+    def __init__(self, machine, marker=None, *, history=HISTORY_MAX):
+        super().__init__(machine)
+        self._history = history
         self.marker = marker
         if machine.reset_pending:
             machine.run(machine.cycle + 1, boundary=True)
-        self.m = machine
         self.auto_resume = False
         self._cps = {}
         self._at = {}  # pc -> enabled checkpoints there
@@ -41,7 +43,7 @@ class EmuMon:
         self._owed = False  # a step stopped here before this boundary's test
         self._parked = True  # stopped at a decode, by a step or a checkpoint
         self._hits = set()
-        self._tap = None  # (release cycle, keys) of a TAP_MODE_FIXED chord
+        self._record()
         machine.clear_events()
         machine.set_trap(self._trap, set())
 
@@ -56,6 +58,7 @@ class EmuMon:
                 setattr(twin, name, dict(value))
         twin._cps = {n: dataclasses.replace(cp) for n, cp in self._cps.items()}
         twin._hits = set(self._hits)
+        twin._record()
         twin.m.clear_events()
         twin.m.set_trap(twin._trap, set())
         twin._watch()
@@ -64,6 +67,7 @@ class EmuMon:
     def adopt(self, machine):
         """Run on ``machine`` from here (a clone of this one's), under this trap."""
         self.m = machine
+        self._record()
         machine.clear_events()
         machine.set_trap(self._trap, set())
         self._watch()
@@ -98,9 +102,6 @@ class EmuMon:
 
     def connect(self, *_a, **_kw):
         """No socket to open."""
-
-    def close(self):
-        """No socket to close."""
 
     def exit(self):
         """VICE free-runs here; the emulator runs only inside waits."""
@@ -160,9 +161,7 @@ class EmuMon:
         self._parked = False
         end = self.m.cycle + budget
         while True:
-            self.m.run(end if self._tap is None else min(end, self._tap[0]))
-            if self._tap is not None and self.m.cycle >= self._tap[0]:
-                self._release_tap()
+            self._run_to(end)
             if self._hits or self._owed:
                 self._parked = True
                 return self._hits
@@ -266,27 +265,25 @@ class EmuMon:
             )
         )
 
-    def keymatrix_set(self, keys):
-        for r, c, v in keys:
-            if r >= 0:
-                self.m.set_key(r, c, bool(v))
+    def screen_get(self):
+        return _monitor_memory.screen_packet(self.m)
 
-    def keymatrix_release_all(self):
-        self.m.release_all()
+    def _record(self):
+        if not 0 <= self._history <= HISTORY_MAX:
+            raise BinmonError("history must be in 0..65535")
+        if self._history:
+            for unit in (0, *self.m.drives):
+                self.m._monitor_record(unit, self._history)
 
-    def keymatrix_tap(self, keys, mode=TAP_MODE_FIXED, frames=60):
-        """Hold a chord for ``frames`` PAL frames of cycles from now, released by a
-        clock alarm as asid-vice's fixed tap is; a newer tap supersedes it."""
-        if mode != TAP_MODE_FIXED:
-            raise NotImplementedError("only TAP_MODE_FIXED taps")
-        if self._tap is not None:
-            self._release_tap()
-        keys = tuple(map(tuple, keys))
-        for r, c in keys:
-            self.m.set_key(r, c, True)
-        self._tap = (self._now() + frames * PAL_FRAME_CYCLES, keys)
+    def attach_drive(self, path, unit=8, drive=0):
+        new = unit not in self.m.drives
+        super().attach_drive(path, unit, drive)
+        if new and unit in self.m.drives:
+            self.m._monitor_record(unit, self._history)
 
-    def _release_tap(self):
-        for r, c in self._tap[1]:
-            self.m.set_key(r, c, False)
-        self._tap = None
+    def cpuhistory_raw(self, count=256, memspace=0):
+        if not 1 <= count <= HISTORY_MAX:
+            raise BinmonError(f"cpuhistory count out of range: {count}")
+        return self.m._monitor_history(memspace + 7 if memspace else 0, count)
+
+    cpuhistory_get = BinMon.cpuhistory_get

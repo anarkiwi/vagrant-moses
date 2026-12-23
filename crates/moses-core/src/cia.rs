@@ -198,6 +198,31 @@ struct Source {
     asserted: bool,
 }
 
+/// Monitor injection, sampled on reads of PA (row lines) and PB (column lines).
+#[derive(Clone, Default)]
+struct Tap {
+    keys: [u8; 8],
+    lines: [u8; 2],
+    observed: bool,
+    reads: u32,
+    samples: u32,
+}
+
+impl Tap {
+    fn read(&mut self, keys: &mut [u8; 8], port: usize, low: u8) {
+        self.reads = self.reads.wrapping_add(1);
+        if self.lines[port] & low != 0 {
+            self.samples = self.samples.wrapping_add(1);
+            if self.observed {
+                for (held, mask) in keys.iter_mut().zip(self.keys) {
+                    *held &= !mask;
+                }
+                self.lines = [0; 2];
+            }
+        }
+    }
+}
+
 /// One CIA: two timers, Timer B cascading on A, and the interrupt source.
 #[derive(Clone)]
 pub struct Cia {
@@ -205,6 +230,7 @@ pub struct Cia {
     pub t: [Timer; 2],
     /// Held keys: byte `row` has bit `col` set (see the module docs).
     pub keys: [u8; 8],
+    tap: Tap,
     /// Held joystick bits of ports 1 and 2 (VICE's: bit 0 up, 1 down, 2 left, 3 right,
     /// 4 fire): port 1 pulls PB lines 0-4 low, port 2 PA lines 0-4.
     pub joy: [u8; 2],
@@ -227,6 +253,7 @@ impl Cia {
                 Timer::new(base + C_TIMER + 2, base + C_SKIP + 2),
             ],
             keys: [0; 8],
+            tap: Tap::default(),
             joy: [0; 2],
             src: Source {
                 new,
@@ -438,12 +465,17 @@ impl Cia {
 
     // --- registers ---------------------------------------------------------
 
+    /// Active scan lines on the opposite port, including the joystick.
+    fn scan_low(&self, n: usize) -> u8 {
+        !self.regs[1 - n] & self.regs[DDRB - n] | self.joy[n]
+    }
+
     /// Port `n`'s pins: its output, pulled low by its joystick and, through held keys, by
     /// the other port's driven or joystick-pulled lines.
     fn port(&self, n: usize) -> u8 {
         let mut data = self.regs[n] | !self.regs[DDRA + n];
         if self.keys != [0; 8] {
-            let low = !self.regs[1 - n] & self.regs[DDRB - n] | self.joy[n];
+            let low = self.scan_low(n);
             for (r, &cols) in self.keys.iter().enumerate() {
                 if n == PRB && low >> r & 1 != 0 {
                     data &= !cols;
@@ -476,13 +508,47 @@ impl Cia {
         data
     }
 
+    /// Arm a monitor tap or clear its counters with an empty mask.
+    pub fn monitor_tap(&mut self, keys: [u8; 8], observed: bool) {
+        self.tap = Tap {
+            keys,
+            observed,
+            ..Tap::default()
+        };
+        for (row, bits) in keys.into_iter().enumerate() {
+            if bits != 0 {
+                self.keys[row] |= bits;
+                self.tap.lines[PRA] |= 1 << row;
+                self.tap.lines[PRB] |= bits;
+            }
+        }
+    }
+
+    pub fn monitor_reads(&self) -> (u32, u32, bool) {
+        (
+            self.tap.reads,
+            self.tap.samples,
+            self.tap.observed && self.tap.samples != 0,
+        )
+    }
+
     /// A CPU read of register `addr` (mirrored every 16 bytes).
     pub fn read(&mut self, addr: u16, s: &mut Sched, ln: &mut Lines) -> u8 {
         let addr = (addr & 0x0F) as usize;
         self.settle(s, ln);
         match addr {
-            PRA => self.port(PRA),
-            PRB => self.port_b(),
+            PRA | PRB => {
+                let pins = if addr == PRA {
+                    self.port(PRA)
+                } else {
+                    self.port_b()
+                };
+                if self.tap.lines[addr] != 0 {
+                    let low = self.scan_low(addr);
+                    self.tap.read(&mut self.keys, addr, low);
+                }
+                pins
+            }
             4..=7 => {
                 let t = &self.t[(addr >= 6) as usize];
                 (t.timer >> (8 * (addr & 1))) as u8

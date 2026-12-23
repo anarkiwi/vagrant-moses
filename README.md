@@ -11,8 +11,7 @@ Python with NumPy and vice-driver (wheels also carry a native Rust `Machine`); t
 `KernalHost`) run on jennings via the `cpu` extra; the media CLI's progress bar
 needs the `cli` extra. The native SID is libresidfp, built in from the pinned pylibresidfp
 sources; the pure-Python twin uses pylibresidfp (the `sid` extra). The I/O chips are also a
-device for jennings' proofs. SID-file knowledge (PSID/RSID containers, subtune headers,
-drivers) is deliberately not here: callers pass SID bases and models.
+device for jennings’ proofs. The optional [SID host](docs/sidhost.md) runs decoded PSID and RSID payloads from pypsid.
 
 ## Install
 
@@ -93,3 +92,5 @@ git submodule update --init --recursive                  # pylibresidfp's libres
 pip install -e ".[dev]" && tools/build_native.sh
 black --check src tests scripts && pylint src tests scripts && pytest
 ```
+
+[SID playback, synthesis and trace export](docs/digi.md)

@@ -100,3 +100,25 @@ from the initial state through the monitor to preserve the timeout boundary.
 `Driver.interpret` also accepts a remote BinMon implementing
 `wait_for_checkpoints`. It counts marker arrivals to bound the wait and calls
 registered `driver.watch[(operation, address)]` callbacks while stopped.
+
+## Tracker automation
+
+Both monitor front ends implement KEYMATRIX_SET, KEYMATRIX_TAP,
+KEYMATRIX_GET, SCREEN_GET and CPUHISTORY_GET. A tap holds one to sixteen
+matrix keys. In observed mode the first matching CIA1 read releases the
+chord. The scan mask follows asid-vice's CIA1 hooks. Fixed mode holds for
+the requested video frames. Both modes report total and matching reads.
+Use explicit mode 1 for fixed holds. RESTORE is available through
+KEYMATRIX_SET. The direct monitor advances only on steps and waits.
+Use the binary monitor with BinMon auto-resume for applications that rely
+on execution between commands. Set `EmuMon(machine, history=0)` to leave
+instruction recording under caller control.
+
+`EmuMon.attach_drive(path, unit=8)` and a trusted
+`serve_client(machine, connection, local_files=True)` accept D64, D71,
+D81, G64 and G71 images with the images extra. Use a working copy.
+An absent drive needs its DOS ROM. Changing disks preserves the drive CPU
+and RAM. Use a compatible drive type for each image. Flush after the guest
+closes files. Detach, reattach and monitor close also flush changed media
+and reject concurrent file changes. A sector image cannot preserve
+arbitrary track layouts. TCP `serve` disables host filesystem commands.
