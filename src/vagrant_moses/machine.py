@@ -194,6 +194,14 @@ HISTORY_DTYPE = np.dtype(
 """Fetch records returned by ``Machine.history_array``."""
 
 
+EXECUTION_DTYPE = np.dtype(
+    [("cycle", np.uint64), ("local", np.uint64)]
+    + HISTORY_DTYPE.descr[1:]
+    + [(name, np.uint8) for name in ("a", "x", "y", "sp", "p", "via")]
+)
+"""Native instruction starts in C64 and local cycles from ``Machine.execution_array``."""
+
+
 class C64Instruction(NamedTuple):
     """One C64 instruction start, with the interrupt entering a handler if any."""
 
@@ -1158,6 +1166,15 @@ class Machine(Bus, Inputs):
         """The Python machine has no recorded instructions."""
         del take
         return np.frombuffer(b"", dtype=HISTORY_DTYPE)
+
+    def execution_array(
+        self, unit: Optional[int] = None, take: bool = True
+    ) -> np.ndarray:
+        """The Python machine has no recorded instructions or drives."""
+        del take
+        if unit is not None:
+            raise NotImplementedError("disk drives need the native backend")
+        return np.frombuffer(b"", dtype=EXECUTION_DTYPE)
 
     def drive_history_arm(self, *_args, **_kwargs):
         """Disk drives run on the native machine only (``docs/drives.md``, Drive steps)."""

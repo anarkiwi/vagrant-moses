@@ -375,3 +375,25 @@ def test_first_fetch_is_a_drive_deadline():
     m.reset(0x1000, cycle=0)
     m.attach_drive(8, "1541", None, rom=_counter(0x400))
     _check_limits(m)
+
+
+def test_execution_clocks_and_independent_drains():
+    m = _stepper()
+    m.history_arm(100)
+    m.drive_history_arm(8, 100)
+    m.run(m.cycle + 200)
+    rows = m.drive_history(8)
+    drive = m.execution_array(8, take=False)
+    assert len(drive) == len(rows) > 5
+    assert drive["local"].tolist() == [r.cycle for r in rows]
+    assert drive["cycle"].tolist() == [r.cycle * PAL // DRIVE for r in rows]
+    assert drive["bytes"].tolist() == [list(r.bytes) for r in rows]
+    for field in ("pc", "a", "x", "y", "sp", "p"):
+        assert drive[field].tolist() == [getattr(r, field) for r in rows]
+    assert (m.execution_array(8) == drive).all()
+    assert not m.drive_history(8)
+    host = m.history()
+    cpu = m.execution_array()
+    assert len(cpu) == len(host) > 0
+    assert cpu["local"].tolist() == cpu["cycle"].tolist() == [r.cycle for r in host]
+    assert not m.history()
