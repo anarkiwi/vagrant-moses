@@ -1123,6 +1123,15 @@ impl Machine {
         Ok(())
     }
 
+    fn _monitor_tap(&self, keys: [u8; 8], observed: bool) -> PyResult<()> {
+        self.core()?.s.cia[0].monitor_tap(keys, observed);
+        Ok(())
+    }
+
+    fn _monitor_reads(&self) -> PyResult<(u32, u32, bool)> {
+        Ok(self.core()?.s.cia[0].monitor_reads())
+    }
+
     /// Release every key.
     fn release_all(&self) -> PyResult<()> {
         self.core()?.s.cia[0].keys = [0; 8];
@@ -2540,6 +2549,10 @@ impl Machine {
     fn drive_cpu(&self, unit: u8) -> PyResult<(u16, u8, u8, u8, u8, u8, u64)> {
         let c = self.attached(unit)?.cpu();
         Ok((c.pc, c.a, c.x, c.y, c.sp, c.p(), c.cycles))
+    }
+
+    fn _monitor_insert(&self, unit: u8, media: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        drive::insert(self.stopping(unit)?, media)
     }
 
     /// Drive `unit`'s disk as `vagrant_moses._core.Drive.disk` gives it.

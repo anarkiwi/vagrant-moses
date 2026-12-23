@@ -2,8 +2,7 @@
 
 The memory map, the $01-banked bus and ROMs, the VIC-II, CIAs and libresidfp SIDs over a
 two-phase scheduler, a cycle-exact machine and its I/O chips as a jennings device, KERNAL
-traps, the IRQ dispatch helpers and native release-media extraction. SID-file knowledge is
-deliberately not here.
+traps, interrupt dispatch, optional SID driver hosting and release-media extraction.
 """
 
 from __future__ import annotations

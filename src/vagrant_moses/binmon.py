@@ -4,10 +4,12 @@ import select
 import socket
 import struct
 
+from vice_driver.binmon import BinmonError, OPCODE
 from vice_driver.screen import parse_screen_response
 
 from . import __version__, _monitor_memory, kernal
 from ._checkpoints import Checkpoints
+from ._monitor_io import MonitorIO
 
 _REQUEST = struct.Struct("<BBIIB")
 _RESPONSE = struct.Struct("<BBIBBI")
@@ -34,9 +36,11 @@ def _read(sock, size):
     return bytes(data)
 
 
-class _Session:
-    def __init__(self, machine, sock):
-        self.machine = machine
+class _Session(MonitorIO):
+    def __init__(self, machine, sock, history, local_files):
+        super().__init__(machine)
+        self.history = history
+        self.local_files = local_files
         self.sock = sock
         self.points = Checkpoints(machine)
 
@@ -45,14 +49,14 @@ class _Session:
         self.sock.sendall(header + body)
 
     def event(self, code, unit=None):
-        m = self.machine
+        m = self.m
         pc = m.drive_cpu(unit)[0] if unit else m.mpu.pc
         if code == _STOPPED:
             self.send(0x31, _monitor_memory.dispatch(m, 0x31, b"\0"))
         self.send(code, struct.pack("<H", pc))
 
     def run(self, steps, over, return_sp):
-        m = self.machine
+        m = self.m
         self.event(_RESUMED)
         deadline = m.cycle + _QUANTUM
         while True:
@@ -65,7 +69,7 @@ class _Session:
                 returning = return_sp == sp and op in (0x60, 0x40)
             fetching = stepping and m.reset_pending
             start = m.cycle
-            m.run(start + 1 if stepping else deadline, boundary=True)
+            self._run_to(start + 1 if stepping else deadline, boundary=True)
             stop = m.last_stop
             if stop:
                 suspend, events = self.points.hit(stop)
@@ -92,7 +96,7 @@ class _Session:
                 deadline = m.cycle + _QUANTUM
 
     def command(self, cmd, body, request):
-        m = self.machine
+        m = self.m
         if cmd in (1, 2, 0x31, 0x32, 0x82, 0x83):
             data = _monitor_memory.dispatch(m, cmd, body)
             self.send(0x31 if cmd == 0x32 else cmd, data, request)
@@ -102,7 +106,38 @@ class _Session:
                 self.send(code, data, request)
             return
         data = b""
-        if cmd == 0x77:
+        if cmd == OPCODE.KEYMATRIX_SET:
+            if not body or len(body) != 1 + body[0] * 3:
+                raise struct.error
+            self.keymatrix_set(struct.iter_unpack("<bbB", body[1:]))
+        elif cmd == OPCODE.KEYMATRIX_TAP:
+            mode, frames, count = struct.unpack_from("<BHB", body)
+            if len(body) != 4 + count * 2:
+                raise struct.error
+            self.keymatrix_tap(struct.iter_unpack("<bb", body[4:]), mode, frames)
+        elif cmd == OPCODE.KEYMATRIX_GET:
+            if body:
+                raise struct.error
+            tap = self.keymatrix_get()
+            data = struct.pack(
+                "<8sB3xIIBBH",
+                tap.keyarr,
+                tap.custom,
+                tap.cia1_reads_total,
+                tap.cia1_reads_sampling,
+                tap.release_reason,
+                tap.n_keys,
+                tap.frames_until_timeout,
+            )
+        elif cmd == OPCODE.DRIVE_ATTACH and self.local_files:
+            unit, drive, length = struct.unpack_from("<BBB", body)
+            if len(body) != 3 + length:
+                raise struct.error
+            new = unit not in m.drives
+            self.attach_drive(body[3:].decode("ascii"), unit, drive)
+            if new and unit in m.drives:
+                m._monitor_record(unit, self.history)
+        elif cmd == 0x77:
             if body:
                 raise struct.error
             data = _monitor_memory.screen_packet(m)
@@ -170,7 +205,7 @@ class _Session:
                 error = 2
             except LookupError:
                 error = 1
-            except (ValueError, OverflowError):
+            except (ValueError, OverflowError, BinmonError, OSError):
                 error = 0x81
             else:
                 if execution:
@@ -181,13 +216,13 @@ class _Session:
             self.send(0, request=request, error=error)
 
 
-def serve_client(machine, connection, *, history=65535):
+def serve_client(machine, connection, *, history=65535, local_files=False):
     """Run a connected client until disconnect. Return True on QUIT."""
     if not hasattr(machine, "_monitor_record"):
         raise TypeError("the binary monitor needs a native Machine")
     if not 0 <= history <= 65535:
         raise ValueError("history must be in 0..65535")
-    session = _Session(machine, connection)
+    session = _Session(machine, connection, history, local_files)
     depths = {}
     try:
         for unit in (0, *machine.drives):
@@ -201,6 +236,7 @@ def serve_client(machine, connection, *, history=65535):
         session.points.close()
         for unit, depth in depths.items():
             machine._monitor_record(unit, depth)
+        session.close()
 
 
 def serve(machine, host="127.0.0.1", port=6502, *, history=65535, ready=None):

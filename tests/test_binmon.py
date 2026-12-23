@@ -19,12 +19,14 @@ pytestmark = pytest.mark.skipif(not NATIVE, reason="native monitor required")
 
 
 @contextmanager
-def _client(machine, history=16):
+def _client(machine, history=16, *, local_files=False):
     def serve():
         conn, _ = listener.accept()
         with conn:
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            return binmon.serve_client(machine, conn, history=history)
+            return binmon.serve_client(
+                machine, conn, history=history, local_files=local_files
+            )
 
     with (
         socket.create_server(("127.0.0.1", 0)) as listener,

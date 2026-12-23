@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-check NativeSid's chip against pysidtracker's SidReads path, read for read.
+"""Cross-check NativeSid's chip against a pylibresidfp queue, read for read.
 
 Replays write/read schedules on both and compares every read; ``--hvsc`` replays the
 write logs of HVSC sidtrace captures (``<Tune>.<song>.csv.zst``) on both chip models,
@@ -20,8 +20,8 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 Step = Tuple[str, int, int, Optional[int]]
 
 
-class SidReadsCopy:
-    """pysidtracker ``emu.SidReads``, line for line, for when pysidtracker is not installed."""
+class Reference:
+    """Vectorized write queue for independent comparison with both SID backends."""
 
     def __init__(self, model: str):
         import numpy as np  # pylint: disable=import-outside-toplevel
@@ -50,12 +50,7 @@ class SidReadsCopy:
 
 
 def reference(model: str):
-    """pysidtracker's ``SidReads`` when installed, else :class:`SidReadsCopy`."""
-    try:
-        from pysidtracker.emu import SidReads  # pylint: disable=import-outside-toplevel
-    except ImportError:
-        return SidReadsCopy(model)
-    return SidReads(model)
+    return Reference(model)
 
 
 def replay(dev, schedule: Iterable[Step]) -> List[int]:

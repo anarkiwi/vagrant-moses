@@ -22,8 +22,8 @@ value ([native.md](native.md#nativesid)).
   interval, for example after boot. Draining the logs preserves the address.
 - **One chip per SID, at caller-given bases.** `Machine(sids={0xD400: NativeSid("6581"),
   0xD420: NativeSid("8580"), 0xDE00: NativeSid("6581")})` places any number of them. The
-  host passes the bases and models from the PSID header, since vagrant-moses knows no
-  SID files. Each device answers the 32 bytes at its base. The `$D400` device also answers
+  [interrupt host](sidhost.md) configures bases and models from a decoded
+  PSID header. Each device answers the 32 bytes at its base. The `$D400` device also answers
   the rest of `$D400-$D7FF` that no other device takes, as libsidplayfp's `ExtraSidBank`
   maps them (`sid.sid_at`, `sid.sid_addresses`). An extra SID at `$D420` answers only
   `$D420-$D43F`, so `$D520` is the `$D400` chip's mirror. A SID at `$DE00` answers
@@ -51,8 +51,8 @@ value ([native.md](native.md#nativesid)).
   - each of the above on both chip models, natively and in the pure-Python twin.
 
   `tools/sid_crosscheck.py --hvsc ROOT -n N` replays the write logs of HVSC sidtrace
-  captures on both models, reading `$1B`, `$1C` and `$1D` around the writes. It uses
-  `SidReads` when pysidtracker is installed, and a line-for-line copy of it otherwise.
+  captures on both models, reading `$1B`, `$1C` and `$1D` around the writes. It checks
+  each read against an independent queue driving `pylibresidfp.SID.serve`.
 - **The pure-Python twin.** `PyNativeSid(model)` answers the same reads through pylibresidfp
   (`sid.ResidChip`, the `sid` extra).
 - **`flat_mpu(..., sids=)`** and `cpu.wire_sids(mpu, mem, sids)` route a flat MPU's SID
@@ -82,12 +82,6 @@ Why this binding:
 libresidfp is GPL-2.0-or-later. The native wheels contain it and are distributed under
 GPL-2.0-or-later with its licence text (`tools/native_license.py` sets their metadata before
 `maturin build`); the vagrant-moses sources stay Apache-2.0.
-
-pysidtracker could replace `SidReads` with `NativeSid(model)` (or `PyNativeSid(model)`):
-- `irqhost._chip` would become a plain `NativeSid(model)`, since the machine needs no
-  `on_read`;
-- `emu.boot` could pass `sids={0xD400: NativeSid(model)}` to `flat_mpu` instead of
-  subscribing its own callbacks.
 
 ## Canonical device state
 

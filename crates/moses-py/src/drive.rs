@@ -270,6 +270,22 @@ impl<'py> MediaArgs<'py> {
     }
 }
 
+/// Swap media on a running serial-bus drive without resetting the DOS CPU.
+pub fn insert(drive: &mut Inner, media: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+    let args = media
+        .map(MediaArgs::from_dict)
+        .transpose()?
+        .unwrap_or_default();
+    if drive.model() == DriveModel::D1581 && args.tracks.is_none() {
+        drive.insert(args.mfm.map(mfm_in), true)
+    } else if args.mfm.is_some() {
+        return Err(PyValueError::new_err("MFM media needs a 1581"));
+    } else {
+        drive.insert_disk(args.gcr())
+    }
+    .map_err(PyValueError::new_err)
+}
+
 /// A drive of `model` with `media`.
 pub fn build<'py>(
     model: &str,

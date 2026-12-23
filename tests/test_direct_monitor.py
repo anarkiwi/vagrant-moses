@@ -96,7 +96,6 @@ def test_unsupported_monitor_calls_refuse():
     for call in (
         lambda: bm.run_until_pc(LOOP, 1.0, condition="A == $00"),
         lambda: bm.checkpoint_set(LOOP, temporary=True),
-        lambda: bm.keymatrix_tap([(0, 1)], mode=0),
     ):
         with pytest.raises(NotImplementedError):
             call()

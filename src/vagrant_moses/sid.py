@@ -42,7 +42,7 @@ def sid_addresses(sids: Dict[int, object]) -> List[int]:
 class ResidChip:
     """A pylibresidfp chip powered on at cycle 0, its writes queued until a read needs it."""
 
-    def __init__(self, model: str):
+    def __init__(self, model: str = "6581"):
         from pylibresidfp import SID  # pylint: disable=import-outside-toplevel
 
         self._sid = SID(model, clock_hz=985248.0, sampling_hz=8000.0)
@@ -52,14 +52,26 @@ class ResidChip:
         """Queue a write of ``value`` to ``reg`` at ``cycle``."""
         self.queue.append((cycle, reg & 0x1F, value))
 
-    def read(self, cycle: int, reg: int) -> int:
-        """The chip's read of ``reg`` at ``cycle``; late writes land on the chip's cycle."""
+    def _drain(self, cycle: int):
+        """Clamp late writes and reads to the chip clock in issue order."""
         now, writes = self._sid.cycle, []
         for at, r, v in self.queue:
             now = max(now, at)
             writes.append((now, r, v))
         self.queue = []
-        return self._sid.serve(writes, max(now, cycle), reg & 0x1F)
+        return writes, max(now, cycle)
+
+    def pending(self) -> int:
+        """Writes queued since the last read or flush."""
+        return len(self.queue)
+
+    def flush(self, cycle: int) -> None:
+        """Advance the chip to a CPU cycle without sampling a register."""
+        self._sid.run(*self._drain(cycle))
+
+    def read(self, cycle: int, reg: int) -> int:
+        """The chip value at the given CPU cycle."""
+        return self._sid.serve(*self._drain(cycle), reg & 0x1F)
 
 
 class PyNativeSid:
