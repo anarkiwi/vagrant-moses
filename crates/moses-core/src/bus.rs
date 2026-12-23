@@ -233,6 +233,27 @@ pub fn set_rise(wires: &Wires, rise_us: f64) {
 }
 
 impl Bus {
+    pub(crate) fn checkpoint(
+        &mut self,
+        io: &mut crate::machine::checkpoint::Codec,
+    ) -> crate::machine::checkpoint::Result<()> {
+        io.expect(self.hz)?;
+        io.expect(self.rise_us.to_bits())?;
+        io.expect(self.peers.len() as u32)?;
+        crate::machine::checkpoint::fields!(io, self, quantum, held, srq);
+        io.option(&mut self.srq_at)?;
+        if let Some(bytes) = io.data(|| self.wires.save())? {
+            self.wires.load(bytes)?;
+        }
+        for peer in &mut self.peers {
+            peer.as_any()
+                .downcast_mut::<crate::drive::Drive>()
+                .ok_or("unsupported serial peer")?
+                .checkpoint(io)?;
+        }
+        Ok(())
+    }
+
     /// A bus for a C64 clocked at `hz` and `peers`, caught up every `quantum` C64 cycles.
     pub fn new(hz: u64, peers: Vec<Box<dyn Peer>>, quantum: u64) -> Result<Self, String> {
         Self::with_rise(hz, peers, quantum, 0.0)

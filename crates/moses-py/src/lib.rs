@@ -945,6 +945,30 @@ impl Machine {
         Ok(PyBytes::new(py, &d.to_le_bytes()))
     }
 
+    /// Save a native continuation from an isolated fork.
+    fn state_bytes<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyBytes>> {
+        let fork = Self::clone(slf)?;
+        let m = fork.get();
+        // SAFETY: the unpublished clone is owned exclusively here.
+        let data = unsafe {
+            moses_core::machine::checkpoint::save(&mut *m.core.get(), (*m.bus.get()).as_mut())
+        }
+        .map_err(PyValueError::new_err)?;
+        Ok(PyBytes::new(slf.py(), &data))
+    }
+
+    /// Restore trusted state on a new machine with the same hardware and ROMs.
+    fn restored(slf: &Bound<'_, Self>, data: &[u8]) -> PyResult<Py<Machine>> {
+        let fork = Self::clone(slf)?;
+        let m = fork.get();
+        // SAFETY: the unpublished clone is owned exclusively here.
+        unsafe {
+            moses_core::machine::checkpoint::load(&mut *m.core.get(), (*m.bus.get()).as_mut(), data)
+        }
+        .map_err(PyValueError::new_err)?;
+        Ok(fork)
+    }
+
     /// The canonical bytes `digest` hashes (docs/native.md, Digest).
     fn canonical_state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let mut out = Vec::new();

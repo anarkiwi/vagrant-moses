@@ -1018,3 +1018,19 @@ Kinds 0 through 5 are operand fetch, data load, data store, stack read,
 stack write and indirect control read. The value argument supplies the byte
 for writes. Reads return the byte. Neither pointer nor the callback may be
 retained, shared between threads or used after the step returns.
+
+### Native continuation files
+
+`machine.state_bytes()` serializes a native machine at its current cycle.
+`fresh = template.restored(data)` returns a new machine without advancing the
+template or replaying the program. Use the same emulator build, clock, CIA
+models, C64 and drive ROMs, native SID configuration, REU size, cartridge
+and tape. Attach drives in the same order. The checkpoint carries drive
+media, IEC timing, pending inputs, CPU microcycle state, RAM, cartridge
+RAM and mapping, tape position, chip state and in-flight DMA.
+
+Only load trusted files. The version and checksum detect incompatible
+or damaged records. They do not authenticate files. The Python backend,
+custom host SIDs, external callbacks and non-drive serial peers are outside
+this format. As with clone(), reattach hooks and arm fresh logging,
+watchpoints and profiling on the returned machine.

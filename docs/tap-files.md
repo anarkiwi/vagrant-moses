@@ -46,3 +46,11 @@ pass PAL full-wave cycle counts to `vagrant_moses.fasttape.programs`.
 
 `MediaFile.header` holds the raw KERNAL header for restoring the cassette
 buffer at $033C. It is empty for files without a KERNAL tape header.
+
+Microload uses a negated little-endian length. Firebird uses a little-endian
+exclusive end address. Both transmit the least significant bit first.
+Hi-Tec and Virgin share a record layout with a screen flag and are
+reported together. Where several documented thresholds decode the same
+pilot the scanner accepts a single unambiguous verified record.
+The [Final TAP format notes and scanners](https://github.com/Geert-Jan77/finaltap-console)
+describe the pilots, bit order, lengths and payload XORs.

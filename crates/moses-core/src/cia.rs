@@ -214,6 +214,9 @@ pub struct Cia {
 }
 
 impl Cia {
+    pub(crate) fn new_model(&self) -> bool {
+        self.src.new
+    }
     /// `nmi` wires the interrupt to the NMI line (CIA 2), else to IRQ.
     pub fn new(index: u8, nmi: bool, new: bool) -> Self {
         let base = crate::sched::E_CIA + index * CIA_EVENTS;

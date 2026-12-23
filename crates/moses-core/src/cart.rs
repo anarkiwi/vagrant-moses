@@ -116,6 +116,20 @@ pub struct Cart {
 }
 
 impl Cart {
+    pub(crate) fn checkpoint(
+        &mut self,
+        io: &mut crate::machine::checkpoint::Codec,
+    ) -> crate::machine::checkpoint::Result<()> {
+        io.expect(self.hw)?;
+        io.expect(self.rom_hash)?;
+        io.expect([self.fixed.0, self.fixed.1])?;
+        crate::machine::checkpoint::fields!(
+            io, self, bank, reg, ctrl, exrom, game, ram_on, enabled, freezing
+        );
+        io.bytes(&mut self.ram)?;
+        Ok(())
+    }
+
     /// A cartridge of CRT hardware type `hw` from its header's EXROM and GAME lines (`true`
     /// asserted) and its ROM chips `(bank, load address, bytes)`.
     pub fn new(
