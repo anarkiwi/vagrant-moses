@@ -471,19 +471,24 @@ impl Watchpoints {
     /// cycle by jennings' timing, past cycles as they ran, later ones counted on.
     fn stepped(&mut self, s: &Sys, addr: u16, v: u8, old: Option<u8>) {
         let i = self.insn;
-        let k = if self.accesses.active {
+        let offset = if self.accesses.active {
             // An effective address can alias a pointer byte. Count semantic accesses.
             let tm = timing(i.op);
             let j = self.ordinal;
             self.ordinal += 1;
-            tm.at[j] as usize + usize::from(self.cross && tm.cross && j == tm.data as usize)
+            tm.at.get(j).map(|&at| {
+                at as usize + usize::from(self.cross && tm.cross && j == tm.data as usize)
+            })
         } else {
+            None
+        };
+        let k = offset.unwrap_or_else(|| {
             let mut cpu = Cpu::new();
             (cpu.pc, cpu.op, cpu.x, cpu.y, cpu.sp) = (i.pc, i.op, i.x, i.y, i.sp);
             access_offset(&cpu, addr, old.is_some(), |a| {
                 peek(s, a).unwrap_or(s.ram[a as usize])
             }) as usize
-        };
+        });
         let last = self.n.max(1) - 1;
         let cycle = if k <= last {
             self.at[k]
@@ -491,7 +496,10 @@ impl Watchpoints {
             self.at[last] + (k - last) as i64
         };
         let target = chip(s, addr, old.is_some());
-        if self.accesses.active {
+        if self.accesses.active && offset.is_none() {
+            // A host edit after decode can invalidate the opcode's timing table.
+            self.accesses.dropped += 1;
+        } else if self.accesses.active {
             self.accesses.push(Access {
                 start: self.at[0],
                 cycle,

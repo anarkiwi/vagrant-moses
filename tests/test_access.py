@@ -163,3 +163,13 @@ def test_bank_selection_and_ram_under_cartridge():
         "roml",
         "ram",
     ]
+
+
+def test_host_edit_between_decode_and_execution():
+    m, start, _, _ = _machine("  LDA #$40\nl: JMP l\n")
+    m.access_arm()
+    m.run(start + 1)
+    m.ram[0x1000] = 0xA5
+    m.run(start + 20)
+    rows, lost = m.access_array()
+    assert not rows.size and lost == 1

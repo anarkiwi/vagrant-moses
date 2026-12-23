@@ -411,8 +411,9 @@ for row in rows[~rows["dummy"]]:
 
 The native machine records the same CPU data transfers as [watchpoints](#watchpoints)
 without stopping. The ring retains the latest `limit` accesses (default 4096).
-`access_array()` drains it and returns the array and number of evicted rows since
-the previous drain. `take=False` leaves both intact. Re-arming starts afresh.
+`access_array()` drains it and returns the array and number of lost accesses since
+the previous drain. Losses include evictions and transfers with no timing slot
+if a host edits the opcode after decode. `take=False` leaves both intact. Re-arming starts afresh.
 If armed partway through an instruction, capture starts at the next fetch.
 `access_armed` reports whether capture is on. A clone starts disarmed.
 
