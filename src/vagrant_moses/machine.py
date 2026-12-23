@@ -164,6 +164,25 @@ class Instruction(NamedTuple):
     bytes: bytes
 
 
+ACCESS_CHIPS = getattr(_core, "ACCESS_CHIPS", ())
+"""The physical targets of CPU accesses, indexed by the chip field."""
+
+ACCESS_DTYPE = np.dtype(
+    [
+        ("cycle", np.int64),
+        ("start", np.int64),
+        ("pc", np.uint16),
+        ("op", np.uint16),
+        ("addr", np.uint16),
+        ("mapping", np.uint16),
+        ("value", np.uint8),
+        ("chip", np.uint8),
+        ("write", np.bool_),
+        ("dummy", np.bool_),
+    ]
+)
+"""Packed data transfers returned by ``Machine.access_array``."""
+
 HISTORY_DTYPE = np.dtype(
     [
         ("cycle", np.uint64),
@@ -1102,6 +1121,22 @@ class Machine(Bus, Inputs):
             f"no drive {unit}: disk drives need the native backend"
         )
 
+    def access_arm(self, *_args, **_kwargs):
+        raise NotImplementedError("CPU access capture is native only")
+
+    def access_disarm(self) -> None:
+        """The Python machine has no CPU access log."""
+
+    @property
+    def access_armed(self) -> bool:
+        """The Python machine never records CPU accesses."""
+        return False
+
+    def access_array(self, take: bool = True) -> Tuple[np.ndarray, int]:
+        """The Python machine has no recorded CPU accesses."""
+        del take
+        return np.frombuffer(b"", dtype=ACCESS_DTYPE), 0
+
     def history_arm(self, *_args, **_kwargs):
         """Instruction history is native only."""
         raise NotImplementedError("instruction history is native only")
@@ -1207,6 +1242,8 @@ __all__ = [
     "NATIVE",
     "BRK_ENTRIES",
     "Breakpoint",
+    "ACCESS_CHIPS",
+    "ACCESS_DTYPE",
     "C64Instruction",
     "Copy",
     "DRIVE_CHIPS",

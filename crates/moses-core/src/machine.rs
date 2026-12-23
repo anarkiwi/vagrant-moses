@@ -1102,7 +1102,20 @@ impl Core {
         }
         let (t, chip) = (self.t, wp::chip(&self.s, addr, old.is_some()));
         let bank = wp::bank(&self.s, chip);
+        let mapping = self.s.mapping() | (self.s.bits as u16 & 7);
         if let Some(w) = self.s.wp.as_deref_mut() {
+            w.accesses.push(wp::Access {
+                cycle: t,
+                start: w.start_cycle(),
+                pc,
+                op: self.layout as u16,
+                addr,
+                mapping,
+                value: v,
+                chip,
+                write: old.is_some(),
+                dummy,
+            });
             w.now_banked(pc, addr, v, old, t, dummy, (chip, bank));
         }
     }
@@ -1261,7 +1274,7 @@ impl Core {
     fn step<H: Host>(&mut self, h: &mut H) {
         if H::WATCH {
             if let Some(w) = self.s.wp.as_deref_mut() {
-                w.begin(self.op_pc, self.layout as u8, &self.cpu);
+                w.begin(self.op_pc, self.layout as u8, &self.cpu, self.cross);
             }
         }
         let copying = H::WATCH && self.s.cp.is_some();

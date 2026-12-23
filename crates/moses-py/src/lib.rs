@@ -1427,6 +1427,77 @@ impl Machine {
         Ok(self.attached(unit)?.goal().map(|g| g.cycle))
     }
 
+    /// Start a fresh CPU data access log.
+    #[pyo3(signature = (limit=4096))]
+    fn access_arm(&self, limit: usize) -> PyResult<()> {
+        if limit == 0 {
+            return Err(PyValueError::new_err("a log of no accesses"));
+        }
+        let core = self.core()?;
+        let first = core.start();
+        let boundary = core.boundary();
+        let wp = core.s.wp.get_or_insert_with(Box::default);
+        if boundary && !wp.any() {
+            wp.fetch(first);
+        }
+        wp.accesses = wp::AccessLog {
+            active: boundary,
+            limit,
+            ..Default::default()
+        };
+        Ok(())
+    }
+
+    fn access_disarm(&self) -> PyResult<()> {
+        if let Some(wp) = self.core()?.s.wp.as_deref_mut() {
+            wp.accesses = wp::AccessLog::default();
+        }
+        Ok(())
+    }
+
+    #[getter]
+    fn access_armed(&self) -> PyResult<bool> {
+        Ok(self
+            .core()?
+            .s
+            .wp
+            .as_deref()
+            .is_some_and(|wp| wp.accesses.limit != 0))
+    }
+
+    /// CPU data accesses and count lost since the previous drain.
+    #[pyo3(signature = (take=true))]
+    fn access_array<'py>(
+        &self,
+        py: Python<'py>,
+        take: bool,
+    ) -> PyResult<(Bound<'py, PyAny>, usize)> {
+        const SIZE: usize = 28;
+        let numpy = py.import("numpy")?;
+        let dtype = machine_tuple(py, "ACCESS_DTYPE")?;
+        let wp = self.core()?.s.wp.get_or_insert_with(Box::default);
+        let log = &mut wp.accesses;
+        let data = PyBytes::new_with(py, log.rows.len() * SIZE, |buf| {
+            for (r, chunk) in log.rows.iter().zip(buf.as_chunks_mut::<SIZE>().0) {
+                chunk[..8].copy_from_slice(&r.cycle.to_ne_bytes());
+                chunk[8..16].copy_from_slice(&r.start.to_ne_bytes());
+                chunk[16..18].copy_from_slice(&r.pc.to_ne_bytes());
+                chunk[18..20].copy_from_slice(&r.op.to_ne_bytes());
+                chunk[20..22].copy_from_slice(&r.addr.to_ne_bytes());
+                chunk[22..24].copy_from_slice(&r.mapping.to_ne_bytes());
+                chunk[24..].copy_from_slice(&[r.value, r.chip, r.write as u8, r.dummy as u8]);
+            }
+            Ok(())
+        })?;
+        let out = numpy.call_method1("frombuffer", (data, dtype))?;
+        let dropped = log.dropped;
+        if take {
+            log.rows.clear();
+            log.dropped = 0;
+        }
+        Ok((out, dropped))
+    }
+
     /// Record the latest C64 instruction starts, discarding any earlier history.
     #[pyo3(signature = (limit=4096))]
     fn history_arm(&self, limit: usize) -> PyResult<()> {
@@ -4166,6 +4237,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Code>()?;
     m.add_class::<WatchAll>()?;
     m.add("WATCH_ALL", watch_all(m.py())?.clone_ref(m.py()))?;
+    m.add("ACCESS_CHIPS", PyTuple::new(m.py(), CHIPS)?)?;
     m.add("NAMES", PyTuple::new(m.py(), NAMES)?)?;
     m.add("SOURCES", PyTuple::new(m.py(), SOURCES)?)?;
     m.add("STOPS", PyTuple::new(m.py(), STOPS)?)?;
