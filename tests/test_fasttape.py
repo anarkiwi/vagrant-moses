@@ -1,4 +1,4 @@
-"""Independent wire records for the MSB-first loader formats."""
+"""Independent wire records for the fast-loader formats."""
 
 import numpy as np
 import pytest
@@ -88,3 +88,83 @@ def test_mixed_tape():
     assert list(media.iter_prgs("x.tap", raw)) == [
         (f"x.tap/{entry.name}", entry.data) for entry in (a, b, c, d)
     ]
+
+
+@pytest.mark.parametrize(
+    "family,zero,one,pilot,header,name",
+    [
+        (
+            "Ace of Aces",
+            0x22,
+            0x47,
+            b"\x80" * 256 + b"\xff",
+            b"\x00\xc0\x03\xc0" + b"ACES".ljust(16),
+            "aces",
+        ),
+        (
+            "US Gold",
+            0x25,
+            0x3F,
+            b" " * 64 + b"\xff",
+            b"GOLD".ljust(16, b"\xa0") + b"\x00\xc0\x03\xc0",
+            "gold",
+        ),
+        ("Freeload", 0x24, 0x41, b"@" * 128 + b"Z", b"\x00\xc0\x03\xc0", ""),
+        ("Freeload", 0x24, 0x41, b"@" * 64 + b"Z", b"\x00\xc0\x03\xc0", ""),
+        ("Flashload", 0x1F, 0x31, b"\xff" * 255 + b"\xfe\x33", b"\x00\xc0\x02\xc0", ""),
+        (
+            "Atlantis",
+            0x1D,
+            0x42,
+            b"\x02" * 256 + b"RB",
+            b"\x03\x6f\xc0\x03\xc0\x00",
+            "",
+        ),
+    ],
+)
+def test_single(family, zero, one, pilot, header, name):
+    def encode(data):
+        order = "little" if family == "Atlantis" else "big"
+        bits = np.unpackbits(np.frombuffer(data, np.uint8), bitorder=order)
+        return np.where(bits, one, zero) * 8
+
+    record = pilot + header + b"ABC\x40"
+    if family == "Atlantis":
+        assert not list(programs(encode(record + b"\x01")))
+        record += b"\0"
+    waves = encode(record)
+    (block,) = programs(np.r_[100, 100, 100, waves, 100])
+    assert block.data == b"\0\xc0ABC"
+    assert (block.family, block.name, block.start, block.end) == (
+        family,
+        name,
+        3,
+        3 + len(waves),
+    )
+    (resumed,) = programs(encode(pilot + record))
+    assert (resumed.start, resumed.data) == (len(pilot) * 8, block.data)
+    assert not list(programs(waves[:-1]))
+    assert not list(programs(encode(pilot)))
+    assert not list(programs(encode(record.replace(b"ABC", b"ABD"))))
+    assert not list(programs(encode(record[len(pilot) - 1 :])))
+
+
+def test_alternating_formats():
+    from vagrant_moses import media, tape
+
+    sync = b"@" * 128 + b"Z"
+    first = _waves(sync + bytes.fromhex("00 10 02 10 21 22 03"), 0x24, 0x41)
+    bad = _waves(sync + bytes.fromhex("00 20 02 10 21 22 03"), 0x24, 0x41)
+    last = _waves(
+        b"\xff" * 255 + b"\xfe\x33" + bytes.fromhex("fe ff ff ff 21 22 03"), 0x1F, 0x31
+    )
+    raw = tape.write_tap(np.r_[first, bad, last])
+    a, gap, b = media.read_tap(raw)
+    assert gap.error
+    assert (a.family, b.family) == ("Freeload", "Flashload")
+    assert (a.data, b.data) == (b'\0\x10!"', b'\xfe\xff!"')
+    assert (a.end, b.start, b.end) == (
+        len(first),
+        len(first) + len(bad),
+        len(first) + len(bad) + len(last),
+    )
