@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use jennings_core::device::access_offset;
+use jennings_core::device::{access_offset, timing};
 use jennings_core::{AddrSet, Cpu};
 
 use crate::cart::{CART, OPEN};
@@ -149,6 +149,48 @@ impl Hit {
     }
 }
 
+/// One CPU data transfer and the decode it belongs to.
+#[derive(Clone, Copy)]
+pub struct Access {
+    pub cycle: i64,
+    pub start: i64,
+    pub pc: u16,
+    pub op: u16,
+    pub addr: u16,
+    pub mapping: u16,
+    pub value: u8,
+    pub chip: u8,
+    pub write: bool,
+    pub dummy: bool,
+}
+
+/// Bounded CPU data history, independent of stops.
+#[derive(Clone, Default)]
+pub struct AccessLog {
+    pub limit: usize,
+    pub active: bool,
+    pub rows: VecDeque<Access>,
+    pub dropped: usize,
+}
+
+impl AccessLog {
+    pub fn push(&mut self, row: Access) {
+        if !self.active {
+            return;
+        }
+        // Pointer reads can be delivered after the indexed dummy read.
+        let mut at = self.rows.len();
+        while at > 0 && self.rows[at - 1].cycle > row.cycle {
+            at -= 1;
+        }
+        self.rows.insert(at, row);
+        if self.rows.len() > self.limit {
+            self.rows.pop_front();
+            self.dropped += 1;
+        }
+    }
+}
+
 /// The instruction `Core::step` is running, as its accesses are placed on their cycles.
 #[derive(Clone, Copy, Default)]
 struct Insn {
@@ -175,7 +217,10 @@ pub struct Watchpoints {
     /// A breakpoint stop a hit's stop pre-empted at its decode: the opcode fetch's cycle and
     /// the pc, for the next run starting at that decode once the hits there are stopped at.
     pub owed: Option<(i64, u16)>,
+    pub accesses: AccessLog,
     insn: Insn,
+    ordinal: usize,
+    cross: bool,
     /// `at[k]`: the cycle of bus cycle `k` (the opcode fetch is 0) of the instruction in
     /// progress, for the `n` run so far.
     at: [i64; 8],
@@ -319,17 +364,17 @@ impl Watchpoints {
 
     /// Whether any watchpoint or breakpoint is set.
     pub fn any(&self) -> bool {
-        !self.list.is_empty() || !self.breaks.is_empty()
+        self.accesses.limit != 0 || !self.list.is_empty() || !self.breaks.is_empty()
     }
 
     #[inline(always)]
     pub fn reads(&self, addr: u16) -> bool {
-        self.reads.contains(addr)
+        self.accesses.active || self.reads.contains(addr)
     }
 
     #[inline(always)]
     pub fn writes(&self, addr: u16) -> bool {
-        self.writes.contains(addr)
+        self.accesses.active || self.writes.contains(addr)
     }
 
     /// An opcode fetch (or an interrupt's first cycle) on cycle `t`: a breakpoint stop owed
@@ -337,8 +382,13 @@ impl Watchpoints {
     #[inline(always)]
     pub fn fetch(&mut self, t: i64) {
         self.owed = None;
+        self.accesses.active = self.accesses.limit != 0;
         self.at[0] = t;
         self.n = 1;
+    }
+
+    pub fn start_cycle(&self) -> i64 {
+        self.at[0]
     }
 
     /// The instruction in progress ran its next bus cycle on cycle `t`.
@@ -352,7 +402,9 @@ impl Watchpoints {
 
     /// `Core::step` runs opcode `op` at `pc` with `cpu`'s registers.
     #[inline(always)]
-    pub fn begin(&mut self, pc: u16, op: u8, cpu: &Cpu) {
+    pub fn begin(&mut self, pc: u16, op: u8, cpu: &Cpu, cross: bool) {
+        self.ordinal = 0;
+        self.cross = cross;
         self.insn = Insn {
             pc,
             op,
@@ -416,35 +468,52 @@ impl Watchpoints {
     }
 
     /// An access the instruction in `Core::step` makes, `s` as it stands: placed on its bus
-    /// cycle by jennings' `access_offset`, past cycles as they ran, later ones counted on.
+    /// cycle by jennings' timing, past cycles as they ran, later ones counted on.
     fn stepped(&mut self, s: &Sys, addr: u16, v: u8, old: Option<u8>) {
-        let targets = self.met(addr, v, old, false);
-        if targets.is_empty() {
-            return;
-        }
-        let mut cpu = Cpu::new();
         let i = self.insn;
-        (cpu.pc, cpu.op, cpu.x, cpu.y, cpu.sp) = (i.pc, i.op, i.x, i.y, i.sp);
-        let k = access_offset(&cpu, addr, old.is_some(), |a| {
-            peek(s, a).unwrap_or(s.ram[a as usize])
-        }) as usize;
+        let offset = if self.accesses.active {
+            // An effective address can alias a pointer byte. Count semantic accesses.
+            let tm = timing(i.op);
+            let j = self.ordinal;
+            self.ordinal += 1;
+            tm.at.get(j).map(|&at| {
+                at as usize + usize::from(self.cross && tm.cross && j == tm.data as usize)
+            })
+        } else {
+            None
+        };
+        let k = offset.unwrap_or_else(|| {
+            let mut cpu = Cpu::new();
+            (cpu.pc, cpu.op, cpu.x, cpu.y, cpu.sp) = (i.pc, i.op, i.x, i.y, i.sp);
+            access_offset(&cpu, addr, old.is_some(), |a| {
+                peek(s, a).unwrap_or(s.ram[a as usize])
+            }) as usize
+        });
         let last = self.n.max(1) - 1;
         let cycle = if k <= last {
             self.at[k]
         } else {
             self.at[last] + (k - last) as i64
         };
-        self.hits.push_back(Hit {
-            pc: i.pc,
-            addr,
-            value: v,
-            old,
-            targets,
-            cycle,
-            dummy: false,
-            chip: chip(s, addr, old.is_some()),
-            bank: bank(s, chip(s, addr, old.is_some())),
-        });
+        let target = chip(s, addr, old.is_some());
+        if self.accesses.active && offset.is_none() {
+            // A host edit after decode can invalidate the opcode's timing table.
+            self.accesses.dropped += 1;
+        } else if self.accesses.active {
+            self.accesses.push(Access {
+                start: self.at[0],
+                cycle,
+                pc: i.pc,
+                op: i.op.into(),
+                addr,
+                mapping: s.mapping() | (s.bits as u16 & 7),
+                value: v,
+                chip: target,
+                write: old.is_some(),
+                dummy: false,
+            });
+        }
+        self.now_banked(i.pc, addr, v, old, cycle, false, (target, bank(s, target)));
     }
 }
 

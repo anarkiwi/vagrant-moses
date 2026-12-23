@@ -25,6 +25,11 @@ backend="native"|"python")` picks one, native when `_core` imports and the class
 it holds no CPU semantics. `jennings-core` is not on crates.io, so it is a git dependency
 pinned in both crates' `Cargo.toml` to a jennings release tag.
 
+The native build uses `git submodule update --init --recursive`. For source
+archives missing submodules, set `PYLIBRESIDFP_SOURCE` to the absolute path
+of a clean recursive checkout of the pinned `crates/moses-core/pylibresidfp`
+revision. Update the fallback revision in `build.rs` when changing that pin.
+
 ## Semantics
 
 Everything is a transcription of the Python modules: `eventsched` (events are indices,
@@ -390,6 +395,43 @@ for free.
 - Any hook may set `machine.stop = True`; `run` returns after the cycle that decoded (the
   Python machine's `run` honours `stop` too).
   An exception from a hook, device or sink ends the run and is raised from `run`.
+
+## CPU access capture
+
+```python
+from vagrant_moses.machine import ACCESS_CHIPS
+
+m.access_arm(limit=65536)
+m.run(m.cycle + 20000, boundary=True)
+rows, dropped = m.access_array()
+m.access_disarm()
+for row in rows[~rows["dummy"]]:
+    print(row["cycle"], hex(row["pc"]), hex(row["addr"]), ACCESS_CHIPS[row["chip"]])
+```
+
+The native machine records the same CPU data transfers as [watchpoints](#watchpoints)
+without stopping. The ring retains the latest `limit` accesses (default 4096).
+`access_array()` drains it and returns the array and number of lost accesses since
+the previous drain. Losses include evictions and transfers with no timing slot
+if a host edits the opcode after decode. `take=False` leaves both intact. Re-arming starts afresh.
+If armed partway through an instruction, capture starts at the next fetch.
+`access_armed` reports whether capture is on. A clone starts disarmed.
+
+`machine.ACCESS_DTYPE` gives the packed fields. `cycle` is the absolute transfer
+cycle. `start` is the instruction fetch cycle, matching `history_array()["cycle"]`.
+`pc` and `op` identify the instruction. Hardware interrupt entry has `op=256`,
+the interrupted PC and its own start cycle. `addr` is the original bus address,
+`mapping` the CPU port and cartridge bits at the access in the history format,
+and `chip` indexes `ACCESS_CHIPS`. `value` is the transferred byte, `write` indicates
+a store, and `dummy` marks indexed dummy reads and I/O read-modify-write
+dummy writes. Fetches, DMA and host edits are excluded.
+
+Drain at instruction boundaries to keep each instruction's accesses together.
+The core can issue pointer reads and RAM transfers together and assign their
+individual bus cycles using jennings' instruction timing. With mid-instruction
+drains the timestamps in different batches can therefore overlap.
+Use [scanout](raster.md) register writes at cycles strictly before the access
+to recover its active VIC layout.
 
 ## Watchpoints
 
