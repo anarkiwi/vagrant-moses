@@ -7,6 +7,7 @@ https://github.com/Geert-Jan77/finaltap-console/tree/master/docs/C64%20Tape%20Fo
 from dataclasses import dataclass
 from heapq import merge
 from operator import attrgetter
+from struct import Struct
 
 import numpy as np
 
@@ -29,12 +30,12 @@ class Program:
     data: bytes
 
 
-def _phases(pulses, threshold):
+def _phases(pulses, threshold, bitorder="big"):
     bits = pulses >= threshold
     for phase in range(8):
         size = (bits.size - phase) // 8
         if size > 0:
-            yield phase, np.packbits(bits[phase : phase + size * 8])
+            yield phase, np.packbits(bits[phase : phase + size * 8], bitorder=bitorder)
 
 
 def _checksum(data):
@@ -138,7 +139,81 @@ def _bleep(pulses):
             )
 
 
+# Each group shares the same pulse discriminator and wire bit order.
+_RECORDS = (
+    (
+        0x168,
+        "big",
+        (
+            ("Ace of Aces", b"\x80" * 256 + b"\xff", Struct("<HH16s")),
+            ("US Gold", b"\x20" * 64 + b"\xff", Struct("<16sHH")),
+            ("Freeload", b"\x40" * 64 + b"\x5a", Struct("<HH")),
+        ),
+    ),
+    (0x118, "big", (("Flashload", b"\xff" * 255 + b"\xfe\x33", Struct("<HH")),)),
+    (
+        0x180,
+        "little",
+        (("Atlantis", b"\x02" * 256 + b"\x52\x42\x03\x6f", Struct(">HH")),),
+    ),
+)
+
+
+def _single(raw, phase, family, marker, header):
+    pos = 0
+    while (start := raw.find(marker, pos)) >= 0:
+        available = start - pos
+        pos = start + len(marker)
+        body = pos + header.size
+        if body >= len(raw):
+            break
+        fields = header.unpack_from(raw, pos)
+        name = b""
+        if family == "US Gold":
+            name, load, end = fields
+        elif family == "Ace of Aces":
+            load, end, name = fields
+        elif family == "Atlantis":
+            end, load = fields
+        else:
+            load, end = fields
+            if (
+                family == "Freeload"
+                and available >= 64
+                and raw[start - 64 : start] == b"\x40" * 64
+            ):
+                start -= 64
+        check = body + end - load + (family == "Flashload")
+        stop = check + 1 + (family == "Atlantis")
+        if end <= load or stop > len(raw):
+            continue
+        if family == "Atlantis" and raw[check + 1]:
+            continue
+        data = raw[body:check]
+        if _checksum(data) == raw[check]:
+            yield Program(
+                family,
+                phase + start * 8,
+                phase + stop * 8,
+                decode_text(name.rstrip(b" \xa0\0")),
+                load.to_bytes(2, "little") + data,
+            )
+            pos = stop
+
+
+def _records(pulses):
+    records = []
+    for threshold, order, formats in _RECORDS:
+        for phase, packed in _phases(pulses, threshold, order):
+            raw = packed.tobytes()
+            for fmt in formats:
+                records.extend(_single(raw, phase, *fmt))
+    return sorted(records, key=attrgetter("start"))
+
+
 def programs(pulses):
-    """Yield verified Turbo Tape files and individual Bleepload blocks in tape order."""
+    """Yield verified full programs and individual Bleepload blocks in tape order."""
     waves = np.asarray(pulses).reshape(-1)
-    yield from merge(_turbo(waves), _bleep(waves), key=attrgetter("start"))
+    yield from merge(
+        _turbo(waves), _bleep(waves), _records(waves), key=attrgetter("start")
+    )

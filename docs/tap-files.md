@@ -36,7 +36,11 @@ ambiguous. Custom turbo formats still require their loader.
 
 Fast-loader records expose `family`, `start` and `end` (exclusive). Turbo Tape 250
 yields a file per header and data pair. Bleepload and Bleepload Special yield a
-PRG per numbered block. Each payload must pass its XOR checksum. Blank or repeated
+PRG per numbered block. Ace of Aces, US Gold, Freeload (including its 64-byte
+pilot variant), Flashload and Atlantis yield a PRG per complete record with
+the documented pilot and sync. Flashload includes the end address. Atlantis
+uses least-significant-bit-first bytes, big-endian addresses and a required
+zero trailer. Each payload must pass its XOR checksum. Blank or repeated
 fast-loader names use the family and pulse offset. To inspect only those blocks,
 pass PAL full-wave cycle counts to `vagrant_moses.fasttape.programs`.
 
