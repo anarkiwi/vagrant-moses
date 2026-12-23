@@ -25,6 +25,11 @@ backend="native"|"python")` picks one, native when `_core` imports and the class
 it holds no CPU semantics. `jennings-core` is not on crates.io, so it is a git dependency
 pinned in both crates' `Cargo.toml` to a jennings release tag.
 
+The native build uses `git submodule update --init --recursive`. For source
+archives missing submodules, set `PYLIBRESIDFP_SOURCE` to the absolute path
+of a clean recursive checkout of the pinned `crates/moses-core/pylibresidfp`
+revision. Update the fallback revision in `build.rs` when changing that pin.
+
 ## Semantics
 
 Everything is a transcription of the Python modules: `eventsched` (events are indices,

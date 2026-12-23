@@ -46,17 +46,51 @@ fn sorted(dir: &Path, ext: &str) -> Vec<PathBuf> {
     out
 }
 
+fn sid_source(root: &Path) -> PathBuf {
+    let bundled = root.join("pylibresidfp");
+    println!("cargo:rerun-if-env-changed=PYLIBRESIDFP_SOURCE");
+    if bundled.join("extern/libresidfp/src/SID.cpp").is_file() {
+        return bundled;
+    }
+    let Some(source) = std::env::var_os("PYLIBRESIDFP_SOURCE") else {
+        return bundled;
+    };
+    let source = PathBuf::from(source).canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&source)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "cannot verify pylibresidfp checkout");
+        out.stdout
+    };
+    assert_eq!(
+        git(&["rev-parse", "HEAD"]),
+        b"554cfc319f2d8f7bb632d5dcbaa6d4d15bc9a66b\n"
+    );
+    assert!(
+        git(&["status", "--porcelain", "--ignore-submodules=none"]).is_empty(),
+        "pylibresidfp and its submodules must be clean"
+    );
+    source
+}
+
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let py = root.join("pylibresidfp");
+    let py = sid_source(&root);
     let upstream = py.join("extern/libresidfp");
     if !upstream.join("src/SID.cpp").exists() {
         panic!("pylibresidfp is not checked out: git submodule update --init --recursive");
     }
     println!("cargo:rerun-if-changed=csrc/chip.cpp");
-    println!("cargo:rerun-if-changed=pylibresidfp/patches");
-    println!("cargo:rerun-if-changed=pylibresidfp/extern/libresidfp/src");
-    println!("cargo:rerun-if-changed=pylibresidfp/extern/libresidfp/configure.ac");
+    for path in [
+        py.join("patches"),
+        upstream.join("src"),
+        upstream.join("configure.ac"),
+    ] {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
 
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("libresidfp");
     let _ = fs::remove_dir_all(&out);
