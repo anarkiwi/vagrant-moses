@@ -107,8 +107,10 @@ A driver that takes its time from `vice_driver.clock.clock_of(monitor)` gets
 `monitor.clock`, a `MachineClock(monitor, rate=1)`: `monotonic()` is the machine's cycle in
 seconds of its own PAL or NTSC clock, and `sleep(s)` runs the machine for at least `s`
 seconds, on to the next instruction boundary, so results depend only on the inputs. With
-`rate=5` the machine runs five seconds for each the driver waits. Wait timeouts stay in
-emulated PAL seconds. Assign `monitor.clock` to use another clock.
+`rate=5` the machine runs five seconds for each the driver waits, and a checkpoint wait's
+timeout allows five PAL seconds for each of its own, so limits meant for a warped emulator
+hold. Assign `monitor.clock` to use another clock; those timeouts are then in emulated PAL
+seconds.
 
 ```python
 from vagrant_moses.monitor import EmuMon, MachineClock

@@ -188,3 +188,13 @@ def test_driver_programs_are_drained_too():
     driver.execute(bm, prog)
     assert driver.stats == {"native": 1, "fallback": 0, "interpreted": 1}
     assert sum(map(len, rows["history"])) > 4
+
+
+@pytest.mark.parametrize("rate", [1, 5])
+def test_a_wait_s_timeout_is_in_the_clock_s_seconds(rate):
+    bm = _monitor()
+    bm.clock = monitor.MachineClock(bm, rate)
+    start = bm.m.cycle
+    with pytest.raises(BinmonError, match="timed out"):
+        bm.run_until_pc(0xC000, 0.01)
+    assert 0 <= bm.m.cycle - start - monitor.cycles(0.01 * rate) < 10
