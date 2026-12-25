@@ -7,7 +7,10 @@
 from __future__ import annotations
 
 import struct
+from functools import cache
 from typing import NamedTuple, Tuple, Union
+
+import numpy as np
 
 from . import memmap
 
@@ -83,6 +86,42 @@ def chip_at(
             if 0xD000 <= addr < 0xE000 and port & 7 == memmap.LORAM:
                 return "ram", None
     return memmap.REGIONS[memmap.region(addr, port)], None
+
+
+_IO_PAGES = (
+    ("vic",) * 4 + ("sid",) * 4 + ("colour",) * 4 + ("cia1", "cia2", "io1", "io2")
+)
+
+
+@cache
+def _chip_table() -> tuple[int, np.ndarray]:
+    """The code of ``port``, and :func:`chips_at`'s uint8 codes from ``$0002`` by a
+    mapping's bits below the bank and an address's page."""
+    # pylint: disable-next=import-outside-toplevel
+    from .machine import ACCESS_CHIPS
+
+    code = {name: i for i, name in enumerate(ACCESS_CHIPS)}
+    code |= {"cart_ram": code["roml"], "io": len(code)}
+    blocks = [
+        [code[chip_at(top << 12 | 0xFFF, value, value)[0]] for top in range(16)]
+        for value in range(128)
+    ]
+    pages = np.repeat(np.array(blocks, np.uint8), 16, axis=1)
+    devices = np.tile(np.array([code[name] for name in _IO_PAGES], np.uint8), 16)
+    return code["port"], np.where(pages == code["io"], devices, pages)
+
+
+def chips_at(addr, mapping) -> np.ndarray:
+    """The chip each CPU read of ``addr`` under trace mapping ``mapping`` reaches, as
+    uint8 indices of ``machine.ACCESS_CHIPS`` (native builds): :func:`chip_at` over arrays
+    such as the ``pc`` or ``addr`` and ``mapping`` columns of recorded rows.
+
+    The I/O window resolves to its device, and cartridge RAM is ``roml``, the window it
+    answers in, as in the ``chip`` column of ``Machine.access_array``.
+    """
+    port, table = _chip_table()
+    addr, mapping = np.asarray(addr, np.int64) & 0xFFFF, np.asarray(mapping, np.int64)
+    return np.where(addr < 2, port, table[mapping & 0x7F, addr >> 8]).astype(np.uint8)
 
 
 class CrtError(ValueError):
@@ -198,6 +237,7 @@ __all__ = [
     "attach",
     "cartridge_of",
     "chip_at",
+    "chips_at",
     "read_crt",
     "write_crt",
 ]

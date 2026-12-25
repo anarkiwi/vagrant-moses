@@ -1,6 +1,6 @@
 //! Native continuation state. Decode only into an unpublished fork of the same hardware.
 use super::Core;
-use crate::{bus::Bus, digest::hash, sys::SidDev, wire::Wire};
+use crate::{bus::Bus, digest::hash, sched::PHI1, sys::SidDev, wire::Wire};
 use jennings_core::{CPU_STATE, LINES_STATE};
 
 const MAGIC: &[u8] = b"MOSSTATE\x01";
@@ -103,9 +103,9 @@ impl Codec<'_> {
 }
 
 macro_rules! device {
-    ($io:expr,$dev:expr,$len:expr) => {{
+    ($io:expr,$dev:expr,$len:expr$(,$at:expr)?) => {{
         match $io {
-            Codec::Save(out) => $dev.save(out),
+            Codec::Save(out) => $dev.save($($at,)? out),
             Codec::Load(r) => {
                 let mut bytes = Codec::take(r, $len)?;
                 $dev.load(&mut bytes);
@@ -173,7 +173,7 @@ fn transfer(c: &mut Core, bus: Option<&mut Bus>, io: &mut Codec) -> Result<()> {
         let sid = unsafe { state.state() };
         io.expect(sid.is_8580())?;
         io.expect(sid.save_len() as u64)?;
-        device!(io, sid, sid.save_len());
+        device!(io, sid, sid.save_len(), s.sched.time(PHI1));
     }
     s.inputs.checkpoint(io)?;
     io.expect(s.reu.is_some())?;

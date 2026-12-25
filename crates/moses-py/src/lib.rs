@@ -945,8 +945,10 @@ impl Machine {
         Ok(PyBytes::new(py, &d.to_le_bytes()))
     }
 
-    /// Save a native continuation from an isolated fork.
+    /// Save a native continuation from an isolated fork, whose SID chips the machine has
+    /// clocked already.
     fn state_bytes<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyBytes>> {
+        slf.get().core()?.s.clock_sids();
         let fork = Self::clone(slf)?;
         let m = fork.get();
         // SAFETY: the unpublished clone is owned exclusively here.
@@ -1498,6 +1500,13 @@ impl Machine {
             .is_some_and(|wp| wp.accesses.limit != 0))
     }
 
+    /// The accesses the capture ring holds, 0 when disarmed.
+    #[getter]
+    fn access_limit(&self) -> PyResult<usize> {
+        let wp = self.core()?.s.wp.as_deref();
+        Ok(wp.map_or(0, |wp| wp.accesses.limit))
+    }
+
     /// CPU data accesses and count lost since the previous drain.
     #[pyo3(signature = (take=true))]
     fn access_array<'py>(
@@ -1550,6 +1559,12 @@ impl Machine {
     #[getter]
     fn history_armed(&self) -> PyResult<bool> {
         Ok(self.core()?.history.enabled())
+    }
+
+    /// The instructions the history ring holds, 0 when disarmed.
+    #[getter]
+    fn history_limit(&self) -> PyResult<usize> {
+        Ok(self.core()?.history.depth())
     }
 
     /// C64 instruction starts, oldest first. With take=True, drain the ring.

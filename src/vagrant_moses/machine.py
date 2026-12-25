@@ -1140,6 +1140,11 @@ class Machine(Bus, Inputs):
         """The Python machine never records CPU accesses."""
         return False
 
+    @property
+    def access_limit(self) -> int:
+        """The Python machine has no CPU access ring."""
+        return 0
+
     def access_array(self, take: bool = True) -> Tuple[np.ndarray, int]:
         """The Python machine has no recorded CPU accesses."""
         del take
@@ -1156,6 +1161,11 @@ class Machine(Bus, Inputs):
     def history_armed(self) -> bool:
         """The Python machine never records instructions."""
         return False
+
+    @property
+    def history_limit(self) -> int:
+        """The Python machine has no instruction ring."""
+        return 0
 
     def history(self, take: bool = False) -> List[C64Instruction]:
         """The Python machine has no recorded instructions."""

@@ -72,10 +72,10 @@ vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $lo
 - [VIC-II scanout, pixel provenance and VICE comparisons](docs/raster.md)
 - [Devices: the libresidfp SID, canonical device state, external inputs, the datasette and TAP images, cartridges, and the jennings device](docs/devices.md)
 - [The native machine: Rust port, hooks, clone, state digest, driver programs and batched forks, the segment profiler, the call-stack profiler, the SMC recorder, native call queue and interrupt frames with budgets, threading, verification](docs/native.md)
-- [VICE binary monitor over TCP, drive checkpoints and CPU history](docs/binmon.md)
+- [VICE binary monitor over TCP, the in-process monitor and its clock, drive checkpoints and CPU history](docs/binmon.md)
 - [SID write order and hard restart: event patterns, the order cover, the settled hard restart](docs/sidorder.md)
 - [1541, 1571 and 1581 drives: Python and Rust API, GCR and MFM tracks, bus lines, run-until-lines, what is modelled, differences from nybulah](docs/drives.md)
-- [Hardware register names: SID, VIC-II, CIA1, CIA2 and the 1541/1571/1581 drives' chips and job queue](docs/regnames.md)
+- [Hardware register names and values in words: SID, VIC-II, CIA1, CIA2 and the 1541/1571/1581 drives' chips and job queue](docs/regnames.md)
 - [Release media: nested containers, disk geometries, tapes, charsets, and the CLI](docs/media.md)
 - [Disk images: D64/D71/D81/G64/NIB/NBZ/P64, SCP/KryoFlux/IMD to and from drive media, GCR/MFM codecs, track statistics, track classification and disk maps, nybulah names](docs/images.md)
 

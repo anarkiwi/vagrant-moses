@@ -15,6 +15,7 @@ extern "C" {
     fn moses_sid_free(p: *mut c_void);
     fn moses_sid_write(p: *mut c_void, reg: i32, value: u8);
     fn moses_sid_read(p: *mut c_void, reg: i32) -> u8;
+    fn moses_sid_peek(p: *mut c_void, reg: i32) -> u8;
     fn moses_sid_clock(p: *mut c_void, cycles: u32);
     fn moses_sid_state_len(p: *mut c_void) -> usize;
     fn moses_sid_save(p: *mut c_void, out: *mut u8);
@@ -98,6 +99,14 @@ impl Chip {
         unsafe { moses_sid_read(self.raw.as_ptr(), (reg & 0x1F) as i32) }
     }
 
+    /// What [`Chip::read`] at `cycle` would return, leaving the chip as clocking it there does:
+    /// no later read or state depends on when it was clocked.
+    pub fn inspect(&mut self, cycle: i64, reg: u8) -> u8 {
+        self.flush(cycle);
+        // SAFETY: as in `clock_to`.
+        unsafe { moses_sid_peek(self.raw.as_ptr(), (reg & 0x1F) as i32) }
+    }
+
     /// The state any later read can see at `cycle` (the chip clocked there), as bytes.
     pub fn canon(&mut self, cycle: i64) -> Vec<u8> {
         self.flush(cycle);
@@ -117,10 +126,9 @@ impl Chip {
         8 + unsafe { moses_sid_state_len(self.raw.as_ptr()) }
     }
 
-    /// The whole chip as bytes, its queued writes clocked in first (to the last one's cycle).
-    pub fn save(&mut self, out: &mut Vec<u8>) {
-        let last = self.queue.last().map_or(self.cycle, |w| w.0);
-        self.flush(last);
+    /// The whole chip as bytes, clocked to `cycle` first.
+    pub fn save(&mut self, cycle: i64, out: &mut Vec<u8>) {
+        self.flush(cycle);
         out.extend_from_slice(&self.cycle.to_le_bytes());
         let n = self.save_len() - 8;
         let at = out.len();
@@ -215,14 +223,42 @@ mod tests {
         c.write(5, 0x0F, 0x33);
         c.write(9, 0x12, 0x81);
         let mut bytes = Vec::new();
-        c.save(&mut bytes);
+        c.save(50, &mut bytes);
         assert_eq!(bytes.len(), c.save_len());
         assert_eq!(c.pending(), 0);
         let mut d = Chip::new(true);
         d.load(&mut &bytes[..]);
-        assert_eq!(d.cycle(), 9);
+        assert_eq!(d.cycle(), 50);
         for t in (100..5000).step_by(331) {
             assert_eq!(c.read(t, 0x1B), d.read(t, 0x1B));
+        }
+    }
+
+    #[test]
+    fn inspecting_leaves_the_saved_chip_alone() {
+        for is_8580 in [false, true] {
+            let mut c = Chip::new(is_8580);
+            c.write(5, 0x0E, 0x77);
+            c.write(5, 0x0F, 0x33);
+            c.write(6, 0x12, 0x81);
+            c.write(7, 0x14, 0xF0);
+            c.write(8, 0x08, 0x21);
+            let mut d = c.clone();
+            for t in (100..40_000).step_by(997) {
+                let regs = [0x19, 0x1A, 0x1B, 0x1C];
+                let seen = regs.map(|r| c.inspect(t, r));
+                assert_eq!(seen, regs.map(|r| c.clone().read(t, r)));
+                if t % 3 == 0 {
+                    assert_eq!(seen[2], c.read(t, 0x1B));
+                    assert_eq!(seen[2], d.read(t, 0x1B));
+                }
+                c.write(t + 1, 0x12, t as u8 & 0xF7);
+                d.write(t + 1, 0x12, t as u8 & 0xF7);
+            }
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            c.save(50_000, &mut a);
+            d.save(50_000, &mut b);
+            assert_eq!(a, b);
         }
     }
 

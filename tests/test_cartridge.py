@@ -4,6 +4,7 @@ Cartridges)."""
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from vagrant_moses import cartridge as vc
@@ -730,3 +731,49 @@ def test_chip_at_ram_and_ultimax_edges():
     assert vc.chip_at(0xFFFF, 7, packed) == ("romh", 9)
     assert vc.chip_at(1, 7) == ("port", None)
     assert vc.chip_at(0xA000, 0x37, 7) == ("basic", None)
+
+
+@native
+def test_chips_at_is_chip_at_over_arrays():
+    """Every mapping, with and without a bank, over every region of the address space:
+    both sides of each page's start, and the port's two addresses."""
+    pages = np.arange(256) << 8
+    addrs = np.concatenate((pages, pages | 0xFF, [1, 2, 3]))
+    values = np.concatenate((np.arange(128), np.arange(128) | 0x1FF << 7))
+    got = vc.chips_at(addrs, values[:, None])
+    assert got.shape == (256, len(addrs)) and got.dtype == np.uint8
+    names = np.array(vm.ACCESS_CHIPS)[got]
+    devices = dict(zip(range(0xD4, 0xE0), ["sid"] * 4 + ["colour"] * 4))
+    devices |= {0xDC: "cia1", 0xDD: "cia2", 0xDE: "io1", 0xDF: "io2"}
+    for value, row in zip(values.tolist(), names.tolist(), strict=True):
+        for addr, name in zip(addrs.tolist(), row, strict=True):
+            chip = vc.chip_at(addr, value & 7, value)[0]
+            if chip == "io":
+                chip = devices.get(addr >> 8, "vic")
+            assert name == {"cart_ram": "roml"}.get(chip, chip), (hex(addr), value)
+    assert vc.chips_at(0x10000, 7) == vm.ACCESS_CHIPS.index("port")
+
+
+@native
+@pytest.mark.parametrize("exrom,game", [(1, 1), (0, 1), (0, 0), (1, 0)])
+def test_chips_at_is_the_recorders_chip(exrom, game):
+    """Reads across the map, recorded under each CPU port value the program sets."""
+    cart = vc.Cartridge(
+        vc.NORMAL, exrom, game, "", (vc.Chip(vc.ROM, 0, 0x8000, bytes(0x4000)),)
+    )
+    m = Machine()
+    m.attach_cartridge(cart)
+    code = b"".join(
+        bytes((0xA9, port, 0x85, 1))
+        + b"".join(bytes((0xAD, 0x34, hi)) for hi in range(0, 0x100, 4))
+        + bytes.fromhex("ad01dc ad01dd ad01de ad01df")
+        for port in range(0x30, 0x38)
+    )
+    m.reset(0x0801)
+    m.ram[0x801 : 0x801 + len(code)] = code
+    m.access_arm()
+    m.run(m.cycle + 8 * (2 + 3 + 68 * 4), boundary=True)
+    rows, dropped = m.access_array()
+    reads = rows[~rows["write"]]
+    assert not dropped and len(np.unique(reads["mapping"])) == 8
+    assert np.array_equal(vc.chips_at(reads["addr"], reads["mapping"]), reads["chip"])

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections import deque
 from pathlib import Path
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, NamedTuple, Optional, Tuple
 
 from . import memmap as mm
 from .bus import Bus
@@ -77,6 +77,62 @@ JUMP_TABLE: Dict[str, int] = {
     "SCREEN": 0xFFED,
     "PLOT": 0xFFF0,
     "IOBASE": 0xFFF3,
+}
+
+
+class CallRegisters(NamedTuple):
+    """The registers, of ``A``, ``X`` and ``Y``, a routine takes its input from
+    (``reads``) and those it may change, results included (``writes``)."""
+
+    reads: frozenset[str]
+    writes: frozenset[str]
+
+
+#: ``{address: CallRegisters}`` of every :data:`JUMP_TABLE` entry, as documented for its
+#: callers (``docs/c64.md``, KERNAL I/O, has where the ROM differs).
+CALL_REGISTERS: Dict[int, CallRegisters] = {
+    JUMP_TABLE[name]: CallRegisters(frozenset(reads), frozenset(writes))
+    for name, reads, writes in (
+        ("CINT", "", "AXY"),
+        ("IOINIT", "", "AXY"),
+        ("RAMTAS", "", "AXY"),
+        ("RESTOR", "", "AXY"),
+        ("VECTOR", "XY", "AXY"),
+        ("SETMSG", "A", "A"),
+        ("SECOND", "A", "A"),
+        ("TKSA", "A", "A"),
+        ("MEMTOP", "XY", "XY"),
+        ("MEMBOT", "XY", "XY"),
+        ("SCNKEY", "", "AXY"),
+        ("SETTMO", "A", ""),
+        ("ACPTR", "", "AX"),
+        ("CIOUT", "A", ""),
+        ("UNTLK", "", "A"),
+        ("UNLSN", "", "A"),
+        ("LISTEN", "A", "A"),
+        ("TALK", "A", "A"),
+        ("READST", "", "A"),
+        ("SETLFS", "AXY", ""),
+        ("SETNAM", "AXY", ""),
+        ("OPEN", "", "AXY"),
+        ("CLOSE", "A", "AXY"),
+        ("CHKIN", "X", "AX"),
+        ("CHKOUT", "X", "AX"),
+        ("CLRCHN", "", "AX"),
+        ("CHRIN", "", "AX"),
+        ("CHROUT", "A", "A"),
+        ("LOAD", "AXY", "AXY"),
+        ("SAVE", "AXY", "AXY"),
+        ("SETTIM", "AXY", ""),
+        ("RDTIM", "", "AXY"),
+        ("STOP", "", "AX"),
+        ("GETIN", "", "AXY"),
+        ("CLALL", "", "AX"),
+        ("UDTIM", "", "AX"),
+        ("SCREEN", "", "XY"),
+        ("PLOT", "XY", "AXY"),
+        ("IOBASE", "", "XY"),
+    )
 }
 
 #: The jump-table entries :class:`KernalHost` services in Python.
