@@ -28,11 +28,12 @@ def _varint(buf, pos):
 
 
 @numba.njit(cache=True)
-def _decode(buf, out):
-    """Decode into ``out``, or only measure when ``out`` is empty; -1 if malformed."""
+def _decode(buf, out, limit):
+    """Decode at most ``limit`` bytes into ``out``, or only count them when ``out`` is
+    empty; -1 if malformed."""
     marker = buf[0]
     pos, size, write = 1, 0, len(out) > 0
-    while pos < len(buf):
+    while pos < len(buf) and size < limit:
         symbol = buf[pos]
         pos += 1
         if symbol != marker:
@@ -52,6 +53,7 @@ def _decode(buf, out):
         offset, pos = _varint(buf, pos)
         if length < 0 or offset <= 0 or offset > size:
             return -1
+        length = min(length, limit - size)
         if write:
             for i in range(length):
                 out[size + i] = out[size + i - offset]
@@ -59,16 +61,17 @@ def _decode(buf, out):
     return size
 
 
-def lz_decompress(buf):
-    """Decode a BCL LZ77 stream into a uint8 array."""
+def lz_decompress(buf, limit=None):
+    """Decode a BCL LZ77 stream, or only its first ``limit`` bytes, into a uint8 array."""
+    limit = np.iinfo(np.int64).max if limit is None else limit
     buf = np.frombuffer(bytes(buf), np.uint8).astype(np.int64)
     if len(buf) == 0:
         return np.zeros(0, np.uint8)
-    size = _decode(buf, np.zeros(0, np.uint8))
+    size = _decode(buf, np.zeros(0, np.uint8), limit)
     if size < 0:
         raise ValueError("malformed BCL LZ77 stream")
     out = np.empty(size, np.uint8)
-    _decode(buf, out)
+    _decode(buf, out, limit)
     return out
 
 

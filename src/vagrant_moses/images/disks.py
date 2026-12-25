@@ -107,7 +107,7 @@ def sniff(data_or_path) -> str:
         if len(buf) in sizes:
             return kind
     try:
-        if lz_decompress(buf).tobytes().startswith(NIB_SIGNATURE):
+        if lz_decompress(buf, len(NIB_SIGNATURE)).tobytes() == NIB_SIGNATURE:
             return "nbz"
     except ValueError:
         pass
