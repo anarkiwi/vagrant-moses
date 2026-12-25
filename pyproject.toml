@@ -18,7 +18,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: System :: Emulators",
 ]
-dependencies = ["pyfixturecache>=0.1.0", "numpy>=1.23", "vice-driver>=0.11.1"]
+dependencies = ["pyfixturecache>=0.1.0", "numpy>=1.23", "vice-driver>=0.14.0"]
 
 [project.scripts]
 vagrant-moses = "vagrant_moses.cli:main"

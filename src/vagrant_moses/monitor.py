@@ -18,7 +18,6 @@ from .drive import motor_on
 from .runlog import RunLog
 from vagrant_moses import memmap as vmm
 from vice_driver.binmon import CHECK_EXEC, BinMon, BinmonError, Checkpoint, HISTORY_MAX
-from vice_driver.keys import lookup
 
 PAL_FRAME_CYCLES = vmm.PAL.cycles_per_frame
 _LONGEST = 8  # cycles of the longest 6510 instruction
@@ -268,15 +267,7 @@ class EmuMon(MonitorIO):
             lambda: not motor_on(self.m, unit), timeout, f"drive {unit} motor off"
         )
 
-    @contextlib.contextmanager
-    def held(self, *keys):
-        """Hold ``keys`` for the body: ``vice_driver.keys`` names or ``(row, col)``."""
-        keys = [lookup(key) if isinstance(key, str) else key for key in keys]
-        self.keymatrix_set((row, col, 1) for row, col in keys)
-        try:
-            yield
-        finally:
-            self.keymatrix_set((row, col, 0) for row, col in keys)
+    held = BinMon.pressed
 
     def record(self, writers=False):
         """The :class:`~vagrant_moses.runlog.RunLog` of what runs from here, set as
