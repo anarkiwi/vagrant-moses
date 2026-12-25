@@ -64,6 +64,17 @@ def test_executed_instructions_and_what_patched_them(bm):
     assert patched["bytes"].tolist() == [[0x20, k, SUBS >> 8] for k in (1, 2, 3)]
 
 
+def test_instructions_add_up_over_runs_of_any_length(bm):
+    """One long run and the same run an instruction at a time give the same log."""
+    twin = bm.clone()
+    bm.run_cycles(1000)
+    while twin.m.cycle < bm.m.cycle:
+        twin.advance_instructions()
+    assert twin.m.cycle == bm.m.cycle
+    assert len(bm.on_run.instructions) == 14
+    assert np.array_equal(twin.on_run.instructions, bm.on_run.instructions)
+
+
 def test_a_byte_past_an_instruction_is_not_part_of_it(bm):
     """The byte after an ``RTS`` changes nothing in ``instructions`` or ``patched``."""
     bm.run_cycles(1000)
