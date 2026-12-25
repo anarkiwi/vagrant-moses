@@ -43,7 +43,8 @@ class RunLog:
         self.writer = np.full(0x10000, -1) if writers else None
         self._ram = ACCESS_CHIPS.index("ram")
         self._latest = np.full(0x10000, -1)  # the last key at each pc
-        self._seen = np.empty(0, np.int64)
+        self._seen = np.empty(0, np.int64)  # sorted, distinct
+        self._fresh, self._pending = [], 0  # keys to merge into it, and how many
 
     def clone(self) -> RunLog:
         """An independent log that goes on from here."""
@@ -64,7 +65,14 @@ class RunLog:
         fresh = keys != self._latest[pc]
         if fresh.any():
             self._latest[pc[fresh]] = keys[fresh]
-            self._seen = np.union1d(self._seen, keys[fresh])
+            self._fresh.append(keys[fresh])
+            self._pending += self._fresh[-1].size
+            if self._pending > self._seen.size:
+                self._merge()
+
+    def _merge(self) -> None:
+        self._seen = np.unique(np.concatenate((self._seen, *self._fresh)))
+        self._fresh, self._pending = [], 0
 
     def _stores(self, machine) -> None:
         if not machine.access_armed:
@@ -84,6 +92,7 @@ class RunLog:
     @property
     def instructions(self) -> np.ndarray:
         """The distinct instructions executed (:data:`INSTRUCTION_DTYPE`), by pc."""
+        self._merge()
         out = np.empty(self._seen.size, INSTRUCTION_DTYPE)
         out["pc"] = self._seen >> 24
         out["bytes"] = self._seen[:, None] >> (16, 8, 0) & 0xFF
