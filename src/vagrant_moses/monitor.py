@@ -20,11 +20,13 @@ from ._monitor_io import MonitorIO
 from .drive import motor_on
 from .runlog import RunLog
 from vagrant_moses import memmap as vmm
-from vice_driver.binmon import (
+from vice_driver.monitor import MonitorMixin
+from vice_driver.protocol import (
     CHECK_EXEC,
+    DEFAULT_TIMEOUT,
     HISTORY_MAX,
+    MEMSPACE_MAIN,
     OPCODE,
-    BinMon,
     BinmonError,
     BinmonTimeout,
     Checkpoint,
@@ -32,6 +34,7 @@ from vice_driver.binmon import (
 
 PAL_FRAME_CYCLES = vmm.PAL.cycles_per_frame
 _LONGEST = 8  # cycles of the longest 6510 instruction
+_REGISTER_IDS = (0, 1, 2, 3, 4, 5, 6, 7, 53, 54)
 
 
 def cycles(seconds):
@@ -68,7 +71,7 @@ def _refusing():
         raise BinmonError(f"refused: {error!r}") from error
 
 
-class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
+class EmuMon(MonitorIO, MonitorMixin):  # pylint: disable=too-many-public-methods
     """A ``vice_driver.monitor.Monitor`` over a vagrant-moses ``Machine``, whose trap
     it owns.
 
@@ -81,13 +84,13 @@ class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
 
     def __init__(self, machine, marker=None, *, history=HISTORY_MAX):
         super().__init__(machine)
+        MonitorMixin.__init__(self)
         self._history = history
         self.marker = marker
         if machine.reset_pending:
             machine.run(machine.cycle + 1, boundary=True)
         self.auto_resume = False
         self.points = Checkpoints(machine)
-        self._stops = {}  # stop_checkpoint's cache
         self._steps = 0
         self._owed = False  # a step stopped here before this boundary's test
         self._parked = True  # stopped at a decode, by a step or a checkpoint
@@ -264,12 +267,15 @@ class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
         return cycles(timeout * rate)
 
     # ---- execution -----------------------------------------------------------
-    def run_cycles(self, count):
+    def run_cycles(self, count, timeout=DEFAULT_TIMEOUT, memspace=MEMSPACE_MAIN):
         """Run for ``count`` cycles and on to the next instruction boundary, whose
         checkpoint test is then done. A stop checkpoint ends the run where it hits and
         raises, as it does a wait for something else; the next run goes on from there.
+        A drive ``memspace`` counts that drive's clock instead, in steps of the C64.
         """
-        if self._run(count, boundary=True):
+        if memspace != MEMSPACE_MAIN:
+            super().run_cycles(count, timeout, memspace)
+        elif self._run(count, boundary=True):
             raise BinmonError(
                 f"stopped at ${self.m.mpu.pc:04X} by checkpoints {sorted(self._hits)}"
             )
@@ -290,7 +296,7 @@ class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
             lambda: not motor_on(self.m, unit), timeout, f"drive {unit} motor off"
         )
 
-    pressed = held = BinMon.pressed
+    held = MonitorMixin.pressed
 
     def record(self, writers=False):
         """The :class:`~vagrant_moses.runlog.RunLog` of what runs from here, set as
@@ -301,10 +307,14 @@ class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
             self.m.access_arm(2 * (self.m.history_limit + _LONGEST))
         return self.on_run
 
-    def advance_instructions(self, count=1, step_over_subroutines=False):
+    def advance_instructions(
+        self, count=1, step_over_subroutines=False, timeout=DEFAULT_TIMEOUT
+    ):
         """Execute ``count`` instructions, from a pc the host moved too; BinmonError
         when a stop checkpoint ends the step, whose remaining instructions are dropped.
+        The step is bounded in cycles, so ``timeout`` has nothing to bound.
         """
+        del timeout
         if step_over_subroutines:
             raise NotImplementedError("step over subroutines")
         self._steps = count + self.m.moved()  # a moved pc is decoded again first
@@ -319,12 +329,6 @@ class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
                 f"advance_instructions: stopped by checkpoints {sorted(hits)}"
             )
 
-    def cycle(self, memspace=0):
-        """The CPU clock at the start of the memspace's last executed instruction, from
-        its CPU history; 0 while that is empty."""
-        records = self.cpuhistory_get(1, memspace) if self._history else ()
-        return records[-1].cycle if records else 0
-
     def run_until(self, target, memspace=0, timeout=5.0):
         """Run until the CPU of ``memspace`` is about to execute ``target``; whether it
         is. False on any other stop, a JAM or a spent ``timeout``."""
@@ -334,11 +338,6 @@ class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
                 return cp.checknum in self._resume(self._budget(timeout))
             except BinmonError:
                 return False
-
-    run_until_pc = BinMon.run_until_pc
-
-    def wait_for_checkpoint(self, checknum, timeout=5.0):
-        self.wait_for_checkpoints((checknum,), timeout)
 
     def wait_for_checkpoints(self, checknums, timeout=5.0):
         """Resume until any of ``checknums`` hits; the ones that did. BinmonTimeout
@@ -391,8 +390,7 @@ class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
     def checkpoint_delete(self, checknum):
         with _refusing():
             self.points.delete(checknum)
-        for key in [k for k, cp in self._stops.items() if cp.checknum == checknum]:
-            del self._stops[key]
+        self._forget(checknum)
 
     def condition_set(self, checknum, expr):
         """``checknum`` hits only where ``expr`` holds: one comparison of a register or
@@ -401,9 +399,6 @@ class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
             self.points.condition(
                 checknum, expr if isinstance(expr, bytes) else expr.encode("ascii")
             )
-
-    stop_checkpoint = BinMon.stop_checkpoint
-    enabled = BinMon.enabled
 
     # ---- memory and registers --------------------------------------------------
     @staticmethod
@@ -427,13 +422,15 @@ class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
         else:
             self.m.monitor_write(start, self._bank(bank), bytes(data))
 
+    def registers_available(self, memspace=0):
+        """``{register name: id}`` of the memspace's CPU, as ``registers_get`` keys them."""
+        with _refusing():
+            _monitor_memory._space(self.m, memspace)
+        names = _monitor_memory._CPU if memspace else _monitor_memory._MAIN
+        return {name.decode(): index for name, index in zip(names, _REGISTER_IDS)}
+
     def registers_get(self, memspace=0):
-        return dict(
-            zip(
-                (0, 1, 2, 3, 4, 5, 6, 7, 53, 54),
-                _monitor_memory.values(self.m, memspace),
-            )
-        )
+        return dict(zip(_REGISTER_IDS, _monitor_memory.values(self.m, memspace)))
 
     def registers_set(self, regs, memspace=0):
         """Set registers by VICE id, as ``BinMon.registers_set``."""
@@ -452,15 +449,27 @@ class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
             for unit in (0, *self.m.drives):
                 self.m._monitor_record(unit, self._history)
 
-    def attach_drive(self, path, unit=8, drive=0):
+    def attach_drive(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        self, path, unit=8, drive=0, wait=False, timeout=DEFAULT_TIMEOUT
+    ):
+        """``BinMon.attach_drive``; ``wait`` changes nothing (:meth:`wait_for_disk`)."""
+        del wait, timeout
         new = unit not in self.m.drives
         super().attach_drive(path, unit, drive)
         if new and unit in self.m.drives:
             self.m._monitor_record(unit, self._history)
 
+    def flush_drive(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        self, path, unit=8, drive=0, wait=False, timeout=DEFAULT_TIMEOUT
+    ):
+        """``BinMon.flush_drive``; ``wait`` changes nothing (:meth:`wait_for_disk`)."""
+        del wait, timeout
+        super().flush_drive(path, unit, drive)
+
+    def wait_for_disk(self, unit=8, timeout=DEFAULT_TIMEOUT):
+        """Nothing to wait for: an attached disk is under the head at once."""
+
     def cpuhistory_raw(self, count=256, memspace=0):
         if not 1 <= count <= HISTORY_MAX:
             raise BinmonError(f"cpuhistory count out of range: {count}")
         return self.m._monitor_history(memspace + 7 if memspace else 0, count)
-
-    cpuhistory_get = BinMon.cpuhistory_get

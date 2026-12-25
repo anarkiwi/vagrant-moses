@@ -4,7 +4,7 @@ from struct import Struct, error, pack, unpack_from
 
 import numpy as np
 from vice_driver import screen
-from vice_driver.binmon import OPCODE
+from vice_driver.protocol import OPCODE
 
 _BANKS = ((0, b"default"), (0, b"cpu"), (1, b"ram"), (2, b"rom"), (3, b"io"))
 _CPU = (b"A", b"X", b"Y", b"PC", b"SP", b"FL")

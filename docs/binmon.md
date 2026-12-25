@@ -84,8 +84,11 @@ Install the `monitor` extra and use the native machine. `EmuMon` is a
 `vice_driver.monitor.Monitor`, so `vice_driver`'s waits (`wait_for_state`,
 `wait_for_store`, `verify`) drive it as they drive a `BinMon`. Its checkpoints are
 the binary monitor's above: execute, load and store ranges on the C64 or a drive,
-conditions, temporary and silent ones, `stop_checkpoint` and `enabled`. It also has
-instruction steps, keyboard taps, registers and memory banks. The monitor owns the
+conditions, temporary and silent ones. It inherits `vice_driver.monitor.MonitorMixin`,
+so `stop_checkpoint`, `enabled`, `run_until_pc`, `registers` and `set_registers` by
+name, `tap`, `type_text` and `pressed` are `BinMon`'s own. It also has instruction
+steps, key matrix taps, registers by id and memory banks. A disk is readable as soon
+as it is attached, so `wait_for_disk` and `attach_drive(..., wait=True)` run nothing. The monitor owns the
 machine's decode trap. A clone carries its own checkpoints and counters, pending
 boundary test and key release, and `adopt` moves them to the machine taken. The
 marker should be an instruction executed once per frame by the program under test.

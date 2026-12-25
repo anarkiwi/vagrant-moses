@@ -4,7 +4,8 @@ import select
 import socket
 import struct
 
-from vice_driver.binmon import CHECKPOINT_INFO, BinmonError, OPCODE
+from vice_driver.binmon import API_VERSION, STX
+from vice_driver.protocol import CHECKPOINT_INFO, EVENT_REQ_ID, BinmonError, OPCODE
 from vice_driver.screen import parse_screen_response
 
 from . import __version__, _monitor_memory, kernal
@@ -13,7 +14,6 @@ from ._monitor_io import MonitorIO
 
 _REQUEST = struct.Struct("<BBIIB")
 _RESPONSE = struct.Struct("<BBIBBI")
-_EVENT = 0xFFFFFFFF
 _QUANTUM = 4096
 _MAX_BODY = 65536 + 8
 _MEMORY = (
@@ -59,8 +59,8 @@ class _Session(MonitorIO):
         self.sock = sock
         self.points = Checkpoints(machine)
 
-    def send(self, code, body=b"", request=_EVENT, error=0):
-        header = _RESPONSE.pack(2, 2, len(body), code, error, request)
+    def send(self, code, body=b"", request=EVENT_REQ_ID, error=0):
+        header = _RESPONSE.pack(STX, API_VERSION, len(body), code, error, request)
         self.sock.sendall(header + body)
 
     def event(self, code, unit=None):
@@ -212,11 +212,11 @@ class _Session(MonitorIO):
                 continue
             body = _read(self.sock, size)
             if (
-                stx != 2
+                stx != STX
                 or api not in (1, 2)
                 or (api == 1 and cmd in (OPCODE.KEYBOARD_FEED, OPCODE.DISPLAY_GET))
             ):
-                self.send(0, request=request, error=0x81 if stx != 2 else 0x82)
+                self.send(0, request=request, error=0x81 if stx != STX else 0x82)
                 continue
             try:
                 execution = self.command(cmd, body, request)

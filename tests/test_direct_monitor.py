@@ -15,11 +15,12 @@ from vice_driver import (
 from vice_driver.binmon import (
     CHECK_LOAD,
     CHECK_STORE,
+    RELEASE_TIMEOUT,
     TAP_MODE_FIXED,
     BinmonError,
     BinmonTimeout,
 )
-from vice_driver.monitor import Monitor
+from vice_driver.monitor import Monitor, MonitorMixin
 
 from vagrant_moses import monitor as emu
 from vagrant_moses.monitor import PAL_FRAME_CYCLES
@@ -251,6 +252,43 @@ def test_banks_read_as_vices(bm):
 def test_registers_report_the_stopped_instruction(bm):
     regs = bm.registers_get()
     assert regs[3] == INC and regs[53] == bm.m.vic.raster_y
+
+
+def test_registers_are_read_and_set_by_name(bm):
+    assert bm.register_names() == bm.registers_available()
+    assert bm.registers_available()["CYC"] == 54
+    bm.set_registers(a=0x12, pc=JMP)
+    regs = bm.registers()
+    assert (regs["A"], regs["PC"], bm.m.mpu.pc) == (0x12, JMP, JMP)
+    assert regs.keys() == bm.registers_available().keys()
+    with pytest.raises(BinmonError):
+        bm.registers_available(memspace=1)
+
+
+def test_the_mixin_s_methods_are_inherited_not_borrowed(bm):
+    for name in (
+        "stop_checkpoint",
+        "enabled",
+        "run_until_pc",
+        "cpuhistory_get",
+        "cycle",
+    ):
+        assert getattr(emu.EmuMon, name) is getattr(MonitorMixin, name)
+    assert emu.EmuMon.held is MonitorMixin.pressed
+    cycle = bm.m.cycle
+    bm.wait_for_disk(8)
+    assert bm.m.cycle == cycle
+
+
+def test_a_tap_is_run_to_its_release_by_advance(bm):
+    with pytest.raises(StateTimeout):
+        bm.tap([(7, 4)], mode=TAP_MODE_FIXED, frames=1, timeout=1)
+    assert bm.m.keymatrix == bytes(8)
+    frame = lambda: bm.run_cycles(PAL_FRAME_CYCLES, timeout=1)
+    result = bm.tap([(7, 4)], mode=TAP_MODE_FIXED, frames=1, advance=frame)
+    assert result.release_reason == RELEASE_TIMEOUT and bm.m.keymatrix == bytes(8)
+    bm.advance_instructions(1, timeout=0)
+    assert bm.m.mpu.pc in (INC, JMP)
 
 
 def test_keymatrix_set_and_release(bm):

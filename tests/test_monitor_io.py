@@ -90,6 +90,24 @@ def test_network_client_cannot_open_host_files():
 
 
 @pytest.mark.parametrize("wire", [False, True])
+def test_run_cycles_counts_a_drive_s_clock_and_a_disk_needs_no_wait(wire, tmp_path):
+    machine = _program(bytes.fromhex("4c 00 10"))
+    machine.attach_drive(8, rom=_rom(bytes.fromhex("4c 00 c0")))
+    path = tmp_path / "data.d64"
+    path.write_bytes(media.format("d64", "ALPHA", "AA"))
+    with _monitor(machine, wire) as mon:
+        mon.run_cycles(100)
+        start = mon.cycle(1)
+        mon.run_cycles(1000, memspace=1)
+        assert 1000 <= mon.cycle(1) - start < 1100
+        before = machine.cycle
+        mon.attach_drive(str(path), wait=True)
+        mon.flush_drive(str(path), wait=True)
+        mon.wait_for_disk(8)
+        assert (machine.cycle > before) == wire
+
+
+@pytest.mark.parametrize("wire", [False, True])
 def test_drive_swap(wire, tmp_path):
     machine = _program(bytes.fromhex("4c 00 10"))
     machine.attach_drive(8, rom=_rom(bytes.fromhex("4c 00 c0")))
