@@ -449,6 +449,29 @@ drains the timestamps in different batches can therefore overlap.
 Use [scanout](raster.md) register writes at cycles strictly before the access
 to recover its active VIC layout.
 
+## Monitor edits
+
+The native machine reads and edits its state as a monitor does, at any stop:
+
+- `monitor_read(space, start, count, bank, effects)` returns `count` bytes from `start`,
+  ending at `$FFFF` at the latest. `space` 0 is the C64 and `space` 1.. the drive on unit
+  `space + 7`. On the C64 `bank` 0 is the CPU's mapping, 1 RAM, 2 RAM with the BASIC,
+  character and KERNAL ROMs in place, and 3 bank 2 with I/O at `$D000-$DFFF`; a drive
+  ignores `bank`. With `effects` a register read is the CPU's own; without, it is the value
+  such a read would give and the machine's state is kept.
+- `monitor_write(start, bank, data)` writes `data` into the C64's memory from `start`,
+  wrapping at `$FFFF`. Bank 0 writes as the CPU does under its mapping, and an I/O address
+  of bank 0 or 3 writes the register. Any other address writes RAM in bank 1, and in banks
+  2 and 3 only where no ROM is. A write to `$00`/`$01` calls the port hook. A drive's
+  memory is written with `drive_write(unit, addr, data)`.
+- `monitor_set_regs(unit, (pc, a, x, y, sp, p))` sets a CPU's registers: `unit` 0 the
+  C64's (`m.mpu`), 8.. the drive's on that unit (`drive_cpu(unit)`).
+
+A `monitor_write` or a C64 `monitor_set_regs` at a decode makes the next run decode the
+instruction there again, from the edited `pc`, opcode and operands. A C64
+`monitor_set_regs` also clears the [copy provenance](#copy-provenance) origins of A, X
+and Y.
+
 ## Watchpoints
 
 Data watchpoints stop the native machine's run at the CPU's own data accesses, and pc

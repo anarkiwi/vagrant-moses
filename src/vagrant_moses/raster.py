@@ -91,7 +91,7 @@ def capture(machine, frames=1, chargen=None, progress=None):
         raise ValueError("frames must be positive")
     if chargen is None:
         # pylint: disable-next=protected-access
-        chargen = machine._monitor_read(0, memmap.CHARGEN_BASE, 4096, _ROM_BANK, False)
+        chargen = machine.monitor_read(0, memmap.CHARGEN_BASE, 4096, _ROM_BANK, False)
     if len(chargen) != 4096:
         raise ValueError("character ROM must contain 4096 bytes")
     timing = memmap.video(machine.ntsc)

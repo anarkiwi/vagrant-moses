@@ -30,12 +30,12 @@ def _memory(machine, command, body):
     if len(body) != _MEM.size + (size if command == 2 else 0):
         raise error
     if command == 1:
-        data = machine._monitor_read(space, start, size, bank, bool(effects))
+        data = machine.monitor_read(space, start, size, bank, bool(effects))
         return pack("<H", size & 65535) + data
     if space:
         machine.drive_write(space + 7, start, body[_MEM.size :])
     else:
-        machine._monitor_write(start, bank, body[_MEM.size :])
+        machine.monitor_write(start, bank, body[_MEM.size :])
     return b""
 
 
@@ -73,8 +73,8 @@ def _set(machine, space, body):
         if index >= 6:
             ports[index - 6] = regs[index]
     for address, value in ports.items():
-        machine._monitor_write(address, 0, bytes([value]))
-    machine._monitor_set_regs(
+        machine.monitor_write(address, 0, bytes([value]))
+    machine.monitor_set_regs(
         space + 7 if space else 0, (regs[3], *regs[:3], *regs[4:6])
     )
 
@@ -119,7 +119,7 @@ def screen_packet(machine):
     bitmap = base | (layout & 8) << 10 if mode & 2 else 0
     if chars & 0x7000 == 0x1000:
         kind = (chars >> 11) & 1
-        glyphs = machine._monitor_read(
+        glyphs = machine.monitor_read(
             0, 0xD000 + (chars & 0x800), screen.CHARSET_BYTES, 2, False
         )
     else:
