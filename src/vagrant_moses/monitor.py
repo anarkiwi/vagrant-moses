@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """A vagrant-moses C64 behind the BinMon surface the live driver uses.
 
-Waits are cycle budgets (``timeout`` seconds of PAL time) that raise like an expired
-VICE wait. Checkpoints follow VICE's ``DO_INTERRUPT``: a step that ends at a boundary
-stops before that boundary's checkpoint test, which runs on the next resume. A monitor's
-``clock`` runs the machine to pass time (:class:`MachineClock`).
+Waits are cycle budgets (``timeout`` seconds of PAL time, by the clock's rate) that raise
+like an expired VICE wait. Checkpoints follow VICE's ``DO_INTERRUPT``: a step that ends at
+a boundary stops before that boundary's checkpoint test, which runs on the next resume. A
+monitor's ``clock`` runs the machine to pass time (:class:`MachineClock`).
 """
 
 import contextlib
@@ -314,7 +314,8 @@ class EmuMon(MonitorIO):
 
     def wait_for_checkpoints(self, checknums, timeout):
         """Resume until any of ``checknums`` hits; the ones that did."""
-        hits = self._resume(cycles(timeout)) & set(checknums)
+        rate = self.clock.rate if isinstance(self.clock, MachineClock) else 1
+        hits = self._resume(cycles(timeout * rate)) & set(checknums)
         if not hits:
             raise BinmonError(
                 f"checkpoints {sorted(checknums)} not hit: stopped elsewhere"
