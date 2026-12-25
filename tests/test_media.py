@@ -477,3 +477,18 @@ def test_format_validation():
         media.format("d64", "NAME", "ABC")
     with pytest.raises(MediaError, match="file type"):
         media.write_file(media.format("d64", "NAME", "ID"), "FILE", b"X", "REL")
+
+
+def test_encoded_text_decodes_to_itself():
+    for name, chars in media.CHARSETS.items():
+        text = "".join(sorted(set(chars)))
+        assert media.decode_text(media.encode_text(text, name), name) == text
+    assert media.encode_text("aZ.@") == b"\x41\xda.@"
+
+
+def test_encoded_case_and_what_a_charset_lacks():
+    codes = media.encode_text("Hi [@] 0-9.", "screen")
+    assert codes == bytes((0x48, 9, 0x20, 0x1B, 0, 0x1D, 0x20)) + b"0-9."
+    assert media.encode_text("Aa", "ascii") == b"Aa"
+    with pytest.raises(ValueError, match=r"screen: '\{é'"):
+        media.encode_text("aéb{", "screen")

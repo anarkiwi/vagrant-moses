@@ -14,8 +14,11 @@ import math
 
 from . import _monitor_memory
 from ._monitor_io import MonitorIO
+from .drive import motor_on
+from .runlog import RunLog
 from vagrant_moses import memmap as vmm
 from vice_driver.binmon import CHECK_EXEC, BinMon, BinmonError, Checkpoint, HISTORY_MAX
+from vice_driver.keys import lookup
 
 PAL_FRAME_CYCLES = vmm.PAL.cycles_per_frame
 _LONGEST = 8  # cycles of the longest 6510 instruction
@@ -72,18 +75,16 @@ class EmuMon(MonitorIO):
         self._hits = set()
         self.clock = MachineClock(self)
         self.on_run = None
-        self._record()
-        machine.clear_events()
-        machine.set_trap(self._trap, set())
+        self._own(machine)
 
     def clone(self, machine=None):
         """An independent monitor on ``machine`` (default ``self.m.clone()``) carrying
         every checkpoint and count, the checkpoint caches kept on it, the owed boundary
-        test, ``on_run`` and a held tap, so both run identically from here. A
-        :class:`MachineClock` becomes the twin's own at the same rate; any other assigned
-        clock is shared."""
+        test and a held tap, so both run identically from here. It records in rings as
+        large as this one's, and ``on_run`` is shared, or cloned if it has a ``clone``
+        method, as a :class:`~vagrant_moses.runlog.RunLog` has. A :class:`MachineClock`
+        becomes the twin's own at the same rate; any other assigned clock is shared."""
         twin = copy.copy(self)
-        twin.m = self.m.clone() if machine is None else machine
         for name, value in vars(self).items():
             if isinstance(value, dict):  # checkpoint caches callers keep here too
                 setattr(twin, name, dict(value))
@@ -91,19 +92,29 @@ class EmuMon(MonitorIO):
         twin._hits = set(self._hits)
         if isinstance(self.clock, MachineClock):
             twin.clock = dataclasses.replace(self.clock, monitor=twin)
-        twin._record()
-        twin.m.clear_events()
-        twin.m.set_trap(twin._trap, set())
+        if hasattr(self.on_run, "clone"):
+            twin.on_run = self.on_run.clone()
+        twin._own(self.m.clone() if machine is None else machine)
         twin._watch()
         return twin
 
     def adopt(self, machine):
-        """Run on ``machine`` from here (a clone of this one's), under this trap."""
+        """Run on ``machine`` from here (a clone of this one's), under this trap and
+        recording as before."""
+        self._own(machine)
+        self._watch()
+
+    def _own(self, machine):
+        """Take ``machine``, arming the C64 rings the last one had and it has not."""
+        history, access = self.m.history_limit, self.m.access_limit
         self.m = machine
         self._record()
+        if history and not machine.history_armed:
+            machine.history_arm(history)
+        if access and not machine.access_armed:
+            machine.access_arm(access)
         machine.clear_events()
         machine.set_trap(self._trap, set())
-        self._watch()
 
     def execution_state(self):
         """Hashable monitor state for a machine snapshot with fixed checkpoints."""
@@ -240,6 +251,41 @@ class EmuMon(MonitorIO):
             raise BinmonError(
                 f"stopped at ${self.m.mpu.pc:04X} by checkpoints {sorted(self._hits)}"
             )
+
+    def wait_until(self, ready, timeout, what):
+        """Run until ``ready()``, tested now and after each frame; :class:`TimeoutError`
+        naming ``what`` once ``timeout`` emulated seconds have passed without it."""
+        end = self.m.cycle + timeout * vmm.video(self.m.ntsc).clock_hz
+        while not ready():
+            if self.m.cycle >= end:
+                raise TimeoutError(f"{what}: not after {timeout} emulated seconds")
+            self.run_cycles(self._frame_cycles)
+
+    def wait_drive_idle(self, unit=8, timeout=60):
+        """:meth:`wait_until` drive ``unit``'s motor is off, as its DOS leaves it some
+        time after its last access."""
+        self.wait_until(
+            lambda: not motor_on(self.m, unit), timeout, f"drive {unit} motor off"
+        )
+
+    @contextlib.contextmanager
+    def held(self, *keys):
+        """Hold ``keys`` for the body: ``vice_driver.keys`` names or ``(row, col)``."""
+        keys = [lookup(key) if isinstance(key, str) else key for key in keys]
+        self.keymatrix_set((row, col, 1) for row, col in keys)
+        try:
+            yield
+        finally:
+            self.keymatrix_set((row, col, 0) for row, col in keys)
+
+    def record(self, writers=False):
+        """The :class:`~vagrant_moses.runlog.RunLog` of what runs from here, set as
+        ``on_run``; ``writers`` arms the access capture it takes."""
+        self.on_run = RunLog(writers)
+        self.m.history_array()
+        if writers:
+            self.m.access_arm(2 * (self.m.history_limit + _LONGEST))
+        return self.on_run
 
     def advance_instructions(self, count=1, step_over_subroutines=False):
         if step_over_subroutines:

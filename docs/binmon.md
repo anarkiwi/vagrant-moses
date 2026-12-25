@@ -140,8 +140,50 @@ so a callback that drains them misses nothing. Drive histories are not counted. 
 keep their exact budget and may cut an instruction: its accesses can then arrive in two
 batches with overlapping cycles. Driver programs are interpreted while `on_run` is set.
 
-A clone has its own `MachineClock` at the same rate and shares `on_run`, which receives
-the clone's machine. Another assigned clock is shared as it is.
+A clone has its own `MachineClock` at the same rate; another assigned clock is shared as it
+is. It shares `on_run`, which receives the clone's machine, unless the callback has a
+`clone()` method, whose result it then gets. `clone` and `adopt` arm the C64 history and
+access rings on the machine they take, at the limits the monitor's last one had, unless it
+is armed already.
+
+### Waits and keys
+
+```python
+with monitor.held("LSHIFT", "F1"):     # names of vice_driver.keys, or (row, col)
+    monitor.run_cycles(3 * 19656)
+monitor.wait_until(lambda: machine.ram[0x02], timeout=5, what="the title")
+monitor.wait_drive_idle(8)
+```
+
+`wait_until(ready, timeout, what)` tests `ready()` at once and after each frame, and raises
+`TimeoutError` naming `what` after `timeout` emulated seconds. `wait_drive_idle(unit=8,
+timeout=60)` waits so for a drive's motor to stop (`drive.motor_on(machine, unit)`), which
+its DOS does some time after the last access.
+
+### Recording a run
+
+`monitor.record(writers=False)` sets `on_run` to a `vagrant_moses.runlog.RunLog` of the
+instructions the C64 runs from RAM from here on, and returns it:
+
+- `executed`: bool [65536], the addresses of the instructions. `take()` returns them
+  ascending and clears it.
+- `instructions`: the distinct instructions, a `pc` and three `bytes` each (zero past the
+  instruction's length), by pc. `patched(image)` gives those that a 64 KiB `image` does not
+  hold: the operands self-modifying code ran with.
+- `writer`, with `writers=True`: int64 [65536], the pc of the instruction that last stored to
+  each byte of RAM, -1 for none. An interrupt's pushes count as the interrupted
+  instruction's. Host and DMA writes are not seen.
+
+```python
+log = monitor.record(writers=True)
+monitor.run_cycles(985248)
+jumps = [i for i in log.patched(image) if i["bytes"][0] in (0x20, 0x4C)]
+twin = monitor.clone()                 # twin.on_run goes on from log, apart from it
+```
+
+A `RunLog` may also be called with a machine whose rings the caller arms. It raises
+`RuntimeError` when a ring it reads is not armed or the access ring dropped rows; a history
+ring that wrapped between calls cannot be told, so size it for the run.
 
 ## Tracker automation
 

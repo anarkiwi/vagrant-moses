@@ -47,6 +47,8 @@ MECH_BYTE, MECH_SYNC = 0, 1
 #: Where :meth:`Drive.call` returns to; reaching it halts the CPU.
 RETURN_TRAP = 0xFFF0
 MODELS = ("1541", "1571", "1581")
+#: The 1541's and 1571's mechanism port and its spindle motor output.
+_VIA2_PB, _PB_MOTOR = 0x1C00, 0x04
 #: The lines :meth:`Drive.run_until` watches by default.
 WATCHED = ("atn", "clk", "data", "srq")
 #: :data:`WATCHED` as an int mask, one bit per :data:`LINES` number.
@@ -820,6 +822,14 @@ def disk_of(machine, unit: int = 8) -> Disk | MfmDisk:
     return _disk_out(machine._drive_disk(unit))  # pylint: disable=protected-access
 
 
+def motor_on(machine, unit: int = 8) -> bool:
+    """Whether the spindle motor of ``machine``'s drive ``unit`` is switched on."""
+    controller = machine.drive_wd(unit)
+    if "motor" in controller:
+        return bool(controller["motor"])
+    return bool(machine.drive_read(unit, _VIA2_PB, 1)[0] & _PB_MOTOR)
+
+
 def _register(name: str):
     def get(self):
         return getattr(self._core, name)
@@ -849,6 +859,7 @@ __all__ = [
     "attach",
     "check_media",
     "disk_of",
+    "motor_on",
     "CIA_DELAY_MAX",
     "FAULTS",
     "INDEX_FRACTION",

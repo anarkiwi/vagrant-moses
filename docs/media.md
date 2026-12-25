@@ -82,10 +82,16 @@ image).
 
 `CHARSETS` maps `"ascii"`, `"petscii"` and `"screen"` to 256-character strings turning
 a byte into a printable character, `.` for anything without one: printable ASCII as
-itself; unshifted PETSCII with letters as their case pair (`$41-$5A` and `$C1-$DA`
-lower case, `$61-$7A` upper case); screen codes in the character ROM's order, the reversed
+itself; unshifted PETSCII with letters as their case pair (`$41-$5A`
+lower case, `$61-$7A` and `$C1-$DA` upper case); screen codes in the character ROM's order, the reversed
 codes `$80-$FF` as their plain ones. `decode_text(data, charset="petscii")` renders
 `data` through one.
+
+`encode_text(text, charset="petscii")` is its inverse, with the same rule for case: lower
+case gives the unshifted letters (PETSCII `$41-$5A`, screen codes `$01-$1A`), upper case the
+shifted ones (`$C1-$DA`, `$41-$5A`). The power-on character set shows the unshifted letters
+as capitals, so encode `text.lower()` for a program that prints `HELLO` with it. Screen codes
+are the plain, unreversed ones. A character the charset lacks raises `ValueError`.
 
 ## Command line
 

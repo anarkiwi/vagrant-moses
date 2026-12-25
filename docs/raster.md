@@ -1,18 +1,25 @@
 # VIC-II scanout
 
-Use a native C64 machine with the optional CPU dependencies installed. Pass
-its 4096-byte character ROM for text that uses the ROM glyphs. Omitting it
-selects zero-filled glyphs, as in a ROM-less machine.
+Use a native C64 machine with the optional CPU dependencies installed. Text
+that uses the ROM glyphs is drawn from the machine's own character ROM, zeros in
+a ROM-less machine. Pass 4096 bytes as `chargen` to use another.
 
 ```python
 from vagrant_moses.raster import capture
 from vagrant_moses.video import render
 
-trace = capture(machine, frames=10, chargen=roms[0xd000])
+trace = capture(machine, frames=10)
 frame = render(trace)
 print(frame.pixel(120, 75))
 print(list(frame.intervals()))
 ```
+
+`video.screenshot(machine, path=None, palette=PALETTE)` returns the next complete
+frame and writes it to `path` as a PNG. It is drawn on a clone, so the machine and
+the accesses it has captured stay as they were; as `clone`, it is refused while the
+SMC recorder is armed. `frame.write_png(path, palette=PALETTE)` writes any frame.
+`video.PALETTE` is the RGB of the 16 colours as x64sc shows them by default on a PAL
+machine; pass another uint8 [16, 3] array for other colours.
 
 Capture owns the SMC recorder during execution and advances the machine.
 It skips the initial partial raster, then renders the last complete frame

@@ -271,6 +271,17 @@ machine runs or the SMC recorder is armed.
 Inputs scheduled with `schedule_inputs` ([c64.md](c64.md#joysticks-restore-and-the-input-schedule))
 apply at their cycles during the program's runs, beside its own `KEY` ops.
 
+### Calling a routine
+
+`vagrant_moses.program.call(machine, pc, a=0, x=0, y=0, *, limit, stop=None, sp=None, p=0x04)`
+calls the routine at `pc` on either backend with these registers and returns the cycles it
+took, to the end of its `RTS`, or with `stop` until the CPU is about to execute that address.
+It pushes a return address on the machine's stack (from `sp` if given): the stack byte that
+holds its high half, `$0100 + sp`. Reaching it with the stack pointer back at `sp` is the
+return. The machine is left there with the results in `machine.mpu` and memory. `p` masks IRQs
+unless given; an NMI is still taken. `RuntimeError` names where the CPU was when `limit`
+cycles passed first or it jammed.
+
 ## Batched forks
 
 `vagrant_moses.run_forks(base, programs, threads=None, keep=False)` (`base.run_forks(...)`)

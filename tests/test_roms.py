@@ -295,6 +295,18 @@ def test_kernal_routines_are_the_jump_table_and_vector_targets(mem):
     assert len(JUMP_TABLE) == 39 and len(set(JUMP_TABLE.values())) == 39
 
 
+def test_the_other_kernal_routines_are_called_in_the_rom(mem):
+    """Each is the operand of a ``JSR`` or ``JMP`` in the KERNAL."""
+    entries = set(KERNAL_CALLS) | {_word(mem, at) for at in mm.CPU_VECTORS.values()}
+    entries |= {_word(KERNAL_VECTORS[0][1], vec) for vec in range(0, 32, 2)}
+    others = KERNAL_ROUTINES.keys() - entries
+    called = {
+        _word(mem, a + 1) for a in range(0xE4D3, 0xFF81) if mem[a] in (0x20, 0x4C)
+    }
+    assert 0xE544 in others and others <= called
+    assert len(set(KERNAL_ROUTINES.values())) == len(KERNAL_ROUTINES)
+
+
 def test_basic_keywords_are_the_dispatch_tables(mem):
     stmts = [_word(mem, 0xA00C + 2 * k) + 1 for k in range(35)]
     funcs = [_word(mem, 0xA052 + 2 * k) for k in range(23)]

@@ -7,9 +7,11 @@ Names carry the device prefix (``SID_``, ``VIC_``, ``CIA1_``, ``CIA2_``) so they
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import Iterable, Mapping, NamedTuple
 
 from . import memmap as mm
+from .kernal import JUMP_TABLE
+from .roms import BASIC_ROUTINES, DEFAULT_ROMS, KERNAL_ROUTINES
 
 
 class Entry(NamedTuple):
@@ -204,6 +206,43 @@ def symbols(drive: str | None = None) -> dict[str, int]:
                     f"{f}{k}": g.base + k * g.stride + i for i, f in enumerate(g.fields)
                 }
     return out
+
+
+def names(
+    roms: Iterable[str] = DEFAULT_ROMS, sids: Mapping[int, str] | None = None
+) -> dict[int, str]:
+    """``{address: name}`` of what a C64 gives a program, one unique identifier each.
+
+    That is the chips' registers (as :func:`symbols` names them), the CPU port, colour RAM,
+    ``memmap.RAM_CELLS`` and the RAM and CPU vectors, a two-byte cell's high byte as
+    ``NAME_HI`` and any other cell at its first address only; and of the ``roms`` named,
+    ``"kernal"``: the jump table by its names and the other routines as ``KERNAL_NAME``,
+    ``"basic"``: ``BASIC_NAME``. A ROM's names hold only where it is banked in.
+
+    ``sids`` maps each SID's base to the prefix of its names, ``{0xD400: "SID"}`` unless
+    given: with ``0xD500: "SID2"`` added, ``$D504`` is ``SID2_V_CTRL0``."""
+    sids = {mm.SID_BASE: SID.name} if sids is None else sids
+    out = {mm.CPU_DDR: "CPU_DDR", mm.CPU_PORT: "CPU_PORT", mm.COLOUR_RAM: "COLOUR_RAM"}
+    for name, addr in symbols().items():
+        if _canonical(SID, addr) is None:
+            out[addr] = name
+            continue
+        for base, prefix in sids.items():
+            out[base + addr - mm.SID_BASE] = prefix + name.removeprefix(SID.name)
+    pointers = mm.RAM_VECTORS | {
+        f"CPU_{n}_VECTOR": a for n, a in mm.CPU_VECTORS.items()
+    }
+    cells = mm.RAM_CELLS | {name: (addr, 2) for name, addr in pointers.items()}
+    for name, (addr, size) in cells.items():
+        out[addr] = name
+        if size == 2:
+            out[addr + 1] = f"{name}_HI"
+    if "kernal" in roms:
+        out |= {addr: f"KERNAL_{name}" for addr, name in KERNAL_ROUTINES.items()}
+        out |= {addr: name for name, addr in JUMP_TABLE.items()}
+    if "basic" in roms:
+        out |= {addr: f"BASIC_{name}" for addr, name in BASIC_ROUTINES.items()}
+    return dict(sorted(out.items()))
 
 
 def _choices(names: str, sep: str, none: str = "", prefix: str = "") -> tuple[str, ...]:

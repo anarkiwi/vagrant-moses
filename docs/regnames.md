@@ -68,3 +68,19 @@ address space; `lookup(addr, drive)` resolves `addr` there instead of the C64's.
 
 `symbols(drive=None)` is `{name: address}` of every register the C64 (or the drive)
 names, a group's registers as `NAMEk` per item (`SID_V_CTRL2` is `$D412`).
+
+`names(roms=("kernal", "basic"), sids={0xD400: "SID"})` is `{address: name}` of what the
+C64 gives a program, one unique identifier per address, to label a disassembly with:
+
+| what | names |
+| --- | --- |
+| chip registers | as `symbols()`; a SID at each base of `sids`, with its prefix: `0xD500: "SID2"` gives `SID2_V_CTRL0` at `$D504` |
+| CPU port, colour RAM | `CPU_DDR`, `CPU_PORT`, `COLOUR_RAM` |
+| BASIC and KERNAL variables | `memmap.RAM_CELLS`, at their first address |
+| vectors | `memmap.RAM_VECTORS` (`CINV`), `CPU_NMI_VECTOR`, `CPU_RESET_VECTOR`, `CPU_IRQ_VECTOR` |
+| the high byte of a two-byte cell or vector | `NAME_HI` |
+| `"kernal"` in `roms` | the jump table (`CHROUT`), other routines as `KERNAL_CLSR` |
+| `"basic"` in `roms` | `BASIC_ERROR` |
+
+A ROM's names hold only where it is banked in: for code that lies in the RAM under one, leave
+it out of `roms` or let the program's own labels replace them (`names() | own`).
