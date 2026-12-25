@@ -9,7 +9,7 @@ call by call over any BinMon, :func:`execute` natively on an ``EmuMon``'s machin
 import contextlib
 
 from vagrant_moses.program import Program, R, Reg, run_forks
-from vice_driver.binmon import CHECK_EXEC, BinmonError
+from vice_driver.protocol import CHECK_EXEC, BinmonError
 
 from .monitor import EmuMon, cycles, PAL_FRAME_CYCLES
 

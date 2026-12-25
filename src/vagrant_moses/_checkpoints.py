@@ -7,7 +7,7 @@ import struct
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-from vice_driver.binmon import CHECKPOINT_INFO, OPCODE
+from vice_driver.protocol import CHECKPOINT_INFO, OPCODE
 
 from ._monitor_memory import _BANKS, _space
 

@@ -5,7 +5,7 @@ from hashlib import blake2b
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from vice_driver.binmon import (
+from vice_driver.protocol import (
     RELEASE_MANUAL,
     RELEASE_NONE,
     RELEASE_OBSERVED,
