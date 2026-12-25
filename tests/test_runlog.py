@@ -64,6 +64,37 @@ def test_executed_instructions_and_what_patched_them(bm):
     assert patched["bytes"].tolist() == [[0x20, k, SUBS >> 8] for k in (1, 2, 3)]
 
 
+def test_a_range_is_taken_and_all_marks_cleared(bm):
+    log = bm.on_run
+    bm.run_cycles(1000)
+    assert log.take(STARTS[1], SUBS + 2).tolist() == [*STARTS[1:], SUBS, SUBS + 1]
+    assert not log.executed.any()
+
+
+def test_the_targets_patched_transfers_took(bm):
+    image, targets = _image(), {SUBS + k for k in (1, 2, 3)}
+    bm.run_cycles(1000)
+    log = bm.on_run
+    assert log.dispatched(image) == {ORG: targets}
+    assert log.dispatched(image, ORG, ORG + 1) == {ORG: targets}
+    assert not log.dispatched(image, ORG + 1) and not log.dispatched(image, 0, ORG)
+
+
+def test_only_a_patched_absolute_transfer_is_a_dispatch():
+    source = "JMP next\nnext: JMP ($1010)\nlast: LDA #$01\nJMP last"
+    code, labels = assemble(source, ORG)
+    m = _machine(code)
+    m.ram[0x1010:0x1012] = labels["last"].to_bytes(2, "little")
+    image = bytearray(m.ram)
+    for operand in (ORG + 1, labels["next"] + 1, labels["last"] + 1):
+        image[operand] ^= 0xFF
+    bm = EmuMon(m)
+    log = bm.record()
+    bm.run_cycles(100)
+    assert log.patched(image)["pc"].tolist() == [ORG, labels["next"], labels["last"]]
+    assert log.dispatched(image) == {ORG: {labels["next"]}}
+
+
 def test_instructions_add_up_over_runs_of_any_length(bm):
     """One long run and the same run an instruction at a time give the same log."""
     twin = bm.clone()

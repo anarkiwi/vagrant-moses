@@ -167,11 +167,12 @@ its DOS does some time after the last access.
 `monitor.record(writers=False)` sets `on_run` to a `vagrant_moses.runlog.RunLog` of the
 instructions the C64 runs from RAM from here on, and returns it:
 
-- `executed`: bool [65536], the addresses of the instructions. `take()` returns them
-  ascending and clears it.
+- `executed`: bool [65536], the addresses of the instructions. `take(lo=0, hi=0x10000)`
+  returns those in `[lo, hi)` ascending and clears all of it.
 - `instructions`: the distinct instructions, a `pc` and three `bytes` each (zero past the
   instruction's length), by pc. `patched(image)` gives those that a 64 KiB `image` does not
-  hold: the operands self-modifying code ran with.
+  hold: the operands self-modifying code ran with. `dispatched(image, lo=0, hi=0x10000)`
+  gives the targets of the `JSR` and absolute `JMP` among them, `{pc: {target}}`.
 - `writer`, with `writers=True`: int64 [65536], the pc of the instruction that last stored to
   each byte of RAM, -1 for none. An interrupt's pushes count as the interrupted
   instruction's. Host and DMA writes are not seen.
@@ -179,7 +180,7 @@ instructions the C64 runs from RAM from here on, and returns it:
 ```python
 log = monitor.record(writers=True)
 monitor.run_cycles(985248)
-jumps = [i for i in log.patched(image) if i["bytes"][0] in (0x20, 0x4C)]
+targets = log.dispatched(image, 0x0801, 0x2000)
 twin = monitor.clone()                 # twin.on_run goes on from log, apart from it
 ```
 

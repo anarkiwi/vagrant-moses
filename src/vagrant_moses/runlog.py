@@ -17,6 +17,8 @@ from .smc import opcode_table
 INSTRUCTION_DTYPE = np.dtype([("pc", "<u2"), ("bytes", "u1", (3,))])
 """An executed instruction, the bytes past its length zero."""
 
+_JSR, _JMP = 0x20, 0x4C
+
 
 def _lengths(ops) -> np.ndarray:
     return (np.frombuffer(opcode_table(), np.uint8)[ops] & 3).astype(np.int64)
@@ -83,9 +85,10 @@ class RunLog:
         rows = rows[rows["write"] & ~rows["dummy"] & (rows["chip"] == self._ram)]
         self.writer[rows["addr"]] = rows["pc"]
 
-    def take(self) -> np.ndarray:
-        """The addresses ``executed`` marks, ascending; clears it."""
-        pcs = np.flatnonzero(self.executed)
+    def take(self, lo: int = 0, hi: int = 0x10000) -> np.ndarray:
+        """The addresses in [``lo``, ``hi``) that ``executed`` marks, ascending; clears all
+        of it."""
+        pcs = np.flatnonzero(self.executed[lo:hi]) + lo
         self.executed[:] = False
         return pcs
 
@@ -105,6 +108,17 @@ class RunLog:
         own = nth < _lengths(rows["bytes"][:, 0])[:, None]
         differs = rows["bytes"] != np.frombuffer(image, np.uint8)[at]
         return rows[np.any(differs & own, axis=1)]
+
+    def dispatched(self, image, lo: int = 0, hi: int = 0x10000) -> dict[int, set[int]]:
+        """``{pc: targets}`` of the ``JSR`` and absolute ``JMP`` in [``lo``, ``hi``) among
+        the :meth:`patched` instructions."""
+        rows, found = self.patched(image), {}
+        rows = rows[(rows["pc"] >= lo) & (rows["pc"] < hi)]
+        rows = rows[np.isin(rows["bytes"][:, 0], (_JSR, _JMP))]
+        targets = rows["bytes"][:, 1:].astype(np.int64) @ (1, 1 << 8)
+        for pc, target in zip(rows["pc"].tolist(), targets.tolist()):
+            found.setdefault(pc, set()).add(target)
+        return found
 
 
 __all__ = ["INSTRUCTION_DTYPE", "RunLog"]
