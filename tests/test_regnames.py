@@ -1,6 +1,6 @@
 import pytest
 
-from vagrant_moses import memmap, regnames
+from vagrant_moses import kernal, memmap, regnames
 from vagrant_moses.regnames import DEVICES, lookup
 
 
@@ -244,3 +244,69 @@ def test_describe_only_what_has_a_description():
     for name in names:
         addr = next(a for a in described if a > 1 and lookup(a).name == name)
         assert all(regnames.describe(addr, value) for value in range(256))
+
+
+def test_names_give_each_address_one_unique_name():
+    names = regnames.names(sids={0xD400: "SID", 0xDE00: "SID2"})
+    assert len(set(names.values())) == len(names) and list(names) == sorted(names)
+    assert all(name.isidentifier() for name in names.values())
+    assert {n: a for a, n in names.items()}.items() >= regnames.symbols().items()
+    second = {a - 0x0A00: n for a, n in names.items() if 0xDE00 <= a < 0xDE20}
+    first = {a: n for a, n in names.items() if 0xD400 <= a < 0xD420}
+    assert len(second) == 29
+    assert {a: n.replace("SID2_", "SID_") for a, n in second.items()} == first
+    assert set(regnames.names(sids={})) == set(names) - set(first) - {
+        a + 0x0A00 for a in second
+    }
+
+
+@pytest.mark.parametrize(
+    "addr,name",
+    [
+        (0x0000, "CPU_DDR"),
+        (0x0001, "CPU_PORT"),
+        (0x002B, "TXTTAB"),
+        (0x002C, "TXTTAB_HI"),
+        (0x007A, "TXTPTR"),
+        (0x0090, "STATUS"),
+        (0x00AE, "EAL"),
+        (0x00C6, "NDX"),
+        (0x00FB, "FREKZP"),
+        (0x0277, "KEYD"),
+        (0x0278, None),
+        (0x0286, "COLOR"),
+        (0x02A6, "PALNTS"),
+        (0x0314, "CINV"),
+        (0x0315, "CINV_HI"),
+        (0x033C, "TBUFFR"),
+        (0x0400, "SCREEN_RAM"),
+        (0x07C0, "LINZ24"),
+        (0xD020, "VIC_EXTCOL"),
+        (0xD800, "COLOUR_RAM"),
+        (0xE544, "KERNAL_CLSR"),
+        (0xFDF9, "KERNAL_SETNAM"),
+        (0xFFBD, "SETNAM"),
+        (0xFFFF, "CPU_IRQ_VECTOR_HI"),
+    ],
+)
+def test_names(addr, name):
+    assert regnames.names().get(addr) == name
+
+
+def test_names_of_a_rom_are_optional():
+    names = regnames.names()
+    assert names[0xA437] == "BASIC_ERROR"
+    bare = regnames.names(roms=())
+    assert max(set(bare) - set(range(0xFFFA, 0x10000))) == memmap.CIA2_LAST
+    assert regnames.names(roms=("kernal",)) == {
+        a: n for a, n in names.items() if not n.startswith("BASIC_")
+    }
+
+
+def test_ram_cells_hold_the_library_s_pointers():
+    for name in ("TXTTAB", "VARTAB", "ARYTAB", "STREND", "SAL", "EAL", "PALNTS"):
+        assert memmap.RAM_CELLS[name][0] == getattr(memmap, name)
+    for name in ("FRETOP", "MEMSIZ", "KEYD", "NDX"):
+        assert memmap.RAM_CELLS[name][0] == getattr(kernal, name)
+    spans = sorted(memmap.RAM_CELLS.values())
+    assert all(a + n <= b for (a, n), (b, _) in zip(spans, spans[1:]))

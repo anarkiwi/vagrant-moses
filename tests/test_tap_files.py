@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from vagrant_moses import media, tape
+from vagrant_moses.kernal import place_files
 
 from tapegen import turbo_tape
 
@@ -124,3 +125,27 @@ def test_damaged_countdown(offset):
     pulses = np.concatenate((HEADER, BODY))
     pulses[offset] = tape.SHORT
     assert media.read_tap(_image(pulses)) == [media.MediaFile("TAPE DEMO", PRG)]
+
+
+def test_a_tape_s_programs_are_placed_in_turn_with_their_headers():
+    second = (0x0803).to_bytes(2, "little") + b"later"
+    files = media.read_tap(_image(tape.kernal_tape(PRG, NAME)))
+    files += [
+        media.MediaFile("", b"", error="noise"),
+        media.MediaFile("B", second),
+        media.MediaFile("C", b"\x00\xc0turbo"),
+    ]
+    ram = bytearray(0x10000)
+
+    def store(addr, data):
+        ram[addr : addr + len(data)] = data
+
+    assert place_files(store, files) == 3
+    want = bytearray(0x10000)
+    want[0x033C : 0x033C + 192] = files[0].header
+    want[0x0801 : 0x0801 + len(PRG) - 2] = PRG[2:]
+    want[0x0803:0x0808] = b"later"
+    want[0xC000:0xC005] = b"turbo"
+    assert files[0].header[1:3] == PRG[:2] and ram == want
+    with pytest.raises(ValueError, match="'CUT': half"):
+        place_files(store, [media.MediaFile("CUT", second, error="half")])

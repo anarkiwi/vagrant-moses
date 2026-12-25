@@ -57,7 +57,8 @@ m.set_bus(rise_us=0.5)                         # released CLK, DATA, SRQ rise fo
   instruction starting there. Drives on a C64 hold no private lines but their halt lines
   (below), so nothing but the lines asked for and a [drive stop](#drive-stops) (`"stopped"`)
   stops it. `drive_wd(unit)` gives a 1581's WD1772 counters, or a
-  1571's WD1770's (as `Drive.wd`).
+  1571's WD1770's (as `Drive.wd`). `drive.motor_on(machine, unit)` is whether the spindle
+  motor of any model is on.
 - `smc.DriveTracer(m, unit, table=None, sentinel=0xFFF0, sp0=None)` (`smc.DRIVES`; see
   [Drive smc trace](#drive-smc-trace)) traces that drive's CPU.
 - `drive_breakpoint(unit, addr)` and `drive_watchpoint(unit, lo, hi, ...)` stop a run at

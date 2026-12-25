@@ -56,6 +56,61 @@ TXTTAB, VARTAB, ARYTAB, STREND = 0x2B, 0x2D, 0x2F, 0x31  # BASIC program pointer
 SAL, EAL = 0xAC, 0xAE  # KERNAL LOAD/SAVE start and end pointers
 PALNTS = 0x02A6  # KERNAL video standard flag: 1 PAL, 0 NTSC
 
+
+def _cells(runs) -> dict[str, tuple[int, int]]:
+    """``{name: (addr, size)}`` of runs ``(addr, "NAME NAME:size ...")`` without gaps."""
+    out = {}
+    for addr, names in runs:
+        for name, _, size in (n.partition(":") for n in names.split()):
+            out[name] = addr, int(size or 1)
+            addr += out[name][1]
+    return out
+
+
+#: ``{name: (first address, size)}`` of BASIC's and the KERNAL's variables, by the labels
+#: of their Commodore sources, one label per cell where routines share it. The KERNAL's
+#: ``MEMSIZ`` is ``KERNAL_MEMSIZ``, BASIC having one too. ``LINZk`` is line ``k`` of the
+#: default text screen, line 0 being ``SCREEN_RAM``.
+RAM_CELLS = _cells(
+    (
+        (0x0003, "ADRAY1:2 ADRAY2:2 CHARAC ENDCHR TRMPOS"),
+        (
+            0x000B,
+            "COUNT DIMFLG VALTYP INTFLG GARBFL SUBFLG INPFLG TANSGN CHANNL LINNUM:2 "
+            "TEMPPT LASTPT:2 TEMPST:9 INDEX1:2 INDEX2:2 RESHO RESMOH RESMO RESLO",
+        ),
+        (
+            0x002B,
+            "TXTTAB:2 VARTAB:2 ARYTAB:2 STREND:2 FRETOP:2 FRESPC:2 MEMSIZ:2 CURLIN:2 "
+            "OLDLIN:2 OLDTXT:2 DATLIN:2 DATPTR:2 INPPTR:2 VARNAM:2 VARPNT:2 FORPNT:2 "
+            "OPPTR:2 OPMASK DEFPNT:2 DSCPNT:3 FOUR6 JMPER:3 TEMPF1:5 TEMPF2:5 FACEXP "
+            "FACHO FACMOH FACMO FACLO FACSGN SGNFLG BITS ARGEXP ARGHO ARGMOH ARGMO "
+            "ARGLO ARGSGN ARISGN FACOV FBUFPT:2 CHRGET:6 CHRGOT TXTPTR:2",
+        ),
+        (
+            0x008B,
+            "RNDX:5 STATUS STKEY SVXT VERCK C3P0 BSOUR SYNO XSAV LDTND DFLTN DFLTO "
+            "PRTY DPSW MSGFLG PTR1 PTR2 TIME:3 R2D2 BSOUR1 CNTDN BUFPT INBIT BITCI "
+            "RINONE RIDATA RIPRTY SAL SAH EAL EAH CMP0 TEMP TAPE1:2 BITTS NXTBIT "
+            "RODATA FNLEN LA SA FA FNADR:2 ROPRTY FSBLK MYCH CAS1 STAL STAH MEMUSS:2 "
+            "LSTX NDX RVS INDX LSXP LSTP SFDX BLNSW BLNCT GDBLN BLNON CRSW PNT:2 PNTR "
+            "QTSW LNMX TBLX DATA INSRT LDTB1:26 USER:2 KEYTAB:2 RIBUF:2 ROBUF:2 "
+            "FREKZP:4 BASZPT",
+        ),
+        (0x0100, "BAD:63"),
+        (
+            0x0200,
+            "BUF:89 LAT:10 FAT:10 SAT:10 KEYD:10 MEMSTR:2 KERNAL_MEMSIZ:2 TIMOUT COLOR "
+            "GDCOL HIBASE XMAX RPTFLG KOUNT DELAY SHFLAG LSTSHF KEYLOG:2 MODE AUTODN "
+            "M51CTR M51CDR M51AJB:2 RSSTAT BITNUM BAUDOF:2 RIDBE RIDBS RODBS RODBE "
+            "IRQTMP:2 ENABL CASTON KIKA26 STUPID LINTMP PALNTS",
+        ),
+        (0x030C, "SAREG SXREG SYREG SPREG USRPOK"),
+        (0x033C, "TBUFFR:192"),
+        (SCREEN_RAM, "SCREEN_RAM:40 " + " ".join(f"LINZ{k}:40" for k in range(1, 25))),
+    )
+)
+
 # --- interrupt vectors --------------------------------------------------------
 RAM_IRQ_VECTOR_LO, RAM_IRQ_VECTOR_HI = 0x0314, 0x0315  # CINV
 RAM_BRK_VECTOR_LO, RAM_BRK_VECTOR_HI = 0x0316, 0x0317  # CBINV
@@ -156,7 +211,7 @@ RAM, BASIC, KERNAL, CHARGEN, IO = range(len(REGIONS))
 
 
 def _pages(port: int) -> np.ndarray:
-    """uint8 [16]: the region code of each 4 KiB page under ``port``."""
+    """The region code of each page of a 16-page map under ``port``."""
     basic, kernal, chargen, io = banking(port)
     out = np.full(16, RAM, np.uint8)
     if basic:

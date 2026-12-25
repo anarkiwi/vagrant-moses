@@ -1,6 +1,8 @@
 """VIC scanout fixtures, with optional VICE binmon comparisons."""
 
 import os
+import struct
+import zlib
 
 import numpy as np
 import pytest
@@ -8,7 +10,7 @@ import pytest
 from asm import assemble
 from vagrant_moses.machine import Machine
 from vagrant_moses.raster import capture
-from vagrant_moses.video import render
+from vagrant_moses.video import PALETTE, render, screenshot
 
 ORG = 0xC000
 SETUP = """
@@ -69,8 +71,8 @@ colour: CMP $D012
 """
 
 
-def fixture(extra="", split="", ntsc=False):
-    machine = Machine(backend="native", ntsc=ntsc)
+def fixture(extra="", split="", ntsc=False, roms=None):
+    machine = Machine(backend="native", ntsc=ntsc, roms=roms)
     program, labels = assemble(SETUP + extra + WAIT + split + FINISH, ORG)
     memory = {
         ORG: bytes(program),
@@ -226,3 +228,48 @@ def test_bitmap_rom_interval():
     }
     assert f.pixel(255, 96)["sources"]["bitmap"]["device"] == "ram"
     assert f.pixel(256, 96)["sources"]["bitmap"]["device"] == "chargen"
+
+
+def test_the_machine_s_own_character_rom_is_drawn():
+    """Glyph 1 at the ROM's window is the chargen's; a ``chargen`` argument replaces it."""
+    glyphs = bytes(8) + b"\xf0" * 8 + bytes(4080)
+    rows = {}
+    for name, own, passed in (
+        ("rom", glyphs, None),
+        ("argument", bytes(4096), glyphs),
+        ("none", None, None),
+    ):
+        images = None if own is None else {0xD000: own}
+        m, _, _ = fixture(" LDA #$14\n STA $D018\n", roms=images)
+        pixels = render(capture(m, 1, passed)).pixels
+        rows[name] = pixels[0, :8] != pixels[0, 7]
+    assert rows["rom"].tolist() == [True] * 4 + [False] * 4
+    assert rows["argument"].tolist() == rows["rom"].tolist()
+    assert not rows["none"].any()
+
+
+def test_a_screenshot_leaves_the_machine_and_its_capture_alone(tmp_path):
+    m, _, _ = fixture()
+    m.access_arm(100_000)
+    m.run(m.cycle + 30_000)
+    kept, state = m.access_array(take=False)[0], m.digest()
+    path = tmp_path / "frame.png"
+    frame = screenshot(m, path)
+    assert m.digest() == state and m.access_limit == 100_000
+    assert np.array_equal(m.access_array(take=False)[0], kept) and kept.size
+    assert np.array_equal(frame.pixels, render(capture(m)).pixels)
+    assert _png(path).tolist() == PALETTE[frame.pixels].tolist()
+    grey = np.repeat(np.arange(16, dtype=np.uint8)[:, None], 3, axis=1)
+    frame.write_png(path, grey)
+    assert np.array_equal(_png(path)[..., 1], frame.pixels)
+
+
+def _png(path):
+    """The pixels of an unfiltered 8-bit RGB PNG with one IDAT chunk."""
+    data = path.read_bytes()
+    width, height, depth, kind = struct.unpack(">IIBB", data[16:26])
+    assert (width, height, depth, kind) == (320, 200, 8, 2)
+    at = data.index(b"IDAT")
+    size = int.from_bytes(data[at - 4 : at], "big")
+    rows = np.frombuffer(zlib.decompress(data[at + 4 : at + 4 + size]), np.uint8)
+    return rows.reshape(200, 961)[:, 1:].reshape(200, 320, 3)

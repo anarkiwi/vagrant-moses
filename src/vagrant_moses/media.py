@@ -13,6 +13,7 @@ import gzip
 import io
 import zipfile
 from dataclasses import dataclass, field
+from functools import cache
 from itertools import accumulate
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -28,7 +29,7 @@ _CLOSED, _LOCKED = 0x80, 0x40
 #: Byte to character: printable ASCII as itself, anything else ``.``.
 ASCII = "".join(chr(b) if 0x20 <= b < 0x7F else "." for b in range(256))
 #: Byte to character in the C64's unshifted PETSCII, letters shown as their case pair
-#: (``$41-$5A`` and ``$C1-$DA`` lower case, ``$61-$7A`` upper case), graphics ``.``.
+#: (``$41-$5A`` lower case, ``$61-$7A`` and ``$C1-$DA`` upper case), graphics ``.``.
 PETSCII = "".join(
     (
         chr(b + 0x20)
@@ -57,6 +58,26 @@ def decode_text(data: bytes, charset: str = "petscii") -> str:
     """``data`` as text in charset ``charset`` (a key of :data:`CHARSETS`)."""
     chars = CHARSETS[charset]
     return "".join(chars[b] for b in data)
+
+
+@cache
+def _codes(charset: str) -> Dict[str, int]:
+    chars = CHARSETS[charset]
+    plain = chars[:0x80] if charset == "screen" else chars
+    return {c: b for b, c in enumerate(plain)} | {".": ord(".")}
+
+
+def encode_text(text: str, charset: str = "petscii") -> bytes:
+    """``text`` in charset ``charset``, the inverse of :func:`decode_text`.
+
+    Case is :func:`decode_text`'s: lower case is the unshifted letters (PETSCII
+    ``$41-$5A``, screen codes ``$01-$1A``), which the power-on character set shows as
+    capitals, and upper case the shifted ones (``$C1-$DA``, ``$41-$5A``). Screen codes are
+    the plain ones. :class:`ValueError` for a character the charset has not."""
+    codes = _codes(charset)
+    if missing := set(text) - codes.keys():
+        raise ValueError(f"not in charset {charset}: {''.join(sorted(missing))!r}")
+    return bytes(codes[c] for c in text)
 
 
 _ZONES_1541 = (21,) * 17 + (19,) * 7 + (18,) * 6 + (17,) * 5

@@ -5,12 +5,23 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from vice_driver.display import write_png
 
-from .raster import CIA, COLOUR, ROM, VIC, Raster
+from .raster import CIA, COLOUR, ROM, VIC, Raster, capture
 from .vicii import Sprites
 
 Y, X = np.indices((200, 320))
 LINE = Y + 51
+
+#: uint8 [16, 3]: the RGB of each colour index, x64sc 3.10's default PAL palette as its
+#: monitor's PALETTE_GET returns it.
+PALETTE = np.frombuffer(
+    bytes.fromhex(
+        "000000 ffffff af3c58 7ef3d6 aa40f5 62d532 2c3dec ffff46"
+        "b7631e 775300 ee7b95 626262 949494 b7ff86 7385ff cdcdcd"
+    ),
+    np.uint8,
+).reshape(16, 3)
 
 
 def _memory(addr):
@@ -52,6 +63,12 @@ class Frame:
     pixels: np.ndarray
     sources: dict
     regions: dict
+
+    def write_png(self, path, palette=PALETTE):
+        """Write the pixels to ``path`` as a PNG in ``palette`` (uint8 [16, 3] RGB)."""
+        height, width = self.pixels.shape
+        rgb = np.asarray(palette, np.uint8)[self.pixels]
+        write_png(str(path), width, height, rgb.tobytes())
 
     def pixel(self, x, y):
         """Physical bytes behind one pixel and the bus writes that supplied them."""
@@ -279,4 +296,14 @@ def render(raster):
     clock = raster.start + LINE * raster.timing.cycles_per_line + 16 + X // 8
     frame, fg, border = _graphics(raster, clock)
     _overlay(frame, clock, fg, border)
+    return frame
+
+
+def screenshot(machine, path=None, palette=PALETTE):
+    """The :class:`Frame` native ``machine`` draws next in full, written to ``path``, if
+    any, as :meth:`Frame.write_png` does. It is drawn on a clone: ``machine`` and what it
+    records are as before."""
+    frame = render(capture(machine.clone()))
+    if path is not None:
+        frame.write_png(path, palette)
     return frame

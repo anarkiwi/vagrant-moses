@@ -211,6 +211,26 @@ def place_prg(store, prg, start: Optional[int] = None) -> Tuple[int, int]:
     return start, (start + len(body)) & 0xFFFF
 
 
+def place_files(store, files) -> int:
+    """Hand ``store(addr, data)`` what loading each of ``files`` (``media.MediaFile``, as
+    ``media.read_tap`` lists a tape) in turn leaves in memory: a file's tape header, if
+    any, in the tape buffer, then its program at its own address (:func:`place_prg`).
+
+    Returns how many programs that was. Sections of a tape that hold no file are passed
+    over; :class:`ValueError` for a file only partly read."""
+    count = 0
+    for file in files:
+        if file.error and not file.data:
+            continue
+        if file.error:
+            raise ValueError(f"{file.name!r}: {file.error}")
+        if file.header:
+            store(mm.RAM_CELLS["TBUFFR"][0], file.header)
+        place_prg(store, file.data)
+        count += 1
+    return count
+
+
 def _word(ram, at: int) -> int:
     return ram[at] | ram[at + 1] << 8
 
@@ -588,6 +608,7 @@ __all__ = [
     "jiffy",
     "link_lines",
     "load_prg",
+    "place_files",
     "place_prg",
     "type",
     "type_text",

@@ -484,6 +484,44 @@ def run_forks_python(base, programs, keep: bool = False):
     return (outs, forks) if keep else outs
 
 
+def call(  # pylint: disable=too-many-arguments
+    machine,
+    pc: int,
+    a: int = 0,
+    x: int = 0,
+    y: int = 0,
+    *,
+    limit: int,
+    stop: Optional[int] = None,
+    sp: Optional[int] = None,
+    p: int = 0x04,
+) -> int:
+    """Call the routine at ``pc`` as a ``JSR`` with these registers would, from stack
+    pointer ``sp`` (default the machine's), and run until it has returned or, with
+    ``stop``, until the CPU is about to execute that address; the cycles that took.
+
+    ``p`` is the status register, by default with IRQs masked. The machine is left there,
+    the routine's results in ``machine.mpu`` and memory; it returns to the stack byte that
+    holds the return address's high half. :class:`RuntimeError` if ``limit`` cycles pass
+    first or the CPU jams."""
+    mpu, ram = machine.mpu, machine.ram
+    sp = mpu.sp if sp is None else sp
+    back = 0x100 | sp
+    ram[back], ram[0x100 | (sp - 1) & 0xFF] = back - 1 >> 8, back - 1 & 0xFF
+    machine.resume(pc, a, x, y, (sp - 2) & 0xFF, p)
+    start, target = machine.cycle, back if stop is None else stop
+    while True:
+        budget = max(0, start + limit - machine.cycle)
+        out = machine.run_program(Program(budget).run_to(target, leave=True))
+        if not out.reached:
+            raise RuntimeError(
+                f"${pc:04X} did not reach ${target:04X}: {out.status} at ${mpu.pc:04X}"
+                f" after {machine.cycle - start} cycles"
+            )
+        if stop is not None or mpu.sp == sp:
+            return machine.cycle - 1 - start  # the target's opcode has been fetched
+
+
 def run_forks(base, programs, threads: Optional[int] = None, keep: bool = False):
     """Each program on its own fork of the idle ``base``: outcomes in program order, with
     ``keep`` ``(outcomes, forks)``. Native forks run on ``threads`` threads (default: one
@@ -500,6 +538,7 @@ __all__ = [
     "R",
     "Reg",
     "STATUSES",
+    "call",
     "peekable",
     "run",
     "run_forks",

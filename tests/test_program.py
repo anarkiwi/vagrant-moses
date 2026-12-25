@@ -7,7 +7,15 @@ import pytest
 from vagrant_moses import machine as vm
 from vagrant_moses import memmap as mm
 from vagrant_moses.machine import Machine
-from vagrant_moses.program import MAX_OPS, Program, R, Reg, peekable, run_forks
+from vagrant_moses.program import (
+    MAX_OPS,
+    Program,
+    R,
+    Reg,
+    call,
+    peekable,
+    run_forks,
+)
 from vagrant_moses.sid import PyNativeSid
 
 pytest.importorskip("jennings")
@@ -446,3 +454,67 @@ def test_a_boundary_run_parks_at_the_first_decode_from_the_limit(backend):
     assert gaps <= {3, 4, 6} and 6 in gaps
     m.run(m.t + 1)
     assert m.mpu.pc in pcs
+
+
+# Adds X to Y by counting in a loop back to its own entry, A by way of the stack.
+ROUTINE = """
+entry: INY
+ DEX
+ BNE entry
+ PHA
+ PLA
+ CLC
+last: RTS
+"""
+
+
+def _callable(backend):
+    m = Machine(backend=backend)
+    labels = place(m.ram, ROUTINE, 0x1000)
+    m.reset(0x3000)
+    return m, labels
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_call_runs_a_routine_to_its_return(backend):
+    m, _ = _callable(backend)
+    m.ram[0x0100:0x0200] = bytes([0xAA]) * 0x100
+    began, cycles = m.cycle, 5 * (2 + 2 + 3) - 1 + 3 + 4 + 2 + 6
+    assert call(m, 0x1000, a=0x81, x=5, y=7, sp=0x80, limit=1000) == cycles
+    assert m.cycle - began == cycles + 1
+    mpu = m.mpu
+    assert (mpu.a, mpu.x, mpu.y, mpu.sp, mpu.p & 5) == (0x81, 0, 12, 0x80, 4)
+    assert set(m.ram[0x0100:0x017E]) == set(m.ram[0x0181:0x0200]) == {0xAA}
+    assert call(m, 0x1000, x=1, limit=1000) < cycles and mpu.sp == 0x80
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_call_to_an_explicit_stop(backend):
+    m, labels = _callable(backend)
+    whole = call(m, 0x1000, x=5, sp=0xFF, limit=1000)
+    assert call(m, 0x1000, x=5, stop=labels["last"], limit=1000) == whole - 6
+    assert (m.mpu.pc, m.mpu.sp) == (labels["last"], 0xFD)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_call_that_does_not_return_raises(backend):
+    m, _ = _callable(backend)
+    whole = call(m, 0x1000, x=0, limit=10_000)
+    for limit in (whole // 2, 5):
+        began = m.cycle
+        with pytest.raises(RuntimeError, match=r"\$1000 did not reach .*: budget at"):
+            call(m, 0x1000, x=0, limit=limit)
+        assert limit <= m.cycle - began < limit + 8
+    m.ram[0x1001] = 0x02
+    with pytest.raises(RuntimeError, match=r"jam at \$1001"):
+        call(m, 0x1000, limit=10_000)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_call_returns_only_with_the_stack_it_began_with(backend):
+    """A routine that runs through the return trap's address has not returned."""
+    m, _ = _callable(backend)
+    m.ram[0x1000:0x1003] = bytes.fromhex("4c8001")
+    m.ram[0x0181:0x0183] = bytes.fromhex("1060")
+    assert call(m, 0x1000, sp=0x80, limit=1000) == 3 + 6 + 6
+    assert m.mpu.sp == 0x80

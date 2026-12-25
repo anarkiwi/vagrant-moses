@@ -11,6 +11,7 @@ from . import memmap, smc
 RAM, VIC, COLOUR, CIA = 0, 65536, 65600, 66624
 SIZE = CIA + 16
 ROM = SIZE
+_ROM_BANK = 2  # the monitor's view with every ROM in
 BASE = np.array([RAM, VIC, -1, COLOUR, -1, CIA, -1, -1])
 MASK = np.array([65535, 63, 0, 1023, 0, 15, 0, 0])
 
@@ -83,11 +84,15 @@ def capture(machine, frames=1, chargen=None, progress=None):
     """Advance a native machine and retain the last of *frames* complete rasters.
 
     Setup RAM stores reduce to the last store per physical byte at frame boundaries.
-    Register writes remain available across the entire run.
+    Register writes remain available across the entire run. *chargen* replaces the
+    machine's own character ROM.
     """
     if frames < 1:
         raise ValueError("frames must be positive")
-    if chargen is not None and len(chargen) != 4096:
+    if chargen is None:
+        # pylint: disable-next=protected-access
+        chargen = machine._monitor_read(0, memmap.CHARGEN_BASE, 4096, _ROM_BANK, False)
+    if len(chargen) != 4096:
         raise ValueError("character ROM must contain 4096 bytes")
     timing = memmap.video(machine.ntsc)
     frame, line, lc = machine.beam(machine.cycle)
@@ -96,7 +101,7 @@ def capture(machine, frames=1, chargen=None, progress=None):
     start = machine.cycle_of(final, 0, 0)
     memory = b"".join(
         map(bytes, (machine.ram, machine.vic.regs, machine.colour, machine.cia2.regs))
-    ) + (bytes(4096) if chargen is None else bytes(chargen))
+    ) + bytes(chargen)
     history = []
     seen = np.zeros(SIZE, dtype=bool)
     setup = np.zeros(SIZE, dtype=smc.WRITE_FIELDS)
