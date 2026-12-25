@@ -152,9 +152,12 @@ class PyNativeSid:
         return len(self._chip.queue) if self._chip is not None else 0
 
     def bus_at(self, cycle: int) -> Tuple[int, int]:
-        """The bus value and its time to live at ``cycle``: ``(0, 0)`` once decayed."""
+        """The bus value and its time to live at ``cycle``: ``(0, 0)`` once decayed. A
+        value whose time a read halved to 0 stays."""
+        if not self._ttl:
+            return self._bus, 0
         ttl = self._ttl - (cycle - self._clock)
-        return (self._bus, ttl) if self._ttl and ttl > 0 else (0, 0)
+        return (self._bus, ttl) if ttl > 0 else (0, 0)
 
     def state_bytes(self, cycle: int) -> bytes:
         """The model, bus value and time to live at ``cycle``, as ``NativeSid`` gives them.

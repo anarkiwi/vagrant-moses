@@ -1020,8 +1020,9 @@ impl C64 {
         s.seed.put(out);
         self.seen.put(out);
         self.entered.put(out);
+        let now = s.sched.time(PHI1);
         for st in self.sid_states() {
-            st.save(out);
+            st.save(now, out);
         }
     }
 

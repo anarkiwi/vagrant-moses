@@ -19,6 +19,7 @@ from vagrant_moses.kernal import (
     KernalHostError,
 )
 from vagrant_moses.machine import Machine
+from vagrant_moses.monitor import EmuMon
 from vagrant_moses.program import Program, R
 
 pytest.importorskip("jennings")
@@ -157,3 +158,36 @@ def test_long_text_is_typed_through_the_keyboard(real):
     assert len(m.inputs) == 2 * len(text) + 4
     o = _until_marked(m, 7, end - m.cycle + 2_000_000)
     assert o.reached and m.ram[MARK] == 7 and len(m.inputs) <= 1
+
+
+def test_call_registers_cover_the_jump_table():
+    calls = kernal.CALL_REGISTERS
+    assert list(calls) == list(kernal.JUMP_TABLE.values())
+    assert calls[0xFFD2] == (frozenset("A"), frozenset("A"))
+    assert all(r <= set("AXY") for call in calls.values() for r in call)
+
+
+@pytest.mark.roms
+def test_the_rom_keeps_the_registers_a_call_does_not_write(real):
+    """Each routine but TKSA, which waits for a talker, with RETURN typed, no file open
+    and no device on the bus. An error return of CHKIN or CHKOUT also changes Y
+    (``docs/c64.md``, KERNAL I/O). Carry set has VECTOR, MEMTOP, MEMBOT and PLOT read out,
+    and no IRQ goes through the vectors RAMTAS clears."""
+    booted = kernal.boot(Machine(roms=real, backend="native"))
+    kernal.type(booted, "\r")
+    beyond = {}
+    for name, addr in kernal.JUMP_TABLE.items():
+        if name == "TKSA":
+            continue
+        changed = set()
+        for value in (0x5A, 0xC3):
+            m = booted.clone()
+            call = b"\x78\x38\x20" + addr.to_bytes(2, "little")  # SEI, SEC, JSR
+            m.ram[MARK : MARK + 5] = call
+            m.mpu.a = m.mpu.x = m.mpu.y = value
+            m.mpu.pc = MARK
+            EmuMon(m).run_until_pc(MARK + 5, 10)
+            changed |= {r for r in "AXY" if getattr(m.mpu, r.lower()) != value}
+        if extra := changed - kernal.CALL_REGISTERS[addr].writes:
+            beyond[name] = extra
+    assert beyond == {"CHKIN": {"Y"}, "CHKOUT": {"Y"}}

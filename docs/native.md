@@ -72,6 +72,10 @@ SID's traffic out of Python. Without `on_read` its chip is native: libresidfp, c
 - With `on_read`, a read of `$19-$1C` calls `on_read(cycle, reg)` with the GIL re-acquired, after the events
   buffered so far. The callback drains the log into its chip, clocks it to `cycle` and
   returns the byte; the byte also drives the bus value.
+- A monitor read without side effects (`EmuMon.mem_get`, `MEM_GET`) returns what a read
+  would at that cycle. It clocks the native chip up to the machine's cycle, as `digest`
+  does, so `pending` falls to 0; later reads, digests, saved states and clones are the
+  same as without it.
 - Any other read (`$00-$18`, `$1D-$1F`) is the bus value, with no Python call. The rule is
   libresidfp's (`SID.cpp`, `SID.h`): a write or a readable-register read sets the value and
   a time to live of `0x1D00` cycles (6581) or `0xA2000` (8580); reading any other register
@@ -415,7 +419,8 @@ without stopping. The ring retains the latest `limit` accesses (default 4096).
 the previous drain. Losses include evictions and transfers with no timing slot
 if a host edits the opcode after decode. `take=False` leaves both intact. Re-arming starts afresh.
 If armed partway through an instruction, capture starts at the next fetch.
-`access_armed` reports whether capture is on. A clone starts disarmed.
+`access_armed` reports whether capture is on and `access_limit` the ring's size, 0 when
+it is off. A clone starts disarmed.
 
 `machine.ACCESS_DTYPE` gives the packed fields. `cycle` is the absolute transfer
 cycle. `start` is the instruction fetch cycle, matching `history_array()["cycle"]`.
@@ -594,9 +599,10 @@ bytes beyond the instruction. The first instruction of a handler carries
 sequence has no opcode of its own. A stopped instruction enters the ring
 once it runs, so an instruction parked at a breakpoint appears on resume.
 
-`m.history(take=True)` drains the ring. `m.history_armed` reports whether it
-is recording. `m.history_disarm()` clears it and stops recording. Like drive
-history, it is excluded from the digest and a clone starts disarmed.
+`m.history(take=True)` drains the ring. `m.history_armed` reports whether it is
+recording and `m.history_limit` the ring's size, 0 when it is not. `m.history_disarm()`
+clears it and stops recording. Like drive history, it is excluded from the digest and a
+clone starts disarmed.
 
 `m.history_array(take=True)` drains the same ring into a read-only NumPy
 array in execution order. Use `take=False` to retain the records. The

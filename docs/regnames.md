@@ -38,6 +38,21 @@ lookup(0xD800)   # None
 the group item (voice) or `None`, and `canonical` the unmirrored address; `None` when
 `addr` is not a named register. `device_names(device)` lists every name a device defines.
 
+`describe(addr, value)` says in words what writing the byte `value` to C64 register
+`addr` sets, mirrors resolved. It covers the CPU port `$0001` (as if every bit were an
+output), `VIC_SCROLY`, `VIC_SPENA`, `VIC_SCROLX`, `VIC_VMCSB`, `VIC_VICIRQ`, `VIC_IRQMSK`,
+`SID_V_CTRL`, `SID_MODE_VOL` and both CIAs' `ICR`, `CRA` and `CRB`; any other address is
+`None`. `VIC_VICIRQ` is worded as the mask with the same bits, though writing it
+acknowledges those sources.
+
+```python
+from vagrant_moses.regnames import describe
+
+describe(0xD011, 0x1B)   # 'ECM off, text, DEN, 25 rows, yscroll=3'
+describe(0xD5E4, 0x21)   # 'SAW GATE'
+describe(0xD020, 0)      # None
+```
+
 ## Disk drives
 
 `DRIVES` maps `"1541"`, `"1571"`, `"1581"` to each drive's devices, in the drive's own

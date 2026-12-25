@@ -14,7 +14,7 @@ use crate::profile::Profiler;
 use crate::reu::{Port, Reu};
 use crate::sched::{Sched, E_BADLINE, E_CLEAR_INT, E_EDGE, E_VIC, PHI1};
 use crate::seg::{Segs, END_IO};
-use crate::sid::SidShared;
+use crate::sid::{SidShared, OSC3};
 use crate::smc::Recorder;
 use crate::tape::{Tape, SENSE};
 use crate::trace::Tracer;
@@ -183,11 +183,22 @@ impl Sys {
         match Self::sid(&self.sids, addr) {
             Some(SidDev::Logged(state, _)) => {
                 // SAFETY: serialised by the machine's run claim.
-                let mut copy = unsafe { state.state() }.fork();
-                copy.peek(self.sched.time(PHI1), (addr & 31) as u8)
+                unsafe { state.state() }
+                    .inspect(self.sched.time(PHI1), (addr & 31) as u8)
                     .unwrap_or(0xFF)
             }
             _ => 0xFF,
+        }
+    }
+
+    /// Clock every native SID chip up to the current cycle; reads and saved states do not
+    /// depend on when a chip is clocked.
+    pub fn clock_sids(&self) {
+        for (_, dev) in &self.sids {
+            if let SidDev::Logged(state, _) = dev {
+                // SAFETY: serialised by the machine's run claim.
+                unsafe { state.state() }.inspect(self.sched.time(PHI1), OSC3);
+            }
         }
     }
 

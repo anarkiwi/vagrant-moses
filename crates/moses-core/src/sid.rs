@@ -12,6 +12,7 @@ use crate::residfp::Chip;
 use crate::wire::Wire;
 
 pub const REGS: usize = 32;
+pub const OSC3: u8 = 0x1B;
 const BUS_TTL_6581: i64 = 0x01d00;
 const BUS_TTL_8580: i64 = 0xa2000;
 
@@ -130,14 +131,25 @@ impl SidState {
         Some(self.bus)
     }
 
+    /// What [`Self::peek`] would return, without its effect on the bus value.
+    pub fn inspect(&mut self, cycle: i64, reg: u8) -> Option<u8> {
+        if readable(reg) {
+            return Some(self.chip.as_mut()?.inspect(cycle, reg));
+        }
+        Some(self.bus_at(cycle).0)
+    }
+
     pub fn is_8580(&self) -> bool {
         self.ttl_model == BUS_TTL_8580
     }
 
-    /// The bus value and its time to live at `cycle`: `(0, 0)` once it has decayed.
+    /// The bus value and its time to live at `cycle`: `(0, 0)` once it has decayed. A value
+    /// whose time a read halved to 0 stays.
     pub fn bus_at(&self, cycle: i64) -> (u8, i64) {
         let ttl = self.ttl - (cycle - self.clock);
-        if self.ttl == 0 || ttl <= 0 {
+        if self.ttl == 0 {
+            (self.bus, 0)
+        } else if ttl <= 0 {
             (0, 0)
         } else {
             (self.bus, ttl)
@@ -186,14 +198,14 @@ impl SidState {
     }
 
     /// The bus value, its time to live and clock, the last value of each register and the
-    /// chip, as bytes (the write logs are not kept).
-    pub fn save(&mut self, out: &mut Vec<u8>) {
+    /// chip at `cycle`, as bytes (the write logs are not kept).
+    pub fn save(&mut self, cycle: i64, out: &mut Vec<u8>) {
         self.bus.put(out);
         self.ttl.put(out);
         self.clock.put(out);
         self.last.put(out);
         if let Some(chip) = self.chip.as_mut() {
-            chip.save(out);
+            chip.save(cycle, out);
         }
     }
 
@@ -259,6 +271,32 @@ mod tests {
         assert_eq!(s.ttl, BUS_TTL_6581 / 2 - 1);
         assert_eq!(s.peek(10 + BUS_TTL_6581 / 2, 0x1D), Some(0));
         assert_eq!(s.peek(20_000, 4), Some(0));
+    }
+
+    #[test]
+    fn inspecting_reads_the_bus_without_ageing_it() {
+        for (is_8580, at) in [(false, 1), (false, 0x1CFF), (false, 0x1D00), (true, 0x1D00)] {
+            let mut s = SidState::with_chip(is_8580);
+            s.write(10, 3, 0xAB);
+            for reg in 0..REGS as u8 {
+                assert_eq!(s.inspect(10 + at, reg), s.fork().peek(10 + at, reg));
+            }
+            assert_eq!((s.ttl, s.clock), (s.ttl_model, 10));
+        }
+        assert_eq!(SidState::new(false).inspect(0, 0x1B), None);
+    }
+
+    #[test]
+    fn a_value_halved_to_no_time_stays() {
+        let mut s = SidState::new(false);
+        s.write(0, 3, 0xAB);
+        let mut t = 0;
+        while s.ttl != 0 {
+            t += s.ttl - 1;
+            s.peek(t, 0);
+        }
+        assert_eq!(s.bus_at(t + 9), (0xAB, 0));
+        assert_eq!(s.inspect(t + 9, 0), s.peek(t + 9, 0));
     }
 
     #[test]

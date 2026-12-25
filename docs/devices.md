@@ -418,6 +418,16 @@ bank, `cart_ram` with bank zero, or `ram`, `port`, `basic`, `kernal`, `chargen`,
 `io` or `open` with bank `None`. The PLA selects I/O as a window. Decoding the
 device at I/O1 or I/O2 also needs the cartridge hardware type.
 
+`cartridge.chips_at(addr, mapping)` is the same lookup over arrays on a native build:
+the uint8 index in `machine.ACCESS_CHIPS` of the chip each read reaches, for the `pc` or
+`addr` and `mapping` columns of recorded rows. As in the `chip` column of
+`Machine.access_array`, the I/O window resolves to its device and cartridge RAM is `roml`.
+
+```python
+rows = m.history_array()
+from_ram = cartridge.chips_at(rows["pc"], rows["mapping"]) == ACCESS_CHIPS.index("ram")
+```
+
 The CPU read tables are in [The C64 PLA Dissected, Appendix A](https://skoe.de/docs/c64-dissected/pla/c64_pla_dissected_a4ss.pdf#page=58).
 
 On the native machine (the Python machine raises `NotImplementedError`):

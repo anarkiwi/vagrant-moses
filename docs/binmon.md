@@ -101,6 +101,48 @@ from the initial state through the monitor to preserve the timeout boundary.
 `wait_for_checkpoints`. It counts marker arrivals to bound the wait and calls
 registered `driver.watch[(operation, address)]` callbacks while stopped.
 
+### Clock
+
+A driver that takes its time from `vice_driver.clock.clock_of(monitor)` gets
+`monitor.clock`, a `MachineClock(monitor, rate=1)`: `monotonic()` is the machine's cycle in
+seconds of its own PAL or NTSC clock, and `sleep(s)` runs the machine for at least `s`
+seconds, on to the next instruction boundary, so results depend only on the inputs. With
+`rate=5` the machine runs five seconds for each the driver waits. Wait timeouts stay in
+emulated PAL seconds. Assign `monitor.clock` to use another clock.
+
+```python
+from vagrant_moses.monitor import EmuMon, MachineClock
+
+def drain(machine):
+    record(machine.history_array())
+
+monitor = EmuMon(machine)
+monitor.clock = MachineClock(monitor, rate=5)
+monitor.on_run = drain
+monitor.clock.sleep(0.5)
+twin = monitor.clone()
+```
+
+`monitor.run_cycles(count)` is a sleep counted in cycles. Both follow the rules of waits:
+
+- A checkpoint test owed by a step is done first, and the last boundary's test is done
+  before returning, so silent checkpoints count every arrival once.
+- A stop checkpoint ends the sleep before its instruction executes and raises
+  `BinmonError`, as it ends a wait for something else. The next sleep or wait goes on
+  from there. Disable stop checkpoints that a sleep should pass.
+- A held tap is released on the cycle it expires.
+- A CPU jam raises `BinmonError`.
+
+`monitor.on_run`, when set, is called with the machine after every run the monitor makes,
+in sleeps, waits and steps, including one that ends in an exception. Runs are then cut to
+what the armed C64 history and access rings can hold (`history_limit`, `access_limit`),
+so a callback that drains them misses nothing. Drive histories are not counted. Waits
+keep their exact budget and may cut an instruction: its accesses can then arrive in two
+batches with overlapping cycles. Driver programs are interpreted while `on_run` is set.
+
+A clone has its own `MachineClock` at the same rate and shares `on_run`, which receives
+the clone's machine. Another assigned clock is shared as it is.
+
 ## Tracker automation
 
 Both monitor front ends implement KEYMATRIX_SET, KEYMATRIX_TAP,
@@ -109,7 +151,7 @@ matrix keys. In observed mode the first matching CIA1 read releases the
 chord. The scan mask follows asid-vice's CIA1 hooks. Fixed mode holds for
 the requested video frames. Both modes report total and matching reads.
 Use explicit mode 1 for fixed holds. RESTORE is available through
-KEYMATRIX_SET. The direct monitor advances only on steps and waits.
+KEYMATRIX_SET. The direct monitor advances only on steps, waits and its clock's sleeps.
 Use the binary monitor with BinMon auto-resume for applications that rely
 on execution between commands. Set `EmuMon(machine, history=0)` to leave
 instruction recording under caller control.

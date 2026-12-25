@@ -200,3 +200,47 @@ def test_symbols():
     assert set(regnames.symbols("1581")) == {
         "CIA_" + n for n in regnames.CIA_NAMES.split()
     } | {"WD_" + n for n in regnames.WD1770_NAMES.split()}
+
+
+@pytest.mark.parametrize(
+    "addr,value,text",
+    [
+        (0x0001, 0x37, "BASIC in, KERNAL in, I/O , cas motor off"),
+        (0x0001, 0x00, "BASIC out, KERNAL out, char ROM"),
+        (0xD011, 0x9B, "RST8, ECM off, text, DEN, 25 rows, yscroll=3"),
+        (0xD056, 0x37, "RES, MCM, 38 cols, xscroll=7"),
+        (0xD015, 0x81, "sprites on: 0/7"),
+        (0xD015, 0x00, "sprites on: none"),
+        (0xD018, 0x17, "matrix=$0400, char=$1800"),
+        (0xD01A, 0x05, "enable raster/sprite-sprite coll"),
+        (0xD019, 0xF0, "enable none"),
+        (0xD412, 0x59, "TRI+PUL GATE TEST"),
+        (0xD5E4, 0x06, "wave off SYNC RING"),
+        (0xD418, 0x9F, "vol=15, LP, V3 mute"),
+        (0xDC0D, 0x7F, "disable TA/TB/TOD/SP/FLAG"),
+        (0xDDFD, 0x80, "enable (no sources)"),
+        (0xDC0E, 0x91, "start TA, continuous, force load, count φ2, TOD 50Hz"),
+        (
+            0xDD1F,
+            0xEA,
+            "stop TB, PB7 out, one-shot, count TA underflow & CNT, TOD-alarm-set mode",
+        ),
+    ],
+)
+def test_describe(addr, value, text):
+    assert regnames.describe(addr, value) == text
+
+
+def test_describe_only_what_has_a_description():
+    """Every value of a described register has a text, wherever it is mirrored."""
+    described = {a for a in range(0x10000) if regnames.describe(a, 0) is not None}
+    names = {lookup(a).name for a in described - {memmap.CPU_PORT}}
+    assert len(names) == 14 and "VIC_EXTCOL" not in names
+    for addr in described - {memmap.CPU_PORT}:
+        assert lookup(addr).canonical in described
+        assert regnames.describe(addr, 0xA5) == regnames.describe(
+            lookup(addr).canonical, 0xA5
+        )
+    for name in names:
+        addr = next(a for a in described if a > 1 and lookup(a).name == name)
+        assert all(regnames.describe(addr, value) for value in range(256))

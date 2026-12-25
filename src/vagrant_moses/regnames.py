@@ -204,3 +204,129 @@ def symbols(drive: str | None = None) -> dict[str, int]:
                     f"{f}{k}": g.base + k * g.stride + i for i, f in enumerate(g.fields)
                 }
     return out
+
+
+def _choices(names: str, sep: str, none: str = "", prefix: str = "") -> tuple[str, ...]:
+    """The text of every value of a field of flags ``names``, bit 0 first."""
+    flags = names.split(",")
+    return tuple(
+        prefix + (sep.join(n for i, n in enumerate(flags) if v >> i & 1) or none)
+        for v in range(1 << len(flags))
+    )
+
+
+def _numbers(text: str, count: int, scale: int = 1) -> tuple[str, ...]:
+    """``text`` formatted with each multiple of ``scale`` a field can hold."""
+    return tuple(text.format(n * scale) for n in range(count))
+
+
+class _Text(NamedTuple):
+    """How to say a register's value: the text of each field ``(mask, texts)``, indexed
+    by the field's bits, joined by ``sep``; an empty text is left out."""
+
+    fields: tuple[tuple[int, tuple[str, ...]], ...]
+    sep: str = ", "
+
+
+_VIC_IRQS = "raster,sprite-bg coll,sprite-sprite coll,light pen"
+_TIMER_B = ("count φ2", "count CNT", "count TA underflow", "count TA underflow & CNT")
+_RUN_MODE = (0x08, ("continuous", "one-shot"))
+_FORCE_LOAD = (0x10, ("", "force load"))
+_VIC_IRQ = _Text(((0x0F, _choices(_VIC_IRQS, "/", "none", "enable ")),))
+_CIA_TEXTS = {
+    "ICR": _Text(
+        (
+            (0x80, ("disable", "enable")),
+            (0x1F, _choices("TA,TB,TOD,SP,FLAG", "/", "(no sources)")),
+        ),
+        " ",
+    ),
+    "CRA": _Text(
+        (
+            (0x01, ("stop TA", "start TA")),
+            (0x02, ("", "PB6 out")),
+            _RUN_MODE,
+            _FORCE_LOAD,
+            (0x20, _TIMER_B[:2]),
+            (0x40, ("", "SP out")),
+            (0x80, ("TOD 60Hz", "TOD 50Hz")),
+        )
+    ),
+    "CRB": _Text(
+        (
+            (0x01, ("stop TB", "start TB")),
+            (0x02, ("", "PB7 out")),
+            _RUN_MODE,
+            _FORCE_LOAD,
+            (0x60, _TIMER_B),
+            (0x80, ("", "TOD-alarm-set mode")),
+        )
+    ),
+}
+_CPU_PORT = _Text(
+    (
+        (mm.LORAM, ("BASIC out", "BASIC in")),
+        (mm.HIRAM, ("KERNAL out", "KERNAL in")),
+        (mm.CHAREN, ("char ROM", "I/O ")),
+        (0x20, ("", "cas motor off")),
+    )
+)
+_TEXTS = {
+    "VIC_SCROLY": _Text(
+        (
+            (0x80, ("", "RST8")),
+            (0x40, ("ECM off", "ECM")),
+            (0x20, ("text", "BMM")),
+            (0x10, ("blank", "DEN")),
+            (0x08, ("24 rows", "25 rows")),
+            (0x07, _numbers("yscroll={}", 8)),
+        )
+    ),
+    "VIC_SPENA": _Text(
+        ((0xFF, _choices("0,1,2,3,4,5,6,7", "/", "none", "sprites on: ")),)
+    ),
+    "VIC_SCROLX": _Text(
+        (
+            (0x20, ("", "RES")),
+            (0x10, ("MCM off", "MCM")),
+            (0x08, ("38 cols", "40 cols")),
+            (0x07, _numbers("xscroll={}", 8)),
+        )
+    ),
+    "VIC_VMCSB": _Text(
+        (
+            (0xF0, _numbers("matrix=${:04X}", 16, 0x400)),
+            (0x0E, _numbers("char=${:04X}", 8, 0x800)),
+        )
+    ),
+    "VIC_VICIRQ": _VIC_IRQ,
+    "VIC_IRQMSK": _VIC_IRQ,
+    "SID_V_CTRL": _Text(
+        (
+            (0xF0, _choices("TRI,SAW,PUL,NOI", "+", "wave off")),
+            (0x0F, _choices("GATE,SYNC,RING,TEST", " ")),
+        ),
+        " ",
+    ),
+    "SID_MODE_VOL": _Text(
+        ((0x0F, _numbers("vol={}", 16)), (0xF0, _choices("LP,BP,HP,V3 mute", ", ")))
+    ),
+} | {f"{cia}_{r}": text for cia in ("CIA1", "CIA2") for r, text in _CIA_TEXTS.items()}
+
+
+def describe(addr: int, value: int) -> str | None:
+    """What writing the byte ``value`` to C64 register ``addr`` sets, in words, mirrors
+    resolved; None for a register without a description.
+
+    ``describe(0xD5E4, 0x21)`` is ``"SAW GATE"``. ``$0001`` is the CPU port, as if the
+    data direction register made every bit an output.
+    """
+    if addr == mm.CPU_PORT:
+        text = _CPU_PORT
+    else:
+        reg = lookup(addr)
+        text = _TEXTS.get(reg.name) if reg else None
+    if text is None:
+        return None
+    said = (texts[(value & mask) // (mask & -mask)] for mask, texts in text.fields)
+    return text.sep.join(filter(None, said))

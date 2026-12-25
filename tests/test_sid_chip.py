@@ -11,7 +11,7 @@ import pytest
 from vagrant_moses import machine as vm
 from vagrant_moses.cpu import flat_mpu
 from vagrant_moses.machine import Machine
-from vagrant_moses.sid import PyNativeSid, ResidChip, sid_addresses, sid_at
+from vagrant_moses.sid import BUS_TTL, PyNativeSid, ResidChip, sid_addresses, sid_at
 
 from asm import assemble, place
 
@@ -277,3 +277,57 @@ def test_resid_chip_queue():
     assert chip.queue == [(3, 0x0F, 1)]
     chip.read(10, 0x1B)
     assert chip.queue == []
+
+
+@native
+@pytest.mark.parametrize("model", MODELS)
+def test_a_monitor_peek_has_no_effect(model):
+    """A machine peeked at every stop and one never peeked keep every saved form of
+    their state, their clones and their reads alike; a peek is what a read would give.
+    """
+
+    def machine():
+        m = Machine(sids={0xD400: vm.NativeSid(model)})
+        place(m.ram, _PROGRAM.replace("LDX #$00", "again: LDX #$00"), 0x1000)
+        m.reset(0x1000)
+        return m
+
+    def peek(m):
+        return m._monitor_read(0, 0xD000, 0x1000, 3, False)
+
+    rng = random.Random(1)
+    peeked, plain = machine(), machine()
+    for _ in range(40):
+        cycle = peeked.cycle + rng.choice((1, 2, 3, 50, 900, 0x1D00, 70_000))
+        for m in (peeked, plain):
+            m.run(cycle)
+        page = peek(peeked)
+        assert peek(peeked) == page
+        for reg in (*range(32), 0x3FB):
+            assert page[0x400 + reg] == plain.clone().io_read(0xD400 + reg)
+        fork = peeked.clone()
+        lazy = plain.clone()
+        assert fork.state_bytes() == peeked.state_bytes() == lazy.state_bytes()
+        assert peeked.canonical_state() == plain.clone().canonical_state()
+        assert peek(plain.restored(peeked.state_bytes())) == page
+        fork.run(cycle + 5000)
+        twin = plain.clone()
+        twin.run(cycle + 5000)
+        assert fork.digest() == twin.digest()
+        if rng.random() < 0.3:
+            reg = rng.choice((0x1B, 0x1C, 0x05))
+            assert peeked.io_read(0xD400 + reg) == plain.io_read(0xD400 + reg)
+        reg, value = rng.randrange(25), rng.randrange(256)
+        for m in (peeked, plain):
+            m.io_write(0xD400 + reg, value)
+    assert peeked.ram[0x2000:0x2400] == plain.ram[0x2000:0x2400]
+    assert peeked.digest() == plain.digest()
+
+
+def test_a_bus_value_halved_to_no_time_stays(sid_cls):
+    sid = sid_cls("6581", print)
+    sid.write(0, 0, 0xAB)
+    last = BUS_TTL["6581"] - 1
+    assert sid.read(last, 0) == 0xAB
+    assert sid.state_bytes(last + 9) == bytes((0, 0xAB)) + bytes(8)
+    assert sid.read(last + 9, 0) == 0xAB

@@ -120,6 +120,10 @@ uint8_t moses_sid_read(void *p, int reg) {
   return static_cast<reSIDfp::SID *>(p)->read(reg & 0x1f);
 }
 
+uint8_t moses_sid_peek(void *p, int reg) {
+  return static_cast<const reSIDfp::SID *>(p)->peek(reg & 0x1f);
+}
+
 void moses_sid_clock(void *p, uint32_t cycles) {
   static_cast<reSIDfp::SID *>(p)->clockSilent(cycles);
 }
