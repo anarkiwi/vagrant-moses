@@ -29,6 +29,7 @@ from vagrant_moses.images import (
     read_g64,
     read_nib,
     revolution_bytes,
+    sniff,
     write_d64,
     write_d71,
     write_d81,
@@ -291,6 +292,21 @@ def test_bcl_known_vector_and_roundtrip():
     for bad in (b"\1\1", b"\1\1\x84", b"\1x\1\4\x09"):
         with pytest.raises(ValueError):
             lz_decompress(bad)
+
+
+def test_bcl_prefix():
+    packed = lz_compress(_BCL_PLAIN)
+    for size in range(len(_BCL_PLAIN) + 2):
+        assert lz_decompress(packed, size).tobytes() == _BCL_PLAIN[:size]
+
+
+def test_sniff_decodes_only_the_signature():
+    terabyte = b"\1x\1" + b"\xa0\x80\x80\x80\x80\x00" + b"\1"
+    assert len(lz_decompress(terabyte, 100)) == 100
+    with pytest.raises(ValueError, match="unrecognised"):
+        sniff(terabyte)
+    packed = write_nbz(Nib([NibEntry(2, 3, np.zeros(NIB_TRACK, np.uint8))]))
+    assert sniff(packed) == "nbz"
 
 
 def test_nbz_roundtrip():
