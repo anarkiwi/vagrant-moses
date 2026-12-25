@@ -2,22 +2,33 @@
 """A vagrant-moses C64 behind the BinMon surface the live driver uses.
 
 Waits are cycle budgets (``timeout`` seconds of PAL time, by the clock's rate) that raise
-like an expired VICE wait. Checkpoints follow VICE's ``DO_INTERRUPT``: a step that ends at
-a boundary stops before that boundary's checkpoint test, which runs on the next resume. A
-monitor's ``clock`` runs the machine to pass time (:class:`MachineClock`).
+like an expired VICE wait. Checkpoints are the binary monitor's (``_checkpoints``) and
+follow VICE's ``DO_INTERRUPT``: a step that ends at a boundary stops before that boundary's
+execution test, which runs on the next resume. A monitor's ``clock`` runs the machine to
+pass time (:class:`MachineClock`).
 """
 
 import contextlib
 import copy
 import dataclasses
 import math
+import struct
 
 from . import _monitor_memory
+from ._checkpoints import INFO, Checkpoints
 from ._monitor_io import MonitorIO
 from .drive import motor_on
 from .runlog import RunLog
 from vagrant_moses import memmap as vmm
-from vice_driver.binmon import CHECK_EXEC, BinMon, BinmonError, Checkpoint, HISTORY_MAX
+from vice_driver.binmon import (
+    CHECK_EXEC,
+    HISTORY_MAX,
+    OPCODE,
+    BinMon,
+    BinmonError,
+    BinmonTimeout,
+    Checkpoint,
+)
 
 PAL_FRAME_CYCLES = vmm.PAL.cycles_per_frame
 _LONGEST = 8  # cycles of the longest 6510 instruction
@@ -48,8 +59,18 @@ class MachineClock:
         self.monitor.run_cycles(max(1, math.ceil(seconds * self._hz())))
 
 
-class EmuMon(MonitorIO):
-    """BinMon over a vagrant-moses ``Machine``, whose trap it owns.
+@contextlib.contextmanager
+def _refusing():
+    """Raise what the binary monitor answers with an error as a BinMon does."""
+    try:
+        yield
+    except (ValueError, LookupError, struct.error) as error:
+        raise BinmonError(f"refused: {error!r}") from error
+
+
+class EmuMon(MonitorIO):  # pylint: disable=too-many-public-methods
+    """A ``vice_driver.monitor.Monitor`` over a vagrant-moses ``Machine``, whose trap
+    it owns.
 
     ``clock`` is a :class:`MachineClock` until another is assigned. ``on_run``, when set,
     is called with the machine after each run the monitor makes, and runs are then short
@@ -65,9 +86,8 @@ class EmuMon(MonitorIO):
         if machine.reset_pending:
             machine.run(machine.cycle + 1, boundary=True)
         self.auto_resume = False
-        self._cps = {}
-        self._at = {}  # pc -> enabled checkpoints there
-        self._run_cp = {}  # run_until_pc's stop checkpoint per target
+        self.points = Checkpoints(machine)
+        self._stops = {}  # stop_checkpoint's cache
         self._steps = 0
         self._owed = False  # a step stopped here before this boundary's test
         self._parked = True  # stopped at a decode, by a step or a checkpoint
@@ -87,7 +107,6 @@ class EmuMon(MonitorIO):
         for name, value in vars(self).items():
             if isinstance(value, dict):  # checkpoint caches callers keep here too
                 setattr(twin, name, dict(value))
-        twin._cps = {n: dataclasses.replace(cp) for n, cp in self._cps.items()}
         twin._hits = set(self._hits)
         if isinstance(self.clock, MachineClock):
             twin.clock = dataclasses.replace(self.clock, monitor=twin)
@@ -99,9 +118,12 @@ class EmuMon(MonitorIO):
 
     def adopt(self, machine):
         """Run on ``machine`` from here (a clone of this one's), under this trap and
-        recording as before."""
+        recording as before. The machine left keeps no checkpoint."""
+        left = self.points
         self._own(machine)
         self._watch()
+        if left is not self.points:
+            left.close()
 
     def _own(self, machine):
         """Take ``machine``, arming the C64 rings the last one had and it has not."""
@@ -114,6 +136,8 @@ class EmuMon(MonitorIO):
             machine.access_arm(access)
         machine.clear_events()
         machine.set_trap(self._trap, set())
+        if self.points.machine is not machine:
+            self.points = self.points.moved(machine)
 
     def execution_state(self):
         """Hashable monitor state for a machine snapshot with fixed checkpoints."""
@@ -126,9 +150,10 @@ class EmuMon(MonitorIO):
             self._tap is None
             and self.on_run is None
             and all(
-                cp.start == cp.end == self.marker and not cp.stop_when_hit
-                for cp in self._cps.values()
-                if cp.enabled
+                (p.lo, p.hi, p.op, p.space) == (self.marker, self.marker, CHECK_EXEC, 0)
+                and not (p.stop or p.temporary or p.condition)
+                for p in self.points.points.values()
+                if p.enabled
             )
         )
 
@@ -141,9 +166,9 @@ class EmuMon(MonitorIO):
         """Account a native driver program: ``frames`` marker arrivals counted, and
         (unless ``owed`` is None, no run op) parked owing the test when a step ended it.
         """
-        for cp in self._cps.values():
-            if cp.enabled:
-                cp.hit_count += frames
+        for point in self.points.points.values():
+            if point.enabled:
+                point.hits += frames
         if owed is not None:
             self._owed, self._parked = owed, True
 
@@ -174,23 +199,13 @@ class EmuMon(MonitorIO):
                 self._owed = True
                 self._watch()
                 m.stop = True
-                return False
-        self._test(m.mpu.pc)
         return False
 
-    def _test(self, pc):
-        for cp in self._at.get(pc, ()):
-            cp.hit_count += 1
-            if cp.stop_when_hit:
-                self._hits.add(cp.checknum)
-                self.m.stop = True
-
     def _watch(self):
-        self._at = {}
-        for cp in self._cps.values():
-            for pc in range(cp.start, cp.end + 1) if cp.enabled else ():
-                self._at.setdefault(pc, []).append(cp)
-        self.m.watch = self.m.WATCH_ALL if self._steps else frozenset(self._at)
+        self.m.watch = self.m.WATCH_ALL if self._steps else frozenset()
+
+    def _take(self, hits):
+        self._hits.update(point.number for point, _ in hits or () if point.stop)
 
     def _now(self):
         """VICE's clock at this stop: the boundary before the decode cycle."""
@@ -212,7 +227,8 @@ class EmuMon(MonitorIO):
         self._hits = set()
         if self._owed:
             self._owed = False
-            self._test(self.m.mpu.pc)
+            self.m.drop_hits(hits=False)
+            self._take(self.points.arrive(self.m.mpu.pc))
             if self._hits:
                 return True
         self._parked = False
@@ -222,6 +238,9 @@ class EmuMon(MonitorIO):
             # A held tap is released on its own cycle, wherever the CPU stands.
             whole = boundary and (self._tap is None or self._tap[0] > to)
             self._run_to(to, boundary=whole)
+            stop = self.m.last_stop
+            if stop and (stop.reason, stop.unit, self._owed) != ("break", None, True):
+                self._take(self.points.hit(stop))
             stopped = bool(self._hits or self._owed)
             self._parked = stopped or whole
             if self.on_run is not None:
@@ -237,8 +256,12 @@ class EmuMon(MonitorIO):
         """Run until a step ends or a stop checkpoint hits; returns the hits. A spent
         budget raises, leaving the machine where it stood."""
         if not self._run(budget):
-            raise BinmonError(f"wait timed out after {budget} cycles")
+            raise BinmonTimeout(f"wait timed out after {budget} cycles")
         return self._hits
+
+    def _budget(self, timeout):
+        rate = self.clock.rate if isinstance(self.clock, MachineClock) else 1
+        return cycles(timeout * rate)
 
     # ---- execution -----------------------------------------------------------
     def run_cycles(self, count):
@@ -267,7 +290,7 @@ class EmuMon(MonitorIO):
             lambda: not motor_on(self.m, unit), timeout, f"drive {unit} motor off"
         )
 
-    held = BinMon.pressed
+    pressed = held = BinMon.pressed
 
     def record(self, writers=False):
         """The :class:`~vagrant_moses.runlog.RunLog` of what runs from here, set as
@@ -279,41 +302,62 @@ class EmuMon(MonitorIO):
         return self.on_run
 
     def advance_instructions(self, count=1, step_over_subroutines=False):
+        """Execute ``count`` instructions, from a pc the host moved too; BinmonError
+        when a stop checkpoint ends the step, whose remaining instructions are dropped.
+        """
         if step_over_subroutines:
             raise NotImplementedError("step over subroutines")
-        self._steps = count
+        self._steps = count + self.m.moved()  # a moved pc is decoded again first
         self._watch()
-        self._resume(PAL_FRAME_CYCLES * count)
-
-    def run_until_pc(self, target, timeout, condition=None):
-        if condition is not None:
-            raise NotImplementedError("conditional run_until_pc")
-        if self.m.mpu.pc == target:
-            return
-        cp = self._run_cp.get(target)
-        if cp is None:
-            cp = self.checkpoint_set(target, stop_when_hit=True, enabled=False)
-            self._run_cp[target] = cp
-        self.checkpoint_toggle(cp.checknum, True)
         try:
-            self.wait_for_checkpoint(cp.checknum, timeout)
+            hits = self._resume(PAL_FRAME_CYCLES * count)
         finally:
-            self.checkpoint_toggle(cp.checknum, False)
+            self._steps = 0
+            self._watch()
+        if hits:
+            raise BinmonError(
+                f"advance_instructions: stopped by checkpoints {sorted(hits)}"
+            )
 
-    def wait_for_checkpoint(self, checknum, timeout):
+    def cycle(self, memspace=0):
+        """The CPU clock at the start of the memspace's last executed instruction, from
+        its CPU history; 0 while that is empty."""
+        records = self.cpuhistory_get(1, memspace) if self._history else ()
+        return records[-1].cycle if records else 0
+
+    def run_until(self, target, memspace=0, timeout=5.0):
+        """Run until the CPU of ``memspace`` is about to execute ``target``; whether it
+        is. False on any other stop, a JAM or a spent ``timeout``."""
+        cp = self.stop_checkpoint(target, memspace=memspace)
+        with self.enabled(cp):
+            try:
+                return cp.checknum in self._resume(self._budget(timeout))
+            except BinmonError:
+                return False
+
+    run_until_pc = BinMon.run_until_pc
+
+    def wait_for_checkpoint(self, checknum, timeout=5.0):
         self.wait_for_checkpoints((checknum,), timeout)
 
-    def wait_for_checkpoints(self, checknums, timeout):
-        """Resume until any of ``checknums`` hits; the ones that did."""
-        rate = self.clock.rate if isinstance(self.clock, MachineClock) else 1
-        hits = self._resume(cycles(timeout * rate)) & set(checknums)
+    def wait_for_checkpoints(self, checknums, timeout=5.0):
+        """Resume until any of ``checknums`` hits; the ones that did. BinmonTimeout
+        after ``timeout``, BinmonError at a stop that is none of them."""
+        wanted = set(checknums)
+        if not wanted:
+            raise ValueError("at least one checkpoint required")
+        hits = self._resume(self._budget(timeout)) & wanted
         if not hits:
             raise BinmonError(
-                f"checkpoints {sorted(checknums)} not hit: stopped elsewhere"
+                f"checkpoints {sorted(wanted)} not hit: stopped elsewhere"
             )
         return hits
 
     # ---- checkpoints ---------------------------------------------------------
+    @staticmethod
+    def _info(point):
+        return Checkpoint(*INFO.unpack(point.info()))
+
     def checkpoint_set(
         self,
         start,
@@ -325,23 +369,41 @@ class EmuMon(MonitorIO):
         memspace=0,
         silent=False,
     ):
-        del silent
-        if op != CHECK_EXEC or temporary or memspace:
-            raise NotImplementedError("only plain exec checkpoints")
-        num = len(self._cps) + 1
         end = start if end is None else end
-        self._cps[num] = Checkpoint(
-            num, False, start, end, stop_when_hit, enabled, op, False, 0, 0, False, 0
-        )
-        self._watch()
-        return self.checkpoint_get(num)
+        with _refusing():
+            return self._info(
+                self.points.add(
+                    start, end, stop_when_hit, enabled, op, temporary, memspace, silent
+                )
+            )
 
     def checkpoint_get(self, checknum):
-        return dataclasses.replace(self._cps[checknum])
+        with _refusing():
+            return self._info(self.points.get(checknum))
+
+    def checkpoint_list(self):
+        return [self._info(point) for point in self.points.points.values()]
 
     def checkpoint_toggle(self, checknum, enabled):
-        self._cps[checknum].enabled = bool(enabled)
-        self._watch()
+        with _refusing():
+            self.points.toggle(checknum, bool(enabled))
+
+    def checkpoint_delete(self, checknum):
+        with _refusing():
+            self.points.delete(checknum)
+        for key in [k for k, cp in self._stops.items() if cp.checknum == checknum]:
+            del self._stops[key]
+
+    def condition_set(self, checknum, expr):
+        """``checknum`` hits only where ``expr`` holds: one comparison of a register or
+        a memory byte, ``@($c000)`` or VICE's ``@cpu:($c000)``, with a number."""
+        with _refusing():
+            self.points.condition(
+                checknum, expr if isinstance(expr, bytes) else expr.encode("ascii")
+            )
+
+    stop_checkpoint = BinMon.stop_checkpoint
+    enabled = BinMon.enabled
 
     # ---- memory and registers --------------------------------------------------
     @staticmethod
@@ -372,6 +434,13 @@ class EmuMon(MonitorIO):
                 _monitor_memory.values(self.m, memspace),
             )
         )
+
+    def registers_set(self, regs, memspace=0):
+        """Set registers by VICE id, as ``BinMon.registers_set``."""
+        items = (struct.pack("<BBH", 3, i, v & 0xFFFF) for i, v in regs.items())
+        body = struct.pack("<BH", memspace, len(regs)) + b"".join(items)
+        with _refusing():
+            _monitor_memory.dispatch(self.m, OPCODE.REGISTERS_SET, body)
 
     def screen_get(self):
         return _monitor_memory.screen_packet(self.m)

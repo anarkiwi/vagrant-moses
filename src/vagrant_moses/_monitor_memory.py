@@ -4,6 +4,7 @@ from struct import Struct, error, pack, unpack_from
 
 import numpy as np
 from vice_driver import screen
+from vice_driver.binmon import OPCODE
 
 _BANKS = ((0, b"default"), (0, b"cpu"), (1, b"ram"), (2, b"rom"), (3, b"io"))
 _CPU = (b"A", b"X", b"Y", b"PC", b"SP", b"FL")
@@ -27,9 +28,9 @@ def _memory(machine, command, body):
     size = end - start + 1
     if size <= 0:
         raise ValueError
-    if len(body) != _MEM.size + (size if command == 2 else 0):
+    if len(body) != _MEM.size + (size if command == OPCODE.MEM_SET else 0):
         raise error
-    if command == 1:
+    if command == OPCODE.MEM_GET:
         data = machine.monitor_read(space, start, size, bank, bool(effects))
         return pack("<H", size & 65535) + data
     if space:
@@ -81,24 +82,24 @@ def _set(machine, space, body):
 
 def dispatch(machine, command: int, body: bytes) -> bytes:
     """Process MEM_GET/SET, BANKS_AVAILABLE and register commands."""
-    if command in (1, 2):
+    if command in (OPCODE.MEM_GET, OPCODE.MEM_SET):
         return _memory(machine, command, body)
-    if command == 0x82:
+    if command == OPCODE.BANKS_AVAILABLE:
         return pack("<H", len(_BANKS)) + b"".join(
             pack("<BHB", 3 + len(name), bank, len(name)) + name for bank, name in _BANKS
         )
-    if not body or (command != 0x32 and len(body) != 1):
+    if not body or (command != OPCODE.REGISTERS_SET and len(body) != 1):
         raise error
     space = body[0]
     _space(machine, space)
-    if command == 0x83:
+    if command == OPCODE.REGISTERS_AVAILABLE:
         names = _CPU if space else _MAIN
         return pack("<H", len(names)) + b"".join(
             bytes((3 + len(name), index, 16 if index in (3, 8, 9) else 8, len(name)))
             + name
             for index, name in enumerate(names)
         )
-    if command == 0x32:
+    if command == OPCODE.REGISTERS_SET:
         _set(machine, space, body)
     regs = values(machine, space)
     return pack("<H", len(regs)) + b"".join(

@@ -195,46 +195,28 @@ class Prog:
         return out
 
 
-@contextlib.contextmanager
-def _enabled(bm, checkpoints):
-    enabled = []
-    try:
-        for cp in checkpoints:
-            bm.checkpoint_toggle(cp, True)
-            enabled.append(cp)
-        yield
-    finally:
-        for cp in enabled:
-            bm.checkpoint_toggle(cp, False)
-
-
 class FrameClock:
     """Count arrivals at a program's once-per-frame instruction address."""
 
     def __init__(self, marker):
         self.FRAME_PC = marker
 
-    def _checkpoint(self, bm, stop):
-        cache = bm.__dict__.setdefault("_frame_checkpoints", {})
-        key = self.FRAME_PC, stop
-        if key not in cache:
-            with bm.halted():
-                cache[key] = bm.checkpoint_set(
-                    self.FRAME_PC, stop_when_hit=stop, silent=not stop, enabled=not stop
-                ).checknum
-        return cache[key]
+    def _counter(self, bm):
+        """The monitor's persistent silent hit counter on the marker, set on first use."""
+        at = (self.FRAME_PC, self.FRAME_PC, CHECK_EXEC, 0)
+        with bm.halted():
+            for cp in bm.checkpoint_list():
+                plain = not (cp.stop_when_hit or cp.temporary or cp.has_condition)
+                if plain and (cp.start, cp.end, cp.op, cp.memspace) == at:
+                    return cp
+            return bm.checkpoint_set(self.FRAME_PC, silent=True)
 
     def frame_checkpoint(self, bm):
-        """Persistent silent hit counter."""
-        return self._checkpoint(bm, False)
-
-    def stop_checkpoint(self, bm):
-        """Reusable stopping checkpoint, disabled between waits."""
-        return self._checkpoint(bm, True)
+        """checknum of the hit counter."""
+        return self._counter(bm).checknum
 
     def frames(self, bm):
-        with bm.halted():
-            return bm.checkpoint_get(self.frame_checkpoint(bm)).hit_count
+        return self._counter(bm).hit_count
 
     def run_frames(self, bm, n, timeout=6.0):
         """Step off the marker and wait for each subsequent arrival."""
@@ -243,11 +225,11 @@ class FrameClock:
             return 0
         with bm.halted():
             initial = self.frames(bm)
-            cp = self.stop_checkpoint(bm)
-            with _enabled(bm, [cp]):
+            cp = bm.stop_checkpoint(self.FRAME_PC)
+            with bm.enabled(cp):
                 for _ in range(n):
                     bm.advance_instructions(1)
-                    bm.wait_for_checkpoint(cp, timeout=timeout)
+                    bm.wait_for_checkpoint(cp.checknum, timeout=timeout)
             elapsed = self.frames(bm) - initial
         if elapsed < n:
             raise RuntimeError(
@@ -266,27 +248,17 @@ class Driver:
 
     def wait(self, bm, pc, seconds, stops=()):
         """One wait (``run_until_pc``) of at most ``seconds`` of EMULATED time, ending early
-        before any of ``stops``: on VICE counted in frames at the frame stop checkpoint, so
-        both backends bound it alike; the frame marker itself through that checkpoint.
+        before any of ``stops``. An ``EmuMon``'s timeout is that already, to the cycle a
+        native program's is; a VICE's is host time, so its wait is counted in frames.
         """
         if not isinstance(bm, EmuMon):
             self.wait_frames(bm, pc, -(-cycles(seconds) // PAL_FRAME_CYCLES), stops)
             return
-        if not stops and pc != self.clock.FRAME_PC:
-            bm.run_until_pc(pc, timeout=seconds)
-            return
         if bm.registers_get()[3] == pc:
             return
-        ends = {
-            (
-                self.clock.stop_checkpoint(bm)
-                if at == self.clock.FRAME_PC
-                else self.stop_checkpoint(bm, at)
-            )
-            for at in (pc, *stops)
-        }
-        with _enabled(bm, ends):
-            bm.wait_for_checkpoints(ends, seconds)
+        ends = {at: bm.stop_checkpoint(at) for at in (pc, *stops)}.values()
+        with bm.enabled(*ends):
+            bm.wait_for_checkpoints([cp.checknum for cp in ends], seconds)
 
     def wait_frames(self, bm, pc, limit, stops=()):
         """Resume VICE until it is about to execute ``pc`` or any of ``stops``, raising after
@@ -295,34 +267,28 @@ class Driver:
         :data:`BACKSTOP` host seconds."""
         if bm.registers_get()[3] == pc:
             return
-        marker = self.clock.stop_checkpoint(bm)
-        ends = {marker if pc == self.clock.FRAME_PC else self.stop_checkpoint(bm, pc)}
-        ends |= {self.stop_checkpoint(bm, at) for at in stops}
+        marker = bm.stop_checkpoint(self.clock.FRAME_PC)
+        ends = [bm.stop_checkpoint(at) for at in (pc, *stops)]
         watch = {
-            self.stop_checkpoint(bm, at, op): call
+            bm.stop_checkpoint(at, op=op).checknum: (
+                bm.stop_checkpoint(at, op=op),
+                call,
+            )
             for (op, at), call in self.watch.items()
         }
-        every = ends | {marker} | set(watch)
-        with _enabled(bm, every):
+        points = {cp.checknum: cp for cp in (marker, *ends)}
+        points.update((number, cp) for number, (cp, _) in watch.items())
+        with bm.enabled(*points.values()):
             frames = 0
             while frames < limit:
-                hits = bm.wait_for_checkpoints(every, BACKSTOP)
-                if hits & ends:
+                hits = bm.wait_for_checkpoints(points, BACKSTOP)
+                if hits.intersection(cp.checknum for cp in ends):
                     return
-                for cp in hits & watch.keys():
-                    watch[cp](bm)
-                frames += marker in hits
+                for number in hits & watch.keys():
+                    watch[number][1](bm)
+                frames += marker.checknum in hits
                 bm.advance_instructions(1)
             raise BinmonError(f"${pc:04x} not reached in {limit} frames")
-
-    def stop_checkpoint(self, bm, addr, op=CHECK_EXEC):
-        """checknum of a persistent, disabled stop-on-hit checkpoint on ``bm``: on executing
-        ``addr``, or with ``op`` ``CHECK_STORE`` on a write to it."""
-        cps = bm.__dict__.setdefault("_prog_stops", {})
-        if (addr, op) not in cps:
-            cp = bm.checkpoint_set(addr, op=op, stop_when_hit=True, enabled=False)
-            cps[addr, op] = cp.checknum
-        return cps[addr, op]
 
     def interpret(self, bm, prog):
         """``prog`` executed call by call over the BinMon ``bm``; a wait that times out
@@ -406,9 +372,9 @@ class Driver:
         return self.interpret(bm, prog)
 
     def execute(self, bm, prog):
-        """The :class:`Outcome` of ``prog`` on ``bm``: natively on an ``EmuMon`` whose
-        checkpoints allow it, else interpreted (``HALT_RAISE``: a timeout nothing caught).
-        """
+        """The :class:`Outcome` of ``prog`` on ``bm``: natively on an ``EmuMon``, the one
+        monitor with its machine in this process, whose checkpoints allow it, else
+        interpreted (``HALT_RAISE``: a timeout nothing caught)."""
         if not isinstance(bm, EmuMon):
             return self.interpret(bm, prog)
         self.clock.frame_checkpoint(bm)
