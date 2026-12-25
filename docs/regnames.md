@@ -48,6 +48,7 @@ acknowledges those sources.
 ```python
 from vagrant_moses.regnames import describe
 
+describe(0x0001, 0x37)   # 'BASIC in, KERNAL in, I/O in, cas motor off'
 describe(0xD011, 0x1B)   # 'ECM off, text, DEN, 25 rows, yscroll=3'
 describe(0xD5E4, 0x21)   # 'SAW GATE'
 describe(0xD020, 0)      # None

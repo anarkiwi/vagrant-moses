@@ -267,7 +267,7 @@ _CPU_PORT = _Text(
     (
         (mm.LORAM, ("BASIC out", "BASIC in")),
         (mm.HIRAM, ("KERNAL out", "KERNAL in")),
-        (mm.CHAREN, ("char ROM", "I/O ")),
+        (mm.CHAREN, ("char ROM in", "I/O in")),
         (0x20, ("", "cas motor off")),
     )
 )

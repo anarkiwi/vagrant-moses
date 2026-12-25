@@ -205,8 +205,8 @@ def test_symbols():
 @pytest.mark.parametrize(
     "addr,value,text",
     [
-        (0x0001, 0x37, "BASIC in, KERNAL in, I/O , cas motor off"),
-        (0x0001, 0x00, "BASIC out, KERNAL out, char ROM"),
+        (0x0001, 0x37, "BASIC in, KERNAL in, I/O in, cas motor off"),
+        (0x0001, 0x00, "BASIC out, KERNAL out, char ROM in"),
         (0xD011, 0x9B, "RST8, ECM off, text, DEN, 25 rows, yscroll=3"),
         (0xD056, 0x37, "RES, MCM, 38 cols, xscroll=7"),
         (0xD015, 0x81, "sprites on: 0/7"),
