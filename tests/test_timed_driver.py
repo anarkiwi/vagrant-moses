@@ -141,12 +141,14 @@ def test_an_emumon_wait_on_checkpoints_that_never_hit_raises():
 
 def test_a_clones_stop_checkpoints_are_its_own():
     bm = _toy()
-    shared = runner.stop_checkpoint(bm, 0x9633)
+    shared = bm.stop_checkpoint(0x9633)
     twin = bm.clone()
-    assert runner.stop_checkpoint(twin, 0x9633) == shared
-    mine = runner.stop_checkpoint(twin, 0x1234)
-    assert runner.stop_checkpoint(bm, 0x1234) == mine
+    assert twin.stop_checkpoint(0x9633) == shared
+    mine = twin.stop_checkpoint(0x1234).checknum
+    assert bm.stop_checkpoint(0x1234).checknum == mine
     assert bm.checkpoint_get(mine).start == twin.checkpoint_get(mine).start == 0x1234
+    twin.checkpoint_toggle(mine, True)
+    assert len(twin.m.breakpoints()) == len(bm.m.breakpoints()) + 1
 
 
 def test_a_frame_counted_wait_ends_at_its_pc_or_a_stop_else_raises_after_its_frames():
@@ -202,6 +204,6 @@ def test_frame_wait_restores_marker_and_tracks_tap_on_clones():
     bm.run_until_pc(clock.FRAME_PC, 1)
     assert clock.run_frames(bm, 0) == 0
     assert clock.run_frames(bm, 3) == 3
-    assert not bm.checkpoint_get(clock.stop_checkpoint(bm)).enabled
+    assert not bm.checkpoint_get(bm.stop_checkpoint(clock.FRAME_PC).checknum).enabled
     bm.keymatrix_tap([(1, 2)], frames=1)
     assert bm.clone().execution_state() in {bm.execution_state()}

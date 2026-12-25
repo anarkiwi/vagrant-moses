@@ -62,9 +62,12 @@ previous history limit with an empty ring. CPUs that started disarmed stay disar
   the selected mapping, including device registers.
 - Checkpoints support execute, load and store ranges, toggling, counting, silent
   counts, temporary removal and stopping. CONDITION_SET accepts one comparison
-  of PC, A, X, Y, SP, P or a byte such as `@($0400)` with a hexadecimal constant.
+  of PC, A, X, Y, SP, P or a memory byte with a hexadecimal constant.
+  `@($0400)` is a byte of the checkpoint's own memspace. VICE's `@cpu:($0400)`
+  or `@io:$d012` is a byte of the C64's, in the bank named as BANKS_AVAILABLE
+  names it, also for a drive's checkpoint.
   Operators are `==`, `!=`, `<`, `<=`, `>` and `>=`. An empty condition clears it.
-  Watchpoint conditions see registers at the next instruction boundary.
+  Watchpoint conditions see registers and memory at the next instruction boundary.
 - CPUHISTORY_GET returns the most recent instructions in execution order. Each
   CPU records up to `history` entries independently. Zero disables recording.
 - KEYBOARD_FEED uses the KERNAL buffer and scheduled keys for overflow. RESET
@@ -77,11 +80,24 @@ previous history limit with an empty ring. CPUs that started disarmed stay disar
 
 ## In-process PAL monitor
 
-Install the `monitor` extra and use the native machine. The monitor owns its
-decode trap. It supports execute checkpoints, instruction steps, keyboard taps,
-registers, and memory banks. A clone carries its own checkpoint counters, pending
-boundary test and key release. The marker should be an instruction executed once
-per frame by the program under test.
+Install the `monitor` extra and use the native machine. `EmuMon` is a
+`vice_driver.monitor.Monitor`, so `vice_driver`'s waits (`wait_for_state`,
+`wait_for_store`, `verify`) drive it as they drive a `BinMon`. Its checkpoints are
+the binary monitor's above: execute, load and store ranges on the C64 or a drive,
+conditions, temporary and silent ones, `stop_checkpoint` and `enabled`. It also has
+instruction steps, keyboard taps, registers and memory banks. The monitor owns the
+machine's decode trap. A clone carries its own checkpoints and counters, pending
+boundary test and key release, and `adopt` moves them to the machine taken. The
+marker should be an instruction executed once per frame by the program under test.
+
+It differs from a `BinMon` on a VICE in these ways:
+
+- A wait's `timeout` is emulated time, spent to the cycle. A wait that spends it
+  raises `BinmonTimeout` (`run_until` returns false) and leaves the machine on that
+  cycle, which may be inside an instruction.
+- A step that ends on a checkpointed pc counts it when the CPU resumes, as VICE does.
+  A load or store by the stepped instruction counts at once.
+- `advance_instructions` has no step over subroutines.
 
 ```python
 from vagrant_moses.driver import Driver, FrameClock, Prog
@@ -97,9 +113,11 @@ outcomes, monitors = driver.forks(monitor, [program])
 `Driver.execute` mutates its monitor. `Driver.forks` leaves the base machine
 unchanged. A timed wait that exceeds its budget in native execution replays
 from the initial state through the monitor to preserve the timeout boundary.
-`Driver.interpret` also accepts a remote BinMon implementing
-`wait_for_checkpoints`. It counts marker arrivals to bound the wait and calls
-registered `driver.watch[(operation, address)]` callbacks while stopped.
+`Driver.interpret` also accepts a remote BinMon. Its waits take host time, so
+the driver counts marker arrivals to bound the wait in emulated time, and calls
+registered `driver.watch[(operation, address)]` callbacks while stopped. The
+driver's stops are the monitor's `stop_checkpoint`s, and `FrameClock` counts
+frames on the monitor's one plain execute checkpoint at the marker.
 
 ### Clock
 
