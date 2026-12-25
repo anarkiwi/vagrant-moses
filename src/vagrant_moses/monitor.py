@@ -363,7 +363,7 @@ class EmuMon(MonitorIO):
     def mem_get(self, start, end, side_effects=False, memspace=0, bank=0):
         if not 0 <= start <= end <= 0xFFFF:
             raise BinmonError("invalid address range")
-        return self.m._monitor_read(
+        return self.m.monitor_read(
             memspace, start, end - start + 1, self._bank(bank), side_effects
         )
 
@@ -372,7 +372,7 @@ class EmuMon(MonitorIO):
         if memspace:
             self.m.drive_write(memspace + 7, start, bytes(data))
         else:
-            self.m._monitor_write(start, self._bank(bank), bytes(data))
+            self.m.monitor_write(start, self._bank(bank), bytes(data))
 
     def registers_get(self, memspace=0):
         return dict(

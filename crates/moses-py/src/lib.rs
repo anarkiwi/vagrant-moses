@@ -1864,7 +1864,14 @@ impl Machine {
         Ok(())
     }
 
-    fn _monitor_read<'py>(
+    /// `count` bytes from `start`, ending at `$FFFF` at the latest, as a monitor reads them.
+    /// `space` 0 is the C64 and `space` 1.. the drive on unit `space + 7`. A C64 read takes
+    /// `bank` 0 as the CPU's mapping, 1 as RAM, 2 as RAM with the BASIC, character and
+    /// KERNAL ROMs in place and 3 as bank 2 with I/O at `$D000-$DFFF`; a drive ignores
+    /// `bank`. With
+    /// `effects` a register read is the CPU's own, changing what a read changes; without,
+    /// it is the value such a read would give and the machine's state is kept.
+    fn monitor_read<'py>(
         &self,
         py: Python<'py>,
         space: u8,
@@ -1910,7 +1917,13 @@ impl Machine {
         Ok(PyBytes::new(py, &out))
     }
 
-    fn _monitor_write(slf: &Bound<'_, Self>, start: u16, bank: u16, data: &[u8]) -> PyResult<()> {
+    /// Write `data` into the C64's memory from `start`, wrapping at `$FFFF`, as a monitor
+    /// edit. `bank` is `monitor_read`'s: 0 writes as the CPU does under its mapping, and an
+    /// I/O address of bank 0 or 3 writes the register; any other address writes RAM in
+    /// bank 1, and in banks 2 and 3 only where no ROM is. A write at a decode makes the run
+    /// decode the instruction there again, and a write to `$00`/`$01` calls the port hook.
+    /// `drive_write` writes a drive's memory.
+    fn monitor_write(slf: &Bound<'_, Self>, start: u16, bank: u16, data: &[u8]) -> PyResult<()> {
         let me = slf.get();
         let core = me.core()?;
         let mut host = me.host();
@@ -2546,7 +2559,10 @@ impl Machine {
         Ok(())
     }
 
-    fn _monitor_set_regs(&self, unit: u8, regs: (u16, u8, u8, u8, u8, u8)) -> PyResult<()> {
+    /// Set the CPU registers `(pc, a, x, y, sp, p)` of `unit`: 0 the C64, 8.. the drive on
+    /// that unit. On the C64 a run from a decode decodes again at the new `pc`, and no
+    /// register is held as a copy of a byte of memory.
+    fn monitor_set_regs(&self, unit: u8, regs: (u16, u8, u8, u8, u8, u8)) -> PyResult<()> {
         let cpu = if unit == 0 {
             let core = self.core()?;
             core.monitor_edit();

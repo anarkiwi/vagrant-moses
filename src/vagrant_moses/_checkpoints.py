@@ -39,7 +39,7 @@ def _condition(expr):
 
     def holds(machine, space):
         if addr:
-            actual = machine._monitor_read(space, address, 1, 0, False)[0]
+            actual = machine.monitor_read(space, address, 1, 0, False)[0]
         elif space:
             actual = machine.drive_cpu(space + 7)[_REGS.index(source)]
         else:

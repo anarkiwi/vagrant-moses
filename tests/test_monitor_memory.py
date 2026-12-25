@@ -123,3 +123,77 @@ def test_edit_branch_flags():
     dispatch(m, 0x32, pack("<BHBBH", 0, 1, 3, 5, 0x22))
     m.run(10, boundary=True)
     assert m.mpu.a == 0 and m.mpu.pc == 0x1004
+
+
+LOOP, COUNTER = 0x1000, 0x20
+
+
+def _looping():
+    """A native C64 stopped at the decode of ``INC COUNTER`` in ``INC COUNTER / JMP LOOP``."""
+    m = vm.Machine(backend="native")
+    m.ram[LOOP : LOOP + 5] = bytes((0xE6, COUNTER, 0x4C, LOOP & 0xFF, LOOP >> 8))
+    m.ram[0x2000:0x2005] = bytes((0x86, COUNTER + 2, 0x4C, 0x02, 0x20))  # STX / JMP *
+    m.ram[COUNTER : COUNTER + 3] = bytes(3)
+    m.reset(LOOP)
+    point = m.breakpoint(LOOP)
+    m.run(m.cycle + 100)
+    m.clear_breakpoint(point)
+    assert m.mpu.pc == LOOP and m.ram[COUNTER] == 0
+    return m
+
+
+def test_monitor_set_regs_moves_the_c64_cpu():
+    m = _looping()
+    m.monitor_set_regs(0, (0x2000, 0x11, 0x22, 0x33, 0x44, 0xA5))
+    mpu = m.mpu
+    assert (mpu.pc, mpu.a, mpu.x, mpu.y, mpu.sp) == (0x2000, 0x11, 0x22, 0x33, 0x44)
+    assert mpu.p & 0xCF == 0x85
+    m.run(m.cycle + 20)
+    assert (m.ram[COUNTER], m.ram[COUNTER + 2]) == (0, 0x22)
+
+
+def test_monitor_write_edits_the_instruction_at_a_decode():
+    m = _looping()
+    m.monitor_write(LOOP + 1, 0, bytes([COUNTER + 1]))
+    assert m.monitor_read(0, LOOP, 2, 0, False) == bytes((0xE6, COUNTER + 1))
+    stop = m.breakpoint(LOOP + 2)
+    m.run(m.cycle + 100)
+    assert m.mpu.pc == LOOP + 2
+    assert (m.ram[COUNTER], m.ram[COUNTER + 1]) == (0, 1)
+    m.clear_breakpoint(stop)
+
+
+def test_monitor_write_banks():
+    m = vm.Machine(backend="native")
+    m[0], m[1] = 0x2F, 0x37
+    kernal, border = (m.monitor_read(0, a, 1, 0, False) for a in (0xE000, 0xD020))
+    under = m.ram[0xE000]
+    m.monitor_write(0xE000, 2, bytes([under ^ 0x5A]))
+    assert m.ram[0xE000] == under
+    m.monitor_write(0xFFFF, 1, b"\x12\x34")
+    assert (m.ram[0xFFFF], m.ram[0]) == (0x12, 0x34)
+    m.monitor_write(0xE000, 0, b"\xa5")
+    assert m.monitor_read(0, 0xE000, 1, 1, False) == b"\xa5"
+    assert m.monitor_read(0, 0xE000, 1, 2, False) == kernal
+    m.monitor_write(0xD020, 1, b"\x77")
+    assert m.monitor_read(0, 0xD020, 1, 3, False) == border
+    m.monitor_write(0xD020, 3, bytes([border[0] ^ 5]))
+    assert m.monitor_read(0, 0xD020, 1, 0, False)[0] & 15 == (border[0] ^ 5) & 15
+    assert m.monitor_read(0, 0xD020, 1, 1, False) == b"\x77"
+    assert len(m.monitor_read(0, 0xFFF0, 64, 1, False)) == 16
+
+
+def test_monitor_edits_of_a_drive():
+    m = vm.Machine(backend="native")
+    m.attach_drive(8, "1541", None, rom=nop_rom())
+    m.attach_drive(9, "1541", None, rom=nop_rom())
+    c64, other = m.mpu.pc, m.drive_cpu(9)
+    m.monitor_set_regs(8, (0x0500, 0x11, 0x22, 0x33, 0x44, 0xA5))
+    pc, a, x, y, sp, p, _ = m.drive_cpu(8)
+    assert (pc, a, x, y, sp, p & 0xCF) == (0x0500, 0x11, 0x22, 0x33, 0x44, 0x85)
+    assert m.mpu.pc == c64 and m.drive_cpu(9) == other
+    m.drive_write(8, 0x0500, b"\xa9\x17")
+    assert m.monitor_read(1, 0x0500, 2, 0, False) == b"\xa9\x17"
+    assert m.monitor_read(2, 0x0500, 2, 0, False) != b"\xa9\x17"
+    with pytest.raises(ValueError):
+        m.monitor_set_regs(10, (0, 0, 0, 0, 0, 0))

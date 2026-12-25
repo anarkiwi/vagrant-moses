@@ -63,7 +63,7 @@ class _Session(MonitorIO):
             stepping = bool(steps)
             if stepping:
                 pc, sp = m.mpu.pc, m.mpu.sp
-                op = m._monitor_read(0, pc, 1, 0, False)[0]
+                op = m.monitor_read(0, pc, 1, 0, False)[0]
                 if over and return_sp is None and op == 0x20:
                     return_sp = (sp - 2) & 255
                 returning = return_sp == sp and op in (0x60, 0x40)

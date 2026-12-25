@@ -293,7 +293,7 @@ def test_a_monitor_peek_has_no_effect(model):
         return m
 
     def peek(m):
-        return m._monitor_read(0, 0xD000, 0x1000, 3, False)
+        return m.monitor_read(0, 0xD000, 0x1000, 3, False)
 
     rng = random.Random(1)
     peeked, plain = machine(), machine()
