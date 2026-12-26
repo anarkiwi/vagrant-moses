@@ -87,6 +87,26 @@ def test_banked_play_trap(backend):
     assert any(r.value == "video_irq_entry" for r in rows)
 
 
+def test_events_are_the_same_read_after_a_run_or_as_they_come():
+    """A host without a trap reads its machine's own log once it has run; one with a trap is
+    told each event: both give one stream, however the run is cut."""
+    tune = SidFile.parse(sid(BANKED, 0x1001))
+
+    def rows(cuts, trap=None):
+        host = sidhost.InterruptHost(tune.header, tune.image, trap=trap)
+        out = []
+        for _ in range(cuts):
+            host.run(host.frame_cycles * 6 // cuts)
+            out += host.drain_raw()
+            assert host.machine.events == []
+        return out
+
+    whole = rows(1)
+    names = {row[3] for row in whole if row[1] is None}
+    assert {"video_irq_entry", "rti"} <= names
+    assert rows(3) == whole == rows(1, lambda m: False)
+
+
 def test_driver_boundaries():
     tune = SidFile.parse(sid(BANKED, 0x1001))
     assert (

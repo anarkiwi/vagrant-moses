@@ -399,7 +399,7 @@ class InterruptHost:
         sids = {mm.SID_BASE: self.chips[0]}
         sids.update({a & 0xFFE0: self.chips[i] for i, a in enumerate(extra, 1)})
         self.interrupted = False
-        event = self._event if trap is None else self._trapped_event
+        event = None if trap is None else self._trapped_event
         if trap is None or native:
             self.machine = Machine(ntsc, sids, cia_new, event, backend=backend)
         else:
@@ -427,7 +427,7 @@ class InterruptHost:
         self.clock_hz, self.frame_cycles = video.clock_hz, video.cycles_per_frame
 
     def _trapped_event(self, cycle: int, name: str) -> None:
-        self._event(cycle, name)
+        self._events.append((cycle, None, None, name))
         self.interrupted |= name.endswith("_entry")
 
     def _arm_on_interrupt(self, machine) -> None:
@@ -437,11 +437,18 @@ class InterruptHost:
                 machine.arm_at(machine.mpu.pc)
             machine.set_decode_hook(None)
 
-    def _event(self, cycle: int, name: str) -> None:
-        self._events.append((cycle, None, None, name))
+    def _drain_events(self) -> List[Tuple[int, None, None, str]]:
+        """The events since the last drain: the machine's own log, read once it has run
+        (a sink takes the interpreter's lock at each event), or with a trap the sink's.
+        """
+        events, self._events = self._events, []
+        if self.machine.events:
+            events = [(cycle, None, None, name) for cycle, name in self.machine.events]
+            self.machine.clear_events()
+        return events
 
     def _sync(self) -> None:
-        """Append what the chips and the event sink logged since the last sync to ``_raw``.
+        """Append what the chips and the machine's events logged since the last sync to ``_raw``.
 
         Each stream is in order and the streams are concatenated chips first, so the
         stable sort by cycle breaks ties the way execution did: a raise at the cycle of a
@@ -450,12 +457,11 @@ class InterruptHost:
         new = []
         for chip, dev in enumerate(self.chips):
             new.append([(c, chip, r, v) for c, r, v in dev.drain_rows()])
-        new = [stream for stream in new + [self._events] if stream]
+        new = [stream for stream in new + [self._drain_events()] if stream]
         if len(new) > 1:
             new = [sorted(chain.from_iterable(new), key=_CYCLE)]
         if new:
             self._raw.extend(new[0])
-        self._events = []
 
     @property
     def raw(self) -> List[tuple]:
