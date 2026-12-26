@@ -287,7 +287,8 @@ from the lowest (0 short-medium, 1 medium-short) and an odd-parity bit. Shorts, 
 longs are `$30`, `$42` and `$56` TAP units. The header's payload is the type (1
 relocatable, 3 absolute), start, end and a 16-byte name, padded with spaces to 192 bytes.
 The leader must outlast the KERNAL's wait after it starts the motor, about 4000 shorts.
-`media.iter_prgs` does not decode TAP images.
+`media.read_tap` lists the programs on a tape and `tapeaudio` reads recordings
+([tap-files.md](tap-files.md)).
 
 **Cost, clone and digest.** The next edge's cycle joins the scheduled inputs' (`Inputs`),
 which the run loop already compares each cycle, so a machine without a tape, or with its

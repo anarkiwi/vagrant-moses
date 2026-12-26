@@ -54,3 +54,34 @@ reported together. Where several documented thresholds decode the same
 pilot the scanner accepts a single unambiguous verified record.
 The [Final TAP format notes and scanners](https://github.com/Geert-Jan77/finaltap-console)
 describe the pilots, bit order, lengths and payload XORs.
+
+## Recordings
+
+`vagrant_moses.tapeaudio` converts cassette recordings to pulses. It needs the `audio`
+extra to read files.
+
+```bash
+vagrant-moses tape convert side-a.wav            # writes side-a.tap; --ntsc for an NTSC C64
+vagrant-moses media extract side-a.tap -o prg/
+```
+
+```python
+from vagrant_moses import media, tapeaudio
+
+pulses = tapeaudio.read_audio("side-a.wav")      # cycles between rising zero crossings
+files = media.read_tap(tapeaudio.to_tap(pulses))
+samples = tapeaudio.render(pulses, 48000)        # and back to a waveform
+```
+
+Channels are averaged. Each crossing is interpolated between its two samples, and
+positions become cycles before they are differenced, so rounding does not accumulate.
+The first pulse is the time to the first crossing, which keeps the pulses on the
+recording's clock. `to_tap` rounds pulses to the 8-cycle TAP unit and keeps pauses exactly.
+
+**Sample rate.** A wave needs two samples, and an error of up to one sample at each end of
+a pulse must not carry it over a decision threshold. `required_rate(short, margin)` is
+`2 * clock / min(short, margin)`, with `margin` the least distance in cycles from a pulse
+width to a threshold. KERNAL tapes need 27.4 kHz and Turbo Tape 250 needs 35.8 kHz by this
+bound. Only the signal's sign matters to a clean recording, so its bit depth does not.
+
+The converter does not correct speed, level or dropouts.
