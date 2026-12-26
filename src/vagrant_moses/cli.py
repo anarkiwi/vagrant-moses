@@ -1,5 +1,5 @@
 """``vagrant-moses`` command line: ``media extract SRC... -o DIR`` and
-``tape convert RECORDING [-o TAP]``."""
+``tape convert RECORDING [-o TAP] [--repair]``."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import re
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
@@ -64,13 +65,29 @@ def extract(srcs: List[str], out: Path) -> int:
     return len(errors)
 
 
-def convert(src: Path, out: Path, ntsc: bool) -> None:
-    """Write the recording ``src`` as the TAP image ``out``."""
+def convert(src: Path, out: Path, ntsc: bool, repair: bool = False) -> None:
+    """Write the recording ``src`` as the TAP image ``out``, repaired on request."""
     import soundfile
 
+    clock = CLOCKS[C64][ntsc]
     frames = soundfile.info(src).frames
-    with tqdm(total=frames, unit="frame", unit_scale=True, desc="convert") as bar:
-        pulses = tapeaudio.read_audio(src, CLOCKS[C64][ntsc], bar.update)
+    bar = partial(tqdm, unit="frame", unit_scale=True)
+    if repair:
+        from . import taperecover
+
+        samples, rate = soundfile.read(src, dtype="float32", always_2d=True)
+        with bar(total=frames * len(taperecover.MODELS), desc="repair") as shown:
+            pulses, repairs = taperecover.recover(
+                samples.mean(axis=1), rate, clock, progress=shown.update
+            )
+        for fix in repairs:
+            print(
+                f"repaired {fix.start / rate:.3f}s-{fix.end / rate:.3f}s {fix.model}:"
+                f" {fix.pulses} pulses, {fix.guessed} guessed"
+            )
+    else:
+        with bar(total=frames, desc="convert") as shown:
+            pulses = tapeaudio.read_audio(src, clock, shown.update)
     out.write_bytes(tapeaudio.to_tap(pulses, video=int(ntsc)))
     print(f"{pulses.size} pulses {out}")
 
@@ -88,12 +105,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     conv.add_argument("src", type=Path, help="WAV, FLAC or other sound file")
     conv.add_argument("-o", "--out", type=Path, help="default: SRC with .tap")
     conv.add_argument("--ntsc", action="store_true", help="time pulses in NTSC cycles")
+    conv.add_argument(
+        "--repair", action="store_true", help="search damaged parts with loaders' rules"
+    )
     args = parser.parse_args(argv)
     if args.group == "tape":
         out = args.out or args.src.with_suffix(".tap")
         if out.resolve() == args.src.resolve():
             parser.error("the output would replace the recording")
-        convert(args.src, out, args.ntsc)
+        convert(args.src, out, args.ntsc, args.repair)
         return 0
     return 1 if extract(args.src, args.out) else 0
 

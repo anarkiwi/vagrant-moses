@@ -93,3 +93,35 @@ def turbo_tape(start: int, data: bytes, pilot: int = PILOT) -> np.ndarray:
 def place_loader(ram, org: int = 0xC000) -> dict:
     """The loader assembled at ``org`` into ``ram``; its labels."""
     return place(ram, LOADER, org)
+
+
+PRG = b"\x01\x08" + bytes(i * 37 + 11 & 255 for i in range(200))
+# Pulse widths, decision threshold and framing of four fast loaders.
+FAST = {
+    "Turbo Tape 250": (
+        *(0x1A * 8, 0x28 * 8, 0x107),
+        b"\x02" * 8 + bytes(range(9, 0, -1)) + b"\x01\x01\x08\xc9\x08\x00" + b"X" * 16,
+        b"\x02" * 8 + bytes(range(9, 0, -1)) + b"\x00",
+    ),
+    "Freeload": (0x24 * 8, 0x42 * 8, 0x168, b"@" * 64 + b"Z\x01\x08\xc9\x08", b""),
+    "Flashload": (
+        *(0x1F * 8, 0x31 * 8, 0x118),
+        b"\xff" * 255 + b"\xfe\x33\x01\x08\xc8\x08",
+        b"",
+    ),
+    "Hi-Tec or Virgin": (
+        *(0x25 * 8, 0x45 * 8, 0x17E),
+        b"\xaa" * 256 + b"\xa0\x00\x00\x01\x08\xc9\x08\x00\x00",
+        b"",
+    ),
+}
+
+
+def fast_tape(family):
+    """:data:`PRG` as ``family`` writes it, the short pulse and the threshold's margin."""
+    short, long, threshold, header, sync = FAST[family]
+    check = np.bitwise_xor.reduce(np.frombuffer(PRG[2:], np.uint8))
+    data = header + sync + PRG[2:] + bytes([check])
+    bits = np.unpackbits(np.frombuffer(data, np.uint8))
+    margin = min(threshold - short, long - threshold)
+    return np.where(bits, long, short), short, margin

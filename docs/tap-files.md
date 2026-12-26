@@ -32,7 +32,8 @@ countdown, byte framing, odd parity, XOR checksum and declared data length,
 and accepts either verified copy. Copies with complementary byte errors can
 supply each other's missing bytes when all readable bytes agree and the
 combined checksum passes. Two valid copies with different contents are
-ambiguous. Custom turbo formats still require their loader.
+ambiguous. A header keeps waiting past unreadable sections for a verified block of its
+declared size. Custom turbo formats still require their loader.
 
 Fast-loader records expose `family`, `start` and `end` (exclusive). Turbo Tape 250
 yields a file per header and data pair. Bleepload and Bleepload Special yield a
@@ -84,4 +85,5 @@ a pulse must not carry it over a decision threshold. `required_rate(short, margi
 width to a threshold. KERNAL tapes need 27.4 kHz and Turbo Tape 250 needs 35.8 kHz by this
 bound. Only the signal's sign matters to a clean recording, so its bit depth does not.
 
-The converter does not correct speed, level or dropouts.
+`tape convert --repair` also corrects speed, noise and dropouts
+([tap-recovery.md](tap-recovery.md)).

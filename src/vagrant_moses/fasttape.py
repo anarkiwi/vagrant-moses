@@ -4,30 +4,39 @@ Wire formats and cycle thresholds from Final TAP's C64 Tape Formats documents:
 https://github.com/Geert-Jan77/finaltap-console/tree/master/docs/C64%20Tape%20Formats
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from heapq import merge
 from operator import attrgetter
 from struct import Struct
+from typing import Tuple
 
 import numpy as np
 
 from .media import decode_text
 
 _TURBO = "Turbo Tape 250"
+_TURBO_THRESHOLD = 0x107
 _BLEEP = "Bleepload"
 _SPECIAL = "Bleepload Special"
+_BLEEP_THRESHOLD = 0x232
 _COUNTDOWN = bytes(range(9, 0, -1))
 
 
 @dataclass(frozen=True)
 class Program:
-    """A PRG including its load address and its half-open pulse range."""
+    """A PRG including its load address and its half-open pulse range.
+
+    Pulses of at least ``threshold`` cycles were read as long ones. ``parts`` are the
+    pulse ranges a loader reads, where they are not the whole range.
+    """
 
     family: str
     start: int
     end: int
     name: str
     data: bytes
+    threshold: int = field(compare=False)
+    parts: Tuple[Tuple[int, int], ...] = ()
 
 
 def _phases(pulses, threshold, bitorder="big"):
@@ -44,7 +53,7 @@ def _checksum(data):
 
 def _turbo_blocks(pulses):
     blocks = []
-    for phase, packed in _phases(pulses, 0x107):
+    for phase, packed in _phases(pulses, _TURBO_THRESHOLD):
         raw = packed.tobytes()
         sync = 0
         while (sync := raw.find(b"\x02" + _COUNTDOWN, sync)) >= 0:
@@ -62,9 +71,10 @@ def _turbo(pulses):
         if at >= len(raw):
             continue
         if raw[at] in (1, 2) and at + 22 <= len(raw):
-            header = start, raw[at + 1 : at + 22]
+            fields = start, start % 8 + 8 * (at + 22)
+            header = fields, raw[at + 1 : at + 22]
         elif raw[at] == 0 and header:
-            first, meta = header
+            fields, meta = header
             header = None
             size = (
                 int.from_bytes(meta[2:4], "little") - int.from_bytes(meta[:2], "little")
@@ -74,14 +84,21 @@ def _turbo(pulses):
                 body = raw[at + 1 : end]
                 if _checksum(body) == raw[end]:
                     name = decode_text(meta[5:].rstrip(b" \xa0\0"))
+                    stop = start % 8 + 8 * (end + 1)
                     yield Program(
-                        _TURBO, first, start % 8 + 8 * (end + 1), name, meta[:2] + body
+                        _TURBO,
+                        fields[0],
+                        stop,
+                        name,
+                        meta[:2] + body,
+                        _TURBO_THRESHOLD,
+                        (fields, (start, stop)),
                     )
 
 
 def _bleep_syncs(pulses):
     candidates = []
-    for phase, packed in _phases(pulses, 0x232):
+    for phase, packed in _phases(pulses, _BLEEP_THRESHOLD):
         matches = (packed[:-2] == packed[2:]) & (packed[1:-1] == ~packed[2:])
         for index in np.flatnonzero(matches).tolist():
             at = index + 3
@@ -100,7 +117,7 @@ def _bleep(pulses):
             continue
         start = max(start, boundary)
         bits = pulses[at : at + (4 + 256 + 1 + 255 + 4) * 8]
-        raw = np.packbits(bits[: bits.size // 8 * 8] >= 0x232).tobytes()
+        raw = np.packbits(bits[: bits.size // 8 * 8] >= _BLEEP_THRESHOLD).tobytes()
         if len(raw) < 5:
             continue
         if expected and pilot == expected[0]:
@@ -135,7 +152,12 @@ def _bleep(pulses):
             expected = following
             boundary = at + 8 * length
             yield Program(
-                family, start, boundary, f"{family} {number:03d}", addr + body
+                family,
+                start,
+                boundary,
+                f"{family} {number:03d}",
+                addr + body,
+                _BLEEP_THRESHOLD,
             )
 
 
@@ -170,7 +192,7 @@ _RECORDS = (
 )
 
 
-def _single(raw, phase, family, marker, header):
+def _single(raw, phase, threshold, family, marker, header):
     pos = 0
     while (start := raw.find(marker, pos)) >= 0:
         available = start - pos
@@ -216,6 +238,7 @@ def _single(raw, phase, family, marker, header):
                 phase + stop * 8,
                 decode_text(name.rstrip(b" \xa0\0")),
                 load.to_bytes(2, "little") + data,
+                threshold,
             )
             pos = stop
 
@@ -226,7 +249,7 @@ def _records(pulses):
         for phase, packed in _phases(pulses, threshold, order):
             raw = packed.tobytes()
             for fmt in formats:
-                records.extend(_single(raw, phase, *fmt))
+                records.extend(_single(raw, phase, threshold, *fmt))
     # Compatible thresholds can describe the same physical record.
     unique = {}
     for record in records:
