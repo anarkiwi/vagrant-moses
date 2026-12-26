@@ -112,9 +112,15 @@ def _blocks(symbols):
         yield previous, len(symbols), None
 
 
+def _unreadable(span):
+    start, end = span
+    return b"", b"", f"turbo or unreadable TAP section at pulses [{start}, {end})", b""
+
+
 def programs(pulses, offset=0):
     """Yield (raw name, PRG, error, raw header) records, keeping a header with an unreadable body."""
     header = None
+    unread = []
     for start, end, body in _blocks(_symbols(pulses)):
         start += offset
         end += offset
@@ -124,14 +130,22 @@ def programs(pulses, offset=0):
             and body[0] in (tape.RELOCATABLE, tape.ABSOLUTE)
         )
         if header is not None:
+            if body is None:
+                unread.append((start, end))
+                continue
             name, addr, size, at, raw = header
             header = None
-            if body is not None and len(body) == size:
+            if len(body) == size and not (unread and is_header):
                 yield name, addr + body, "", raw
+                yield from map(_unreadable, unread)
+                unread = []
                 continue
             yield name, addr, f"turbo or unreadable TAP data after header at pulse {at}", raw
-            if not is_header:
+            # The error covers the first section after the header.
+            yield from map(_unreadable, unread[1:])
+            if not is_header and not unread:
                 continue
+            unread = []
         if is_header:
             addr = body[1:3]
             size = (
@@ -139,7 +153,9 @@ def programs(pulses, offset=0):
             ) & 0xFFFF
             header = (body[5:21].rstrip(b" \xa0\0"), addr, size, start, body)
         else:
-            yield b"", b"", f"turbo or unreadable TAP section at pulses [{start}, {end})", b""
+            yield _unreadable((start, end))
     if header is not None:
         name, addr, _, at, raw = header
-        yield name, addr, f"missing TAP data after header at pulse {at}", raw
+        problem = "turbo or unreadable" if unread else "missing"
+        yield name, addr, f"{problem} TAP data after header at pulse {at}", raw
+        yield from map(_unreadable, unread[1:])

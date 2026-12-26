@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vagrant-moses"
-version = "0.66.0"
+version = "0.67.0"
 description = "Standalone C64 machine model: memory map, banked bus and ROMs, VIC-II and CIAs over a two-phase scheduler, a cycle-exact 6510 machine, KERNAL traps, IRQ dispatch, and native d64/d71/d81/t64 media extraction"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -25,8 +25,8 @@ vagrant-moses = "vagrant_moses.cli:main"
 
 [project.optional-dependencies]
 cli = ["tqdm>=4"]
-# vagrant_moses.tapeaudio reads recordings with soundfile.
-audio = ["soundfile>=0.11", "tqdm>=4"]
+# vagrant_moses.tapeaudio reads recordings with soundfile; taperecover searches them.
+audio = ["numba>=0.60", "scipy>=1.7", "soundfile>=0.11", "tqdm>=4"]
 digi = ["pylibresidfp>=0.6.1", "scipy>=1.7", "soundfile>=0.11"]
 sid = ["pylibresidfp>=0.6.1", "pypsid>=0.1.1", "jennings>=0.54.0", "zstandard"]
 monitor = ["cloudchaymber>=0.13.0"]

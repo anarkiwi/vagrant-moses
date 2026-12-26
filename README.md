@@ -66,6 +66,7 @@ pip install "vagrant-moses[cli]"
 vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $load path
 pip install "vagrant-moses[audio]"
 vagrant-moses tape convert side-a.wav                   # a cassette recording to side-a.tap
+vagrant-moses tape convert --repair side-a.wav          # and repair damaged programs
 ```
 
 ## Docs
@@ -80,6 +81,7 @@ vagrant-moses tape convert side-a.wav                   # a cassette recording t
 - [Hardware register names and values in words: SID, VIC-II, CIA1, CIA2 and the 1541/1571/1581 drives' chips and job queue](docs/regnames.md)
 - [Release media: nested containers, disk geometries, tapes, charsets, and the CLI](docs/media.md)
 - [TAP listings, fast loaders and cassette recordings](docs/tap-files.md)
+- [Repairing damaged cassette recordings](docs/tap-recovery.md)
 - [Disk images: D64/D71/D81/G64/NIB/NBZ/P64, SCP/KryoFlux/IMD to and from drive media, GCR/MFM codecs, track statistics, track classification and disk maps, nybulah names](docs/images.md)
 
 ## Licence
