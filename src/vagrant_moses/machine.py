@@ -932,6 +932,10 @@ class Machine(Bus, Inputs):
             mpu.p = (mpu.p & 0x7D) | (value & 0x80) | (0 if value else 0x02)
             mpu.pc = (mpu.pc + 2) & 0xFFFF
 
+    def clear_events(self) -> None:
+        """Forget the events collected so far."""
+        self.events.clear()
+
     def run(self, limit: int, boundary: bool = False) -> None:
         """Run the CPU and the chips up to cycle ``limit``, or until something sets ``stop``
         (the run then ends after the cycle that set it); ``boundary`` runs on to the first

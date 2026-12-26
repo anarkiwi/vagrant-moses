@@ -87,6 +87,26 @@ def test_banked_play_trap(backend):
     assert any(r.value == "video_irq_entry" for r in rows)
 
 
+def test_events_are_the_same_read_after_a_run_or_as_they_come():
+    """A host without a trap reads its machine's own log once it has run; one with a trap is
+    told each event: both give one stream, however the run is cut."""
+    tune = SidFile.parse(sid(BANKED, 0x1001))
+
+    def rows(cuts, trap=None):
+        host = sidhost.InterruptHost(tune.header, tune.image, trap=trap)
+        out = []
+        for _ in range(cuts):
+            host.run(host.frame_cycles * 6 // cuts)
+            out += host.drain_raw()
+            assert host.machine.events == []
+        return out
+
+    whole = rows(1)
+    names = {row[3] for row in whole if row[1] is None}
+    assert {"video_irq_entry", "rti"} <= names
+    assert rows(3) == whole == rows(1, lambda m: False)
+
+
 def test_driver_boundaries():
     tune = SidFile.parse(sid(BANKED, 0x1001))
     assert (
@@ -110,3 +130,30 @@ def test_rsid_startup(monkeypatch):
         sidhost.InterruptHost(
             replace(tune.header, flags=tune.header.flags | 2), tune.image
         )
+
+
+# counts loops from raster line $90 to $AC into $D400, for ever
+LINES_90_AC = bytes.fromhex("78a990cd12d0d0fba200e8ac12d0c0acd0f88e00d44c0110")
+
+
+@pytest.mark.parametrize("clock", ["PAL", "NTSC"])
+@pytest.mark.parametrize("backend", ["python"] + ["native"] * machine.NATIVE)
+def test_rsid_first_frame_has_badlines(backend, clock):
+    """An init entered below line $30 finds the display a booted KERNAL turned on."""
+    tune = SidFile.parse(sid(LINES_90_AC, 0, magic=b"RSID"))
+    host = sidhost.InterruptHost(
+        tune.header, tune.image, backend=backend, clock=clock, poweron=()
+    )
+    assert 0x30 < host.machine.beam(host.start)[1] < 0x80
+    host.run(host.frame_cycles * 3)
+    first, later = [v for _, r, v in host.chips[0].drain_writes() if r == 0][:2]
+    assert abs(first - later) <= 1
+
+
+def test_reset_vic_has_no_badlines_before_the_next_frame():
+    """``vic=()`` is libsidplayfp's chip: DEN set below line $30 waits for a frame."""
+    tune = SidFile.parse(sid(LINES_90_AC, 0, magic=b"RSID"))
+    host = sidhost.InterruptHost(tune.header, tune.image, poweron=(), vic=())
+    host.run(host.frame_cycles * 3)
+    first, later = [v for _, r, v in host.chips[0].drain_writes() if r == 0][:2]
+    assert first > later + 1

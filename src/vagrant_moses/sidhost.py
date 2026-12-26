@@ -24,6 +24,10 @@ BASIC_START_POINTER = mm.SAL
 #: ``psiddrv::install`` clears ``$0000-$03FE`` (``0x3FF`` bytes) before a PSID runs.
 PSID_DRIVER_CLEARED = 0x3FF
 
+#: ``$D011`` and ``$D012`` as the KERNAL's ``CINT`` writes them (its table at ``$ECB9``): the
+#: display on, YSCROLL 3, the compare on line 311.
+KERNAL_VIC = ((mm.VIC_CONTROL_1, 0x9B), (mm.VIC_RASTER, 0x37))
+
 
 def place_tune(ram, load: int, image) -> None:
     """Load ``image`` at ``load`` into ``ram`` as libsidplayfp places a tune.
@@ -239,12 +243,16 @@ def boot(
     subtune: int = 0,
     tune_ntsc: Optional[bool] = None,
     poweron=None,
+    vic=KERNAL_VIC,
 ) -> Tuple[int, int]:
     """Install sidplayfp's PSID driver and the tune; reset into the driver.
 
     ``poweron`` is the ``(address, bytes)`` RAM image an RSID starts from
-    (:func:`~vagrant_moses.roms.poweron_writes`). Returns the reset cycle and the
-    driver's idle loop, which the CPU reaches once the tune's init has returned.
+    (:func:`~vagrant_moses.roms.poweron_writes`), ``vic`` the ``(address, value)`` VIC-II
+    registers it finds held since power-on, so its first frame has the badlines of every
+    other; ``()`` is libsidplayfp's chip, blank until the driver runs. Returns the reset
+    cycle and the driver's idle loop, which the CPU reaches once the tune's init has
+    returned.
     """
     load = header.real_load_address
     rsid = not header.is_psid
@@ -254,6 +262,8 @@ def boot(
     if rsid:
         for addr, data in poweron or KERNAL_VECTORS:
             ram[addr : addr + len(data)] = data
+        for addr, value in vic:
+            machine.io_write(addr, value)
     video = 0 if machine.ntsc else 1
     ram[mm.PALNTS] = video
     exception = labels["exception"]
@@ -354,7 +364,8 @@ class InterruptHost:
 
     Pass a pypsid header and the payload without its load prefix. Chip order
     follows the header. A trap can intercept fetches after init or IRQ entry.
-    ``machine`` is the live Machine. ``start`` is its cycle at driver reset.
+    ``machine`` is the live Machine. ``start`` is its cycle at driver reset. ``poweron``
+    and ``vic`` are what an RSID starts from, as :func:`boot` takes them.
     """
 
     def __init__(
@@ -366,6 +377,7 @@ class InterruptHost:
         clock: Optional[str] = None,
         cia_new: bool = False,
         poweron=None,
+        vic=KERNAL_VIC,
         trap: Optional[Callable[[Machine], bool]] = None,
         backend: Optional[str] = None,
     ):
@@ -387,7 +399,7 @@ class InterruptHost:
         sids = {mm.SID_BASE: self.chips[0]}
         sids.update({a & 0xFFE0: self.chips[i] for i, a in enumerate(extra, 1)})
         self.interrupted = False
-        event = self._event if trap is None else self._trapped_event
+        event = None if trap is None else self._trapped_event
         if trap is None or native:
             self.machine = Machine(ntsc, sids, cia_new, event, backend=backend)
         else:
@@ -402,7 +414,7 @@ class InterruptHost:
         if poweron is None and header.is_rsid:
             poweron = poweron_writes() or KERNAL_VECTORS
         self.start, idle = boot(
-            self.machine, header, image, subtune, tune_ntsc, poweron
+            self.machine, header, image, subtune, tune_ntsc, poweron, vic
         )
         if trap is not None and native:
             self.machine.set_trap(trap, self.machine.WATCH_ALL)
@@ -415,7 +427,7 @@ class InterruptHost:
         self.clock_hz, self.frame_cycles = video.clock_hz, video.cycles_per_frame
 
     def _trapped_event(self, cycle: int, name: str) -> None:
-        self._event(cycle, name)
+        self._events.append((cycle, None, None, name))
         self.interrupted |= name.endswith("_entry")
 
     def _arm_on_interrupt(self, machine) -> None:
@@ -425,11 +437,18 @@ class InterruptHost:
                 machine.arm_at(machine.mpu.pc)
             machine.set_decode_hook(None)
 
-    def _event(self, cycle: int, name: str) -> None:
-        self._events.append((cycle, None, None, name))
+    def _drain_events(self) -> List[Tuple[int, None, None, str]]:
+        """The events since the last drain: the machine's own log, read once it has run
+        (a sink takes the interpreter's lock at each event), or with a trap the sink's.
+        """
+        events, self._events = self._events, []
+        if self.machine.events:
+            events = [(cycle, None, None, name) for cycle, name in self.machine.events]
+            self.machine.clear_events()
+        return events
 
     def _sync(self) -> None:
-        """Append what the chips and the event sink logged since the last sync to ``_raw``.
+        """Append what the chips and the machine's events logged since the last sync to ``_raw``.
 
         Each stream is in order and the streams are concatenated chips first, so the
         stable sort by cycle breaks ties the way execution did: a raise at the cycle of a
@@ -438,12 +457,11 @@ class InterruptHost:
         new = []
         for chip, dev in enumerate(self.chips):
             new.append([(c, chip, r, v) for c, r, v in dev.drain_rows()])
-        new = [stream for stream in new + [self._events] if stream]
+        new = [stream for stream in new + [self._drain_events()] if stream]
         if len(new) > 1:
             new = [sorted(chain.from_iterable(new), key=_CYCLE)]
         if new:
             self._raw.extend(new[0])
-        self._events = []
 
     @property
     def raw(self) -> List[tuple]:
