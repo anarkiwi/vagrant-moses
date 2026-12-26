@@ -48,9 +48,16 @@ between blocks. Use [device logging](devices.md) for additional provenance.
 ## Custom hosts
 
 Use `driver(header, len(image))` to inspect the assembled bytes, labels and
-relocated address. `boot(machine, header, image, subtune, tune_ntsc, poweron)`
+relocated address. `boot(machine, header, image, subtune, tune_ntsc, poweron, vic)`
 installs the driver and payload on an existing machine and returns the
 reset cycle and idle address. `resolve_ntsc(header, clock)` gives machine
 and tune NTSC flags. The optional `poweron` sequence supplies RAM writes
 for a booted RSID. `InterruptHost` requests the verified power-on pattern
 when omitted and uses KERNAL vectors if unavailable.
+
+An RSID starts on a VIC-II that has held `KERNAL_VIC` since power-on: `$D011 = $9B` and
+`$D012 = $37`, as the KERNAL's `CINT` writes them. The chip latches DEN on line `$30`, so
+the badlines of the frame init starts in depend on it. libsidplayfp leaves the chip as its
+reset does until the driver runs, and an init entered below line `$30` then sees no badline
+until the next frame. Pass `vic=()` to `boot` or `InterruptHost` to match its cycles, as a
+row-for-row comparison with sidtrace needs. A PSID starts as libsidplayfp starts it.

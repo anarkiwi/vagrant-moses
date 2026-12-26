@@ -24,6 +24,10 @@ BASIC_START_POINTER = mm.SAL
 #: ``psiddrv::install`` clears ``$0000-$03FE`` (``0x3FF`` bytes) before a PSID runs.
 PSID_DRIVER_CLEARED = 0x3FF
 
+#: ``$D011`` and ``$D012`` as the KERNAL's ``CINT`` writes them (its table at ``$ECB9``): the
+#: display on, YSCROLL 3, the compare on line 311.
+KERNAL_VIC = ((mm.VIC_CONTROL_1, 0x9B), (mm.VIC_RASTER, 0x37))
+
 
 def place_tune(ram, load: int, image) -> None:
     """Load ``image`` at ``load`` into ``ram`` as libsidplayfp places a tune.
@@ -239,12 +243,16 @@ def boot(
     subtune: int = 0,
     tune_ntsc: Optional[bool] = None,
     poweron=None,
+    vic=KERNAL_VIC,
 ) -> Tuple[int, int]:
     """Install sidplayfp's PSID driver and the tune; reset into the driver.
 
     ``poweron`` is the ``(address, bytes)`` RAM image an RSID starts from
-    (:func:`~vagrant_moses.roms.poweron_writes`). Returns the reset cycle and the
-    driver's idle loop, which the CPU reaches once the tune's init has returned.
+    (:func:`~vagrant_moses.roms.poweron_writes`), ``vic`` the ``(address, value)`` VIC-II
+    registers it finds held since power-on, so its first frame has the badlines of every
+    other; ``()`` is libsidplayfp's chip, blank until the driver runs. Returns the reset
+    cycle and the driver's idle loop, which the CPU reaches once the tune's init has
+    returned.
     """
     load = header.real_load_address
     rsid = not header.is_psid
@@ -254,6 +262,8 @@ def boot(
     if rsid:
         for addr, data in poweron or KERNAL_VECTORS:
             ram[addr : addr + len(data)] = data
+        for addr, value in vic:
+            machine.io_write(addr, value)
     video = 0 if machine.ntsc else 1
     ram[mm.PALNTS] = video
     exception = labels["exception"]
@@ -354,7 +364,8 @@ class InterruptHost:
 
     Pass a pypsid header and the payload without its load prefix. Chip order
     follows the header. A trap can intercept fetches after init or IRQ entry.
-    ``machine`` is the live Machine. ``start`` is its cycle at driver reset.
+    ``machine`` is the live Machine. ``start`` is its cycle at driver reset. ``poweron``
+    and ``vic`` are what an RSID starts from, as :func:`boot` takes them.
     """
 
     def __init__(
@@ -366,6 +377,7 @@ class InterruptHost:
         clock: Optional[str] = None,
         cia_new: bool = False,
         poweron=None,
+        vic=KERNAL_VIC,
         trap: Optional[Callable[[Machine], bool]] = None,
         backend: Optional[str] = None,
     ):
@@ -402,7 +414,7 @@ class InterruptHost:
         if poweron is None and header.is_rsid:
             poweron = poweron_writes() or KERNAL_VECTORS
         self.start, idle = boot(
-            self.machine, header, image, subtune, tune_ntsc, poweron
+            self.machine, header, image, subtune, tune_ntsc, poweron, vic
         )
         if trap is not None and native:
             self.machine.set_trap(trap, self.machine.WATCH_ALL)
