@@ -9,7 +9,7 @@ extraction of files from release media (zip/gzip, d64/d71/d81, t64, p00).
 
 Python with NumPy and vice-driver (wheels also carry a native Rust `Machine`); the CPU-driven parts (`Machine`, `flat_mpu`,
 `KernalHost`) run on jennings via the `cpu` extra; the media CLI's progress bar
-needs the `cli` extra. The native SID is libresidfp, built in from the pinned pylibresidfp
+needs the `cli` extra and cassette recordings the `audio` extra. The native SID is libresidfp, built in from the pinned pylibresidfp
 sources; the pure-Python twin uses pylibresidfp (the `sid` extra). The I/O chips are also a
 device for jennings’ proofs. The optional [SID host](docs/sidhost.md) runs decoded PSID and RSID payloads from pypsid.
 
@@ -64,6 +64,8 @@ for path, prg in iter_prgs("release.zip", blob):        # zip -> d64.gz -> d64 -
 ```bash
 pip install "vagrant-moses[cli]"
 vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $load path
+pip install "vagrant-moses[audio]"
+vagrant-moses tape convert side-a.wav                   # a cassette recording to side-a.tap
 ```
 
 ## Docs
@@ -77,6 +79,7 @@ vagrant-moses media extract dl/ -o prg/                 # prints sha256 size $lo
 - [1541, 1571 and 1581 drives: Python and Rust API, GCR and MFM tracks, bus lines, run-until-lines, what is modelled, differences from nybulah](docs/drives.md)
 - [Hardware register names and values in words: SID, VIC-II, CIA1, CIA2 and the 1541/1571/1581 drives' chips and job queue](docs/regnames.md)
 - [Release media: nested containers, disk geometries, tapes, charsets, and the CLI](docs/media.md)
+- [TAP listings, fast loaders and cassette recordings](docs/tap-files.md)
 - [Disk images: D64/D71/D81/G64/NIB/NBZ/P64, SCP/KryoFlux/IMD to and from drive media, GCR/MFM codecs, track statistics, track classification and disk maps, nybulah names](docs/images.md)
 
 ## Licence
