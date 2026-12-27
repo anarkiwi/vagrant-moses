@@ -409,16 +409,27 @@ def test_frames_without_a_trace_or_a_second_arm():
         m.smc_frames_take()
 
 
-def _call_run(native, cycles=40_000):
+def _call_queue(labels):
+    return [(1, labels["init"], 0)] + [(2, labels["play"], 0)] * 6
+
+
+def _limited_calls(cycles=40_000, **limits):
+    """``(machine, recorder, calls, labels)`` after the init and six play calls run for
+    ``cycles`` under ``limits``."""
     m, rec, _, labels = _machine(CALLS, frames=False)
-    queue = [(1, labels["init"], 0)] + [(2, labels["play"], 0)] * 6
+    calls = smc.Calls(rec, _call_queue(labels), labels["idle"], **limits)
+    m.run(m.reset(labels["idle"]) + cycles)
+    return m, rec, calls, labels
+
+
+def _call_run(native, cycles=40_000):
     if native:
-        calls = smc.Calls(rec, queue, labels["idle"])
-        m.run(m.reset(labels["idle"]) + cycles)
+        m, rec, calls, labels = _limited_calls(cycles)
         rec.finish()
         calls.close()
         return calls.records(), m, labels
-    trace, left = [], list(queue)
+    m, *_, labels = _machine(CALLS, frames=False)
+    trace, left = [], _call_queue(labels)
 
     def trap(mc):
         if not left:
@@ -458,15 +469,6 @@ def test_interrupts_inside_a_play_call_are_events_of_its_record():
     assert _call_run(True)[1].ram[0x80] == m.ram[0x80] > 0
 
 
-def _limited_calls(**limits):
-    """``(recorder, calls)`` after the init and six play calls run under ``limits``."""
-    m, rec, _, labels = _machine(CALLS, frames=False)
-    queue = [(1, labels["init"], 0)] + [(2, labels["play"], 0)] * 6
-    calls = smc.Calls(rec, queue, labels["idle"], **limits)
-    m.run(m.reset(labels["idle"]) + 40_000)
-    return rec, calls
-
-
 def _init_insns():
     """The instructions of the init call, from the plain run's decode trace."""
     trace, _, labels = _call_run(False)
@@ -487,7 +489,7 @@ def _init_insns():
 def test_a_call_queue_stops_at_its_budget(budget, outcome, left):
     n = _init_insns()
     budget = smc.Budget(*(n + 5 if v == "init" else v for v in budget))
-    rec, calls = _limited_calls(budget=budget)
+    _, rec, calls, _ = _limited_calls(budget=budget)
     rec.finish()
     calls.close()
     halts = calls.records().meta[1::7]
@@ -497,5 +499,5 @@ def test_a_call_queue_stops_at_its_budget(budget, outcome, left):
 
 
 def test_the_call_cycle_limit_is_the_unit_cycle_budget():
-    _, calls = _limited_calls(call_cycles=100)
+    _, _, calls, _ = _limited_calls(call_cycles=100)
     assert smc.STOPS[calls.outcome] == "unit_cycles"
