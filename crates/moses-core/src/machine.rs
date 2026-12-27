@@ -8,6 +8,7 @@ use jennings_core::{AddrSet, Cpu};
 
 use crate::cia::Cia;
 use crate::copies;
+use crate::coverage::Coverage;
 use crate::frames::{K_BRK, K_NONE};
 use crate::inputs::{Input, Inputs};
 use crate::lines::{self, Lines, MAX};
@@ -173,6 +174,8 @@ impl History {
 
 pub struct Core {
     pub history: History,
+    /// The opcode coverage recorder, when armed.
+    pub coverage: Option<Box<Coverage>>,
     pub cpu: Cpu,
     pub s: Sys,
     layouts: Arc<[Layout]>,
@@ -303,6 +306,7 @@ impl Core {
             parked: false,
             last_stop: None,
             history: History::default(),
+            coverage: None,
             redecode: false,
         }
     }
@@ -340,6 +344,7 @@ impl Core {
             parked,
             last_stop: _,
             history: _,
+            coverage: _,
             redecode,
         } = self;
         Some(Core {
@@ -372,6 +377,7 @@ impl Core {
             parked: *parked,
             last_stop: None,
             history: History::default(),
+            coverage: None,
             redecode: *redecode,
         })
     }
@@ -413,6 +419,9 @@ impl Core {
         self.ikind = K_NONE;
         self.history.fetched = None;
         self.history.via = 0;
+        if let Some(c) = self.coverage.as_deref_mut() {
+            c.fetched = None;
+        }
         self.redecode = false;
         self.last_stop = None;
         self.stop = false;
@@ -430,6 +439,9 @@ impl Core {
         self.ikind = K_NONE;
         self.history.fetched = None;
         self.history.via = 0;
+        if let Some(c) = self.coverage.as_deref_mut() {
+            c.fetched = None;
+        }
         self.s.ln.cc = 6;
     }
 
@@ -607,6 +619,9 @@ impl Core {
         self.op_pc = pc;
         if H::WATCH && self.history.enabled() {
             self.history.fetched = Some(self.history_fetch(fetch as u64));
+        }
+        if let Some(c) = self.coverage.as_deref_mut() {
+            c.fetched = Some(fetch as u64);
         }
         self.s.rmw = self.rmw;
         let nxt = pc.wrapping_add(2);
@@ -1047,10 +1062,11 @@ impl Core {
             || self.s.cp.is_some()
             || self.s.pf.is_some();
         match (self.s.seg.is_some(), watching) {
-            (false, false) => self.cycles(h, limit),
-            (true, false) => self.cycles(&mut Profiled(h), limit),
-            (false, true) => self.cycles(&mut Watched(h), limit),
-            (true, true) => self.cycles(&mut Profiled(&mut Watched(h)), limit),
+            (false, false) if self.coverage.is_none() => self.cycles::<_, false>(h, limit),
+            (false, false) => self.cycles::<_, true>(h, limit),
+            (true, false) => self.cycles::<_, true>(&mut Profiled(h), limit),
+            (false, true) => self.cycles::<_, true>(&mut Watched(h), limit),
+            (true, true) => self.cycles::<_, true>(&mut Profiled(&mut Watched(h)), limit),
         }
     }
 
@@ -1192,7 +1208,8 @@ impl Core {
         [self.layout as u8, operand(1), operand(2)]
     }
 
-    fn cycles<H: Host>(&mut self, h: &mut H, limit: i64) {
+    /// The run loop; with `COVER` it feeds the opcode coverage recorder when armed.
+    fn cycles<H: Host, const COVER: bool>(&mut self, h: &mut H, limit: i64) {
         self.stop = false;
         self.last_stop = None;
         let mut t = self.t;
@@ -1253,6 +1270,11 @@ impl Core {
                     .take()
                     .unwrap_or_else(|| self.history_fetch((t - 1) as u64));
                 self.history.push(&self.cpu, clock, clock, bytes, mapping);
+            }
+            if COVER && self.idx == 0 && self.layout < BRK_LAYOUT {
+                if let Some(c) = self.coverage.as_deref_mut() {
+                    c.mark(self.cpu.pc, self.layout as u8, t);
+                }
             }
             self.idx += 1;
             if H::WATCH {

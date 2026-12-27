@@ -649,6 +649,37 @@ cartridge RAM enable and cartridge presence. The selected bank starts
 at bit 7. Use `rows["mapping"] >> 7` for the bank per fetch and
 `cartridge.mapping(int(row["mapping"]))` for the full cartridge selection.
 
+## Opcode coverage
+
+The opcode coverage recorder keeps the first fetch of each opcode the C64 CPU runs at each
+PC, for a caller that needs the code a run reached and not its order (no pure-Python
+equivalent: the Python `Machine` raises `NotImplementedError` from `coverage_arm`).
+
+```python
+m.coverage_arm()              # record from now; re-arm: afresh
+m.run(limit)
+rows = m.coverage_array(take=False)   # read-only, COVERAGE_DTYPE: cycle, pc, opcode
+rows[rows["cycle"] < end]     # the pairs instructions fetched before `end` ran
+m.coverage_array()            # the same, the recorder emptied
+m.coverage_armed              # True
+m.coverage_disarm()           # stop, dropping the rows
+```
+
+- The rows are one per pair of `pc` (uint16) and `opcode` (uint8), in execution order, with
+  the `cycle` (uint64) of its first opcode fetch: what an [instruction
+  history](#instruction-history) long enough to hold the run lists for the first of each
+  pair. A pair is among the instructions fetched before a cycle exactly when its row is, so a
+  run may go past an end that is known only afterwards.
+- The instructions are the history's: one parked at the end of a run, or at a breakpoint,
+  enters once it runs, a `JAM` enters, an interrupt sequence has no row of its own, and a
+  byte rewritten to another opcode is another pair.
+- `take=True`, the default, empties the recorder and leaves it armed: each pair is recorded
+  again at its next fetch. An array owns its rows and stays valid as the machine runs.
+- The recorder is excluded from the digest and changes no run; `reset` keeps it, a clone
+  or a restored checkpoint starts disarmed. Armed alone it runs an instance of the run loop
+  of its own, without the watchpoints' checks. Armed from a hook, it records from the next
+  `run` at the latest.
+
 ## Copy provenance
 
 The copy provenance recorder logs the C64 CPU's stores of a byte it loaded from memory
