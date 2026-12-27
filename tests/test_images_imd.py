@@ -6,7 +6,7 @@ import json
 
 import numpy as np
 import pytest
-from imagegen import random_d64
+from imagegen import errored_d81, random_d64
 
 from vagrant_moses.drive import MfmDisk as MediaDisk
 from vagrant_moses.images import D81, d81, disks, imd, mfm, mfmcap, write_d64
@@ -146,29 +146,9 @@ def test_imd_of_a_1581_disk_is_a_1581_drive_disk():
     assert np.array_equal(d81.read_d81(disks.from_disk(disk, "d81")).data, image.data)
 
 
-def test_d81_tracks_roundtrip_with_errors():
-    rng = np.random.default_rng(5)
-    image = D81(rng.integers(0, 256, (3200, 256), np.uint8))
-    pairs = {
-        100: E.HEADER_NOT_FOUND,
-        202: E.HEADER_CHECKSUM,
-        304: E.DATA_NOT_FOUND,
-        406: E.DATA_CHECKSUM,
-    }
-    for row, err in pairs.items():
-        image.errors[row : row + 2] = err
-        if err != E.DATA_CHECKSUM:
-            image.data[row : row + 2] = 0
-    image.errors[500], image.errors[501] = E.OK, E.DATA_CHECKSUM
-    media = d81.to_tracks(image)
-    assert len(media) == 160
-    assert all(len(m[0]) == mfm.TRACK_BYTES for m in media.values())
-    data, mark = media[(0, 1)]
-    rec = mfm.decode_track(data, mark, True).sectors
-    assert (rec["h"] == 0).all() and (rec["c"] == 0).all()
-    back = d81.from_decodes(MfmDisk.from_media("d81", media).tracks)
-    expect = image.errors.copy()
-    expect[500] = E.DATA_CHECKSUM
+def test_d81_errors_roundtrip_through_a_disk_of_tracks():
+    image, expect = errored_d81()
+    back = d81.from_decodes(MfmDisk.from_media("d81", d81.to_tracks(image)).tracks)
     assert np.array_equal(back.errors, expect)
     assert np.array_equal(back.data, image.data)
 

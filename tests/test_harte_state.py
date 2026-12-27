@@ -22,12 +22,6 @@ FLAGS = 0xCF
 MAGIC = frozenset((0x8B, 0xAB))
 
 
-def _cached(op):
-    if not (harte.CACHE / harte.SHA[:12] / f"{op:02x}.json.gz").exists():
-        pytest.skip("no cached cases: run tools/harte_cycles.py")
-    return harte.cases(op, harte.want(op))
-
-
 def _on_ports(case):
     """A case that touches the CPU port's registers, which are not RAM on a C64."""
     addrs = [a for a, _ in case["ram"]] + [a for a, _ in case["cycles"]]
@@ -61,7 +55,7 @@ def test_state_matches_single_step_tests(backend, op):
         if backend == "native"
         else partial(vm.Machine, backend=backend)
     )
-    for case in _cached(op):
+    for case in harte.cached(op, harte.want(op)):
         if _on_ports(case):
             continue
         regs, ram = run(fresh(), case)
@@ -73,6 +67,6 @@ def test_state_matches_single_step_tests(backend, op):
 @pytest.mark.corpus
 def test_decimal_cases_are_present_and_exercise_the_flag():
     """The decimal opcodes are checked in full, and about half their cases set D."""
-    cases = _cached(0x69)
+    cases = harte.cached(0x69, harte.want(0x69))
     assert len(cases) == 10_000
     assert 4000 < sum(c["regs"][5] & 8 != 0 for c in cases) < 6000

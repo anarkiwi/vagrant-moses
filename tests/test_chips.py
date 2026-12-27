@@ -119,22 +119,25 @@ PAL_FRAME = PAL_GEOMETRY[0] * PAL_GEOMETRY[1]
 NTSC_FRAME = NTSC_GEOMETRY[0] * NTSC_GEOMETRY[1]
 
 
-def test_vic_raster_irq_latches_until_cleared():
-    sched, fired = Scheduler(), []
-    vic = Vic(sched, False, fired.append, lambda _s: None)
-    vic.write(0x1A, 0x01)  # enable the raster flag
-    vic.write(0x12, 100)  # compare at line 100
-    sched.run(2 * PAL_FRAME)
-    sched.run(2 * 2 * PAL_FRAME)  # second frame: flag already set, no re-assert
-    assert fired == [True] and vic.irq_flags & 0x01
-
-
-def test_vic_clearing_the_raster_flag_reasserts_next_frame():
+def _vic_after_a_raster_irq():
+    """``(scheduler, vic, IRQ line changes)`` a frame after enabling the raster flag with
+    the compare at line 100."""
     sched, fired = Scheduler(), []
     vic = Vic(sched, False, fired.append, lambda _s: None)
     vic.write(0x1A, 0x01)
     vic.write(0x12, 100)
     sched.run(2 * PAL_FRAME)
+    return sched, vic, fired
+
+
+def test_vic_raster_irq_latches_until_cleared():
+    sched, vic, fired = _vic_after_a_raster_irq()
+    sched.run(2 * 2 * PAL_FRAME)  # second frame: flag already set, no re-assert
+    assert fired == [True] and vic.irq_flags & 0x01
+
+
+def test_vic_clearing_the_raster_flag_reasserts_next_frame():
+    sched, vic, fired = _vic_after_a_raster_irq()
     vic.write(0x19, 0x01)  # clear the raster flag -> the IRQ line falls
     assert fired == [True, False]
     sched.run(2 * 2 * PAL_FRAME)  # re-asserts on the next crossing

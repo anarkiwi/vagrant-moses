@@ -163,18 +163,17 @@ def _machine(src, frames=True, budget=None):
     return m, rec, fr, labels
 
 
+def _decoded(mc):
+    """The decode of the instruction the machine is about to run."""
+    sp = mc.mpu.sp
+    return dict(pc=mc.mpu.pc, t=mc.cycle, a=mc.mpu.a, x=mc.mpu.x, y=mc.mpu.y, sp=sp,
+                p=mc.ram[0x100 | (sp + 1) & 0xFF], op=mc.ram[mc.mpu.pc])  # fmt: skip
+
+
 def _trace(m, labels, cycles):
     """The decode trace of the plain machine: no interrupt is redirected."""
     out = []
-
-    def hook(mc):
-        sp = mc.mpu.sp
-        out.append(
-            dict(pc=mc.mpu.pc, t=mc.cycle, a=mc.mpu.a, x=mc.mpu.x, y=mc.mpu.y, sp=sp,
-                 p=mc.ram[0x100 | (sp + 1) & 0xFF], op=mc.ram[mc.mpu.pc])  # fmt: skip
-        )
-
-    m.set_decode_hook(hook)
+    m.set_decode_hook(lambda mc: out.append(_decoded(mc)))
     m.run(m.reset(labels["main"]) + cycles)
     m.set_decode_hook(None)
     return out
@@ -421,11 +420,6 @@ def _call_run(native, cycles=40_000):
         return calls.records(), m, labels
     trace, left = [], list(queue)
 
-    def hook(mc):
-        trace.append(dict(pc=mc.mpu.pc, t=mc.cycle, a=mc.mpu.a, x=mc.mpu.x, y=mc.mpu.y,
-                          sp=mc.mpu.sp, p=mc.ram[0x100 | (mc.mpu.sp + 1) & 0xFF],
-                          op=mc.ram[mc.mpu.pc]))  # fmt: skip
-
     def trap(mc):
         if not left:
             mc.stop = True
@@ -437,7 +431,7 @@ def _call_run(native, cycles=40_000):
         mc.mpu.sp, mc.mpu.pc = (sp - 2) & 0xFF, pc
         return True
 
-    m.set_decode_hook(hook)
+    m.set_decode_hook(lambda mc: trace.append(_decoded(mc)))
     m.set_trap(trap, {labels["idle"]})
     m.run(m.reset(labels["idle"]) + cycles)
     return trace, m, labels
@@ -464,6 +458,15 @@ def test_interrupts_inside_a_play_call_are_events_of_its_record():
     assert _call_run(True)[1].ram[0x80] == m.ram[0x80] > 0
 
 
+def _limited_calls(**limits):
+    """``(recorder, calls)`` after the init and six play calls run under ``limits``."""
+    m, rec, _, labels = _machine(CALLS, frames=False)
+    queue = [(1, labels["init"], 0)] + [(2, labels["play"], 0)] * 6
+    calls = smc.Calls(rec, queue, labels["idle"], **limits)
+    m.run(m.reset(labels["idle"]) + 40_000)
+    return rec, calls
+
+
 def _init_insns():
     """The instructions of the init call, from the plain run's decode trace."""
     trace, _, labels = _call_run(False)
@@ -484,10 +487,7 @@ def _init_insns():
 def test_a_call_queue_stops_at_its_budget(budget, outcome, left):
     n = _init_insns()
     budget = smc.Budget(*(n + 5 if v == "init" else v for v in budget))
-    m, rec, _, labels = _machine(CALLS, frames=False)
-    queue = [(1, labels["init"], 0)] + [(2, labels["play"], 0)] * 6
-    calls = smc.Calls(rec, queue, labels["idle"], budget=budget)
-    m.run(m.reset(labels["idle"]) + 40_000)
+    rec, calls = _limited_calls(budget=budget)
     rec.finish()
     calls.close()
     halts = calls.records().meta[1::7]
@@ -497,8 +497,5 @@ def test_a_call_queue_stops_at_its_budget(budget, outcome, left):
 
 
 def test_the_call_cycle_limit_is_the_unit_cycle_budget():
-    m, rec, _, labels = _machine(CALLS, frames=False)
-    queue = [(1, labels["init"], 0)] + [(2, labels["play"], 0)] * 6
-    calls = smc.Calls(rec, queue, labels["idle"], call_cycles=100)
-    m.run(m.reset(labels["idle"]) + 40_000)
+    _, calls = _limited_calls(call_cycles=100)
     assert smc.STOPS[calls.outcome] == "unit_cycles"

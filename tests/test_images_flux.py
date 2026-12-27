@@ -1,12 +1,9 @@
 """SCP and KryoFlux flux images and the format-independent capture container
 (``images.image``): loading, layout votes, revolutions and conversions."""
 
-import io
-import zipfile
-
 import numpy as np
 import pytest
-from imagegen import random_d64, random_d71, track_bits
+from imagegen import random_d64, random_d71, track_bits, zipped
 from vagrant_moses.images.synth import simulate_capture
 
 from vagrant_moses.images import (
@@ -70,14 +67,6 @@ def _stream_files(cylinders=(17, 18)):
         f"track{cyl:02d}.0.raw": write_stream(_flux_track(_track_bits(cyl + 1), 2))
         for cyl in cylinders
     }
-
-
-def _zip(files):
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as archive:
-        for name, data in files.items():
-            archive.writestr(name, data)
-    return buf.getvalue()
 
 
 def test_nbz_and_nb2_load_as_captures():
@@ -245,7 +234,7 @@ def test_read_streams_sources(tmp_path):
     mapping = read_streams(files)
     assert sorted(mapping) == [(17, 0), (18, 0)]
     assert sorted(read_streams(files, prefix="dump/track")) == [(17, 0)]
-    packed = _zip(files)
+    packed = zipped(files)
     assert sorted(read_streams(packed)) == [(17, 0), (18, 0)]
     (tmp_path / "set.zip").write_bytes(packed)
     assert sorted(read_streams(tmp_path / "set.zip", "track")) == [(17, 0), (18, 0)]
@@ -374,7 +363,7 @@ def test_d71_and_empty_imd_load():
 
 def test_kryoflux_zip_and_stream_names_load(tmp_path):
     files = _stream_files()
-    image = loads(_zip(files))
+    image = loads(zipped(files))
     assert image.kind == "kryoflux" and sorted(image.tracks) == [36, 38]
     one = loads(files["track17.0.raw"], "track17.0.raw")
     assert one.kind == "kryoflux" and sorted(one.tracks) == [36]
@@ -391,14 +380,14 @@ def test_flux_images_sniff_parse_and_load_as_disks(tmp_path):
     disk = disks.load(raw)
     assert sorted(disk.tracks) == [(0, 2), (0, 4)]
     files = _stream_files((0, 1))
-    assert disks.sniff(files) == "kryoflux" and disks.sniff(_zip(files)) == "kryoflux"
+    assert disks.sniff(files) == "kryoflux" and disks.sniff(zipped(files)) == "kryoflux"
     for name, data in files.items():
         (tmp_path / name).write_bytes(data)
     assert disks.sniff(tmp_path) == "kryoflux"
     assert disks.sniff(tmp_path / "track00.0.raw") == "kryoflux"
     kind, streams = disks.parse(tmp_path)
     assert kind == "kryoflux" and sorted(streams) == [(0, 0), (1, 0)]
-    disk = disks.load(_zip(files))
+    disk = disks.load(zipped(files))
     assert sorted(disk.tracks) == [(0, 2), (0, 4)]
     with pytest.raises(ValueError, match="no KryoFlux"):
         disks.sniff({"a.txt": b""})

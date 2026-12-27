@@ -7,6 +7,8 @@ import pytest
 from vagrant_moses import kernal, roms, smc
 from vagrant_moses.machine import Machine
 
+from driveroms import counter as _counter
+
 pytest.importorskip("cloudchaymber")
 pytestmark = pytest.mark.skipif(not smc.DRIVES, reason="no native drive trace")
 
@@ -16,19 +18,11 @@ UPLOAD = 0x0500
 READY = bytes([18, 5, 1, 4, 25, 46])
 
 
-def _rom(store: int) -> bytes:
-    """A 1541 ROM whose reset code at ``$C000`` loops ``INC store``, the rest ``NOP``s."""
-    rom = bytearray([0xEA] * 0x4000)
-    rom[:6] = bytes([0xEE, store & 0xFF, store >> 8, 0x4C, 0x00, 0xC0])
-    rom[-4:] = bytes([0x00, 0xC0, 0x00, 0xC0])
-    return bytes(rom)
-
-
 def _two_drives():
     """A machine with two 1541s of synthetic ROMs: unit 8 counts in ``$0400``, 9 in ``$0401``."""
     m = Machine(backend="native")
-    m.attach_drive(8, "1541", None, rom=_rom(0x0400))
-    m.attach_drive(9, "1541", None, rom=_rom(0x0401))
+    m.attach_drive(8, "1541", None, rom=_counter(0x0400))
+    m.attach_drive(9, "1541", None, rom=_counter(0x0401))
     return m
 
 

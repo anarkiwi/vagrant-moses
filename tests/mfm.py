@@ -9,6 +9,8 @@ from typing import Dict, Tuple
 import numpy as np
 
 from vagrant_moses.drive import MARK, MfmDisk, MfmTrack
+from vagrant_moses.images import crc
+from vagrant_moses.images.mfm import SYNC_BYTE_CELLS, SYNC_CELLS, WEIGHTS, cells
 
 TRACK_BYTES = 6250
 SECTORS, SECTOR_BYTES, LOGICAL = 10, 512, 256
@@ -16,21 +18,9 @@ CYLINDERS, DIR_TRACK = 80, 40
 GAP, FILL = 35, 0x4E
 
 
-def _table() -> np.ndarray:
-    c = np.arange(256, dtype=np.uint32) << 8
-    for _ in range(8):
-        c = np.where(c & 0x8000, (c << 1) ^ 0x1021, c << 1) & 0xFFFF
-    return c.astype(np.uint16)
-
-
-CRC_TABLE = _table()
-
-
-def crc16(data, crc: int = 0xFFFF) -> int:
-    """CRC-16-CCITT of ``data`` from ``crc``, as the WD1772 computes it."""
-    for b in np.asarray(data, np.uint8).tolist():
-        crc = (crc << 8 & 0xFFFF) ^ int(CRC_TABLE[(crc >> 8 ^ b) & 0xFF])
-    return crc
+def crc16(data, start: int = crc.PRESET) -> int:
+    """CRC-16-CCITT of ``data`` from ``start``, as the WD1772 computes it."""
+    return int(crc.crc16(np.asarray(data, np.uint8), start))
 
 
 def format_stream(cyl: int, side: int, sectors=None, literal: bool = False):
@@ -55,41 +45,22 @@ def format_stream(cyl: int, side: int, sectors=None, literal: bool = False):
 def write_track(stream, n: int = TRACK_BYTES, literal=None) -> MfmTrack:
     """The ``n``-byte track Write Track records from ``stream`` (bytes under ``literal``
     as they are), its last byte repeated to the index."""
-    table, src = CRC_TABLE.tolist(), np.asarray(stream, np.uint8).tolist()
+    table, src = crc.TABLE.tolist(), np.asarray(stream, np.uint8).tolist()
     lit = [False] * len(src) if literal is None else list(literal)
     data, flags = [], []
-    crc, sync3 = 0xFFFF, crc16([0xA1] * 3)
+    acc, sync3 = crc.PRESET, int(crc.SYNC3)
     for v, plain in zip(src, lit):
         if v == 0xF7 and not plain:
-            data += [crc >> 8, crc & 0xFF]
+            data += [acc >> 8, acc & 0xFF]
             flags += [0, 0]
             continue
         mark = v == 0xF5 and not plain
         data.append(0xA1 if mark else v)
         flags.append(MARK if mark else 0)
-        crc = sync3 if mark else (crc << 8 & 0xFFFF) ^ table[(crc >> 8 ^ v) & 0xFF]
+        acc = sync3 if mark else (acc << 8 & 0xFFFF) ^ table[(acc >> 8 ^ v) & 0xFF]
     data += [data[-1]] * (n - len(data))
     flags += [flags[-1]] * (n - len(flags))
     return MfmTrack(np.array(data[:n], np.uint8), np.array(flags[:n], np.uint8))
-
-
-SYNC_CELLS = (0x4489, 0x5224)
-MISSING_CLOCK = {0xA1: 10, 0xC2: 8}
-SYNC_BYTE_CELLS = 7
-_WEIGHTS = 1 << np.arange(15, -1, -1)
-
-
-def cells(data, prev: int = 0, mark=None) -> np.ndarray:
-    """MFM cells (clock, data per bit) of ``data`` after a bit ``prev``; marked A1/C2
-    miss their clock."""
-    data = np.asarray(data, np.uint8)
-    bits = np.unpackbits(data)
-    before = np.concatenate(([prev & 1], bits[:-1]))
-    c = np.stack((1 - (before | bits), bits), axis=1).ravel()
-    if mark is not None:
-        for v, k in MISSING_CLOCK.items():
-            c[16 * np.flatnonzero(np.asarray(mark, bool) & (data == v)) + k] = 0
-    return c
 
 
 def read_track_view(data, mark=None):
@@ -100,7 +71,7 @@ def read_track_view(data, mark=None):
     n = 16 * len(data)
     mark = np.zeros(len(data), bool) if mark is None else np.asarray(mark, bool)
     c = cells(np.r_[data[-1:], data], data[-2 % len(data)], np.r_[mark[-1:], mark])
-    words = np.lib.stride_tricks.sliding_window_view(c, 16) @ _WEIGHTS
+    words = np.lib.stride_tricks.sliding_window_view(c, 16) @ WEIGHTS
     syncs = np.flatnonzero(np.isin(words, SYNC_CELLS))
     syncs = syncs[syncs > 0]
     starts = np.r_[0, syncs]

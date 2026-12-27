@@ -118,9 +118,10 @@ def test_installed_vector_lifted_from_image():
     assert c64.installed_vector(mem, set(), (0x0314, 0x0400)) == (0x0314, True)
 
 
-def test_installed_vector_none_when_absent():
+@pytest.mark.parametrize("installed", [c64.installed_vector, c64.installed_handler])
+def test_installed_vector_and_handler_none_when_absent(installed):
     mem = bytearray(0x10000)
-    assert c64.installed_vector(mem, set(), (0x8000, 0x9000)) is None
+    assert installed(mem, set(), (0x8000, 0x9000)) is None
 
 
 def test_installed_handler_maps_to_target():
@@ -128,11 +129,6 @@ def test_installed_handler_maps_to_target():
     mem[0x0314] = 0x81
     mem[0x0315] = 0xEA
     assert c64.installed_handler(mem, {0x0314}, (0, 0)) == (0xEA81, True)
-
-
-def test_installed_handler_none_when_absent():
-    mem = bytearray(0x10000)
-    assert c64.installed_handler(mem, set(), (0x8000, 0x9000)) is None
 
 
 # --- dispatch stubs -----------------------------------------------------------

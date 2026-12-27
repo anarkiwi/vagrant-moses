@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import threading
+import time
 
 import pytest
 
@@ -25,3 +27,14 @@ def every_backend():
         return request.param
 
     return backend
+
+
+def threads_wall(target, count):
+    """Seconds for ``count`` threads each calling ``target`` once."""
+    pool = [threading.Thread(target=target) for _ in range(count)]
+    began = time.perf_counter()
+    for thread in pool:
+        thread.start()
+    for thread in pool:
+        thread.join()
+    return time.perf_counter() - began

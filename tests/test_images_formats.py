@@ -5,7 +5,7 @@ import hashlib
 
 import numpy as np
 import pytest
-from imagegen import BAM, formatted_d81, random_d64, random_d71
+from imagegen import BAM, errored_d81, formatted_d81, random_d64, random_d71
 from vagrant_moses.images.synth import simulate_capture
 
 from vagrant_moses.images import (
@@ -407,19 +407,7 @@ def test_d81_side_rows_follow_trans_ts():
 
 
 def test_d81_tracks_roundtrip_with_errors():
-    rng = np.random.default_rng(5)
-    image = D81(rng.integers(0, 256, (3200, 256), np.uint8))
-    pairs = {
-        100: E.HEADER_NOT_FOUND,
-        202: E.HEADER_CHECKSUM,
-        304: E.DATA_NOT_FOUND,
-        406: E.DATA_CHECKSUM,
-    }
-    for row, err in pairs.items():
-        image.errors[row : row + 2] = err
-        if err != E.DATA_CHECKSUM:
-            image.data[row : row + 2] = 0
-    image.errors[500], image.errors[501] = E.OK, E.DATA_CHECKSUM
+    image, expect = errored_d81()
     media = d81.to_tracks(image)
     assert len(media) == 160
     assert all(len(m[0]) == mfm.TRACK_BYTES for m in media.values())
@@ -428,8 +416,6 @@ def test_d81_tracks_roundtrip_with_errors():
     assert (rec["h"] == 0).all() and (rec["c"] == 0).all()
     decodes = {k: [mfm.decode_track(d, m, True)] for k, (d, m) in media.items()}
     back = d81.from_decodes(decodes)
-    expect = image.errors.copy()
-    expect[500] = E.DATA_CHECKSUM
     assert np.array_equal(back.errors, expect)
     assert np.array_equal(back.data, image.data)
     missing = d81.from_decodes({(0, 1): [], (99, 0): []})

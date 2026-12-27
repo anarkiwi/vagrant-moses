@@ -124,6 +124,7 @@ behaviour = true
 vectorize = true
 
 [tool.pysayme.allow]
+"tests/mediagen.py:build_disk.put -> src/vagrant_moses/media.py:write_file" = "the fixture lays out disk images without media.write_file, so the reader tests do not depend on the writer under test"
 "src/vagrant_moses/machine.py:Machine.dma_read -> src/vagrant_moses/program.py:_peek" = "bus read versus driver-program memory peek"
 "src/vagrant_moses/images/p64.py:_decode_bit -> src/vagrant_moses/images/p64.py:_encode_bit" = "range coder decode and encode halves mirror each other"
 "src/vagrant_moses/images/p64.py:_decode_flag -> src/vagrant_moses/images/p64.py:_encode_flag" = "range coder decode and encode halves mirror each other"
