@@ -10,17 +10,11 @@ import harte  # pylint: disable=wrong-import-position
 from vagrant_moses import machine as vm  # pylint: disable=wrong-import-position
 
 
-def _cached(op):
-    if not (harte.CACHE / harte.SHA[:12] / f"{op:02x}.json.gz").exists():
-        pytest.skip("no cached cases: run tools/harte_cycles.py")
-    return harte.cases(op, harte.CYCLE_CASES)
-
-
 @pytest.mark.parametrize("op", harte.OPS, ids=lambda op: f"{op:02x}")
 @pytest.mark.corpus
 def test_bus_cycles_match_single_step_tests(op):
     """Every case's cycles."""
-    for case in _cached(op):
+    for case in harte.cached(op, harte.CYCLE_CASES):
         assert harte.check(case) == [], case
 
 

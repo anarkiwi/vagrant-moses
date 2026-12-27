@@ -12,6 +12,7 @@ from vagrant_moses import machine as vm
 from vagrant_moses.machine import Breakpoint, Machine, Stop, Watchpoint
 
 from asm import place
+from driveroms import counter as _counter, rom as _rom
 from test_drive_smc import PROG, READY, UPLOAD, _uploader
 from test_drive_smc import fixture_dos  # pylint: disable=unused-import
 
@@ -29,19 +30,6 @@ SPIN = QUIET + "l: JMP l\n"  # no interrupts, no badlines: an instruction every 
 COUNT = QUIET + "l: INC $2000\n  JMP l\n"
 INC, LOOP = 0xC000, 0xC003
 MW = bytes([0xA9, 0x5A, 0x8D, 0x10, 0x05, 0x60])  # LDA #$5A, STA $0510, RTS
-
-
-def _rom(code: bytes) -> bytes:
-    """A 1541 ROM whose reset runs ``code`` at ``$C000``, the rest ``NOP``s."""
-    rom = bytearray([0xEA] * 0x4000)
-    rom[: len(code)] = code
-    rom[-4:] = bytes([0x00, 0xC0, 0x00, 0xC0])
-    return bytes(rom)
-
-
-def _counter(store: int) -> bytes:
-    """``INC store`` (6 cycles), ``JMP $C000`` (3)."""
-    return _rom(bytes([0xEE, store & 0xFF, store >> 8, 0x4C, 0x00, 0xC0]))
 
 
 def _machine(src=SPIN, roms=(_counter(0x0400), _counter(0x0401))):

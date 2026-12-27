@@ -1,10 +1,8 @@
 """Per-track features of one image and its whole-track scenarios (from nybulah)."""
 
-import io
-import zipfile
-
 import numpy as np
 import pytest
+from imagegen import zipped
 
 from vagrant_moses.images import gcr, regions, write_g64, write_nib
 from vagrant_moses.images import corpus as storage, corpus_stats, survey
@@ -180,21 +178,13 @@ def test_nib_and_g64_images():
     assert first["start_bit"].min() == 0
 
 
-def _zip(members):
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as archive:
-        for name, data in members.items():
-            archive.writestr(name, data)
-    return buf.getvalue()
-
-
 @pytest.fixture(name="corpus", scope="module")
 def corpus_fixture(tmp_path_factory):
     root = tmp_path_factory.mktemp("corpus")
     nib = write_nib(survey_nib())
     g64 = write_g64(to_g64(loads(nib)))
-    inner = _zip({"disk.nib": nib, "disk.g64": g64, "notes.txt": b"x"})
-    (root / "outer.zip").write_bytes(_zip({"set/inner.zip": inner, "bad.zip": b"no"}))
+    inner = zipped({"disk.nib": nib, "disk.g64": g64, "notes.txt": b"x"})
+    (root / "outer.zip").write_bytes(zipped({"set/inner.zip": inner, "bad.zip": b"no"}))
     (root / "broken.nib").write_bytes(b"MNIB-1541-RAW" + bytes(19))
     (root / "corrupt.zip").write_bytes(b"PK no zip")
     return root

@@ -33,9 +33,14 @@ def setlfs(lfn, dev, sec):
     return bytes((0xA9, lfn, 0xA2, dev, 0xA0, sec)) + jsr("SETLFS")
 
 
+def axy(a, xy):
+    """``LDA #a; LDX #<xy; LDY #>xy``."""
+    return bytes((0xA9, a, 0xA2, xy & 0xFF, 0xA0, xy >> 8))
+
+
 def setnam(length):
     """``LDA #len; LDX #<NAME; LDY #>NAME; JSR SETNAM``."""
-    return bytes((0xA9, length, 0xA2, NAME & 0xFF, 0xA0, NAME >> 8)) + jsr("SETNAM")
+    return axy(length, NAME) + jsr("SETNAM")
 
 
 def lda(value):
@@ -194,7 +199,7 @@ def save_code(start, end):
 
 def load_code(verify, addr):
     """``LDA #verify; LDX #<addr; LDY #>addr; JSR LOAD``."""
-    return bytes((0xA9, verify, 0xA2, addr & 0xFF, 0xA0, addr >> 8)) + jsr("LOAD")
+    return axy(verify, addr) + jsr("LOAD")
 
 
 def test_save_load_round_trip(host, tmp_path):

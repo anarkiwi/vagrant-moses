@@ -14,6 +14,7 @@ from vagrant_moses.machine import Machine
 
 import machine_diff
 from asm import assemble, place
+from backends import threads_wall
 
 pytest.importorskip("jennings")
 pytestmark = pytest.mark.skipif(not vm.NATIVE, reason="vagrant_moses._core not built")
@@ -237,17 +238,8 @@ def test_the_gil_is_released_and_machines_run_in_parallel():
         machine.ram[ORG : ORG + len(code)] = code
         machine.run(machine.reset(ORG) + 3_000_000)
 
-    def wall(n):
-        threads = [threading.Thread(target=spin) for _ in range(n)]
-        began = time.perf_counter()
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        return time.perf_counter() - began
-
-    single = min(wall(1) for _ in range(3))
-    assert wall(4) < 2.5 * single + 0.2
+    single = min(threads_wall(spin, 1) for _ in range(3))
+    assert threads_wall(spin, 4) < 2.5 * single + 0.2
 
 
 def test_another_thread_is_refused_while_the_machine_runs():

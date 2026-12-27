@@ -21,6 +21,7 @@ from vagrant_moses import machine as vm
 from vagrant_moses.machine import Machine, boot_cycle
 from vagrant_moses.program import Program, R
 from vagrant_moses.sid import PyNativeSid
+from vagrant_moses.sidhost import _PyTrapMachine, _STALE as _ALL
 
 from asm import IRQ_RETURN, assemble
 
@@ -61,34 +62,17 @@ class Sid:
         self.writes.append((cycle, register, value))
 
 
-class RefMachine(Machine):
-    """The Python machine with irqhost's trap and a per-decode trace."""
+class RefMachine(_PyTrapMachine):
+    """The Python machine with sidhost's trap, armed only at ``idle``, and a per-decode
+    trace."""
 
-    def __init__(self, *args, trap, trace, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.trap, self.trace = trap, trace
-        self.idle, self.armed, self.watch = None, False, frozenset()
-
-    def __setitem__(self, addr, value):
-        super().__setitem__(addr, value)
-        if addr <= 1 and self.armed:
-            self.watch = _ALL
+    def __init__(self, *args, trace, **kwargs):
+        super().__init__(*args, interrupted=bool, **kwargs)
+        self.trace = trace
 
     def _decode(self):
         self.trace(self)
-        if not self.armed and self.mpu.pc == self.idle:
-            self.armed, self.watch = True, _ALL
-        while self.mpu.pc in self.watch and self.trap(self):
-            pass
         super()._decode()
-
-
-class _Anywhere:
-    def __contains__(self, _addr):
-        return True
-
-
-_ALL = _Anywhere()
 
 
 class Run(NamedTuple):
@@ -378,7 +362,6 @@ def run(seed: int, cycles: int, backend: str, logged: bool = False) -> Run:
             ntsc,
             {mm.SID_BASE: dev},
             cia_new,
-            backend="python",
             trap=trap,
             trace=lambda m: _snapshot(trace, m),
         )

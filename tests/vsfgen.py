@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -370,17 +370,22 @@ class Observation:
     def digest(self) -> Dict[str, str]:
         """SHA-256 prefixes of each part."""
         return {
-            part: hashlib.sha256(getattr(self, part).tobytes()).hexdigest()[:24]
-            for part in ("ram", "colour")
+            part.name: hashlib.sha256(getattr(self, part.name).tobytes()).hexdigest()[
+                :24
+            ]
+            for part in fields(self)
         }
 
     @classmethod
-    def of(cls, ram, colour) -> "Observation":
-        """Normalise raw dumps: zero ``$00``/``$01`` and the colour high nibbles."""
+    def of(cls, ram, colour, *more) -> "Observation":
+        """Normalise raw dumps: zero ``$00``/``$01`` and the colour high nibbles; ``more``
+        parts are kept as they are."""
         ram = np.frombuffer(bytes(ram), np.uint8).copy()
         ram[:2] = 0
         colour = np.frombuffer(bytes(colour), np.uint8) & 0x0F
-        return cls(ram, colour)
+        return cls(
+            ram, colour, *(np.frombuffer(bytes(m), np.uint8).copy() for m in more)
+        )
 
 
 def cpu_state(data: bytes) -> Tuple[bytes, Dict[str, int]]:

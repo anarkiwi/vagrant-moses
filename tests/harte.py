@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from typing import Dict, List, Tuple
 
+import pytest
 from cloudchaymber.isa import OPCODES
 from fixturecache import Cache, Entry
 
@@ -70,6 +71,13 @@ def cases(op: int, count: int = 0, cache: Path = CACHE) -> List[dict]:
     """The first ``count`` cases of ``op`` (all fetched: see :func:`want`), cached trimmed."""
     with gzip.open(cached_path(op, cache), "rt") as src:
         return json.load(src)[: count or None]
+
+
+def cached(op: int, count: int) -> List[dict]:
+    """:func:`cases` of ``op`` already in the cache; skips the test when there are none."""
+    if not (CACHE / SHA[:12] / f"{op:02x}.json.gz").exists():
+        pytest.skip("no cached cases: run tools/harte_cycles.py")
+    return cases(op, count)
 
 
 class Probe(Machine):

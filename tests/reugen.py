@@ -19,6 +19,7 @@ from vagrant_moses.memmap import banking
 from vagrant_moses.machine import Machine
 from vagrant_moses.reu import FROM_REU, SIZES, SWAP, TO_REU, VERIFY, geometry
 
+import vsfgen
 from asm import assemble
 
 LOAD, CODE, RESULTS, OPNO, IRQIDX, IRQLOG, END = (
@@ -653,27 +654,10 @@ def coverage(programs) -> Dict[str, Dict]:
 
 
 @dataclass
-class Observation:
+class Observation(vsfgen.Observation):
     """What a run leaves: C64 RAM, colour RAM nibbles and the REU, port bytes masked."""
 
-    ram: np.ndarray
-    colour: np.ndarray
     reu: np.ndarray
-
-    def digest(self) -> Dict[str, str]:
-        """SHA-256 prefixes of each part."""
-        return {
-            part: hashlib.sha256(getattr(self, part).tobytes()).hexdigest()[:24]
-            for part in ("ram", "colour", "reu")
-        }
-
-    @classmethod
-    def of(cls, ram, colour, reu) -> "Observation":
-        """Normalise raw dumps: zero ``$00``/``$01`` and the colour high nibbles."""
-        ram = np.frombuffer(bytes(ram), np.uint8).copy()
-        ram[:2] = 0
-        colour = np.frombuffer(bytes(colour), np.uint8) & 0x0F
-        return cls(ram, colour, np.frombuffer(bytes(reu), np.uint8).copy())
 
 
 def run(program: Program, backend: Optional[str] = None, limit: int = 4_000_000):

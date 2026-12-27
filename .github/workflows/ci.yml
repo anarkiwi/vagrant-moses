@@ -36,6 +36,11 @@ jobs:
         run: pylint src tests scripts tools
       - name: clang-format (LLVM) of the libresidfp shim
         run: clang-format --style=LLVM --dry-run --Werror crates/moses-core/csrc/*.cpp
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pysayme
+          key: pysayme-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: pysayme-${{ runner.os }}-${{ matrix.python-version }}-
       - name: pysayme (behaviour mode)
         run: pysayme check
       - name: Cache SingleStepTests 6502 cases

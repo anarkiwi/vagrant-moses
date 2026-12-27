@@ -1,4 +1,4 @@
-"""Benchmark the Python and native machines, with and without a SID.
+"""Time the Python and native machines, with and without a SID.
 
 ``play``: a CIA IRQ plays a SID routine with indexed writes while the main loop runs an
 ``(zp),Y`` copy, illegal opcodes and a ``$D012`` spin, with all sprites enabled.
@@ -28,6 +28,7 @@ from vagrant_moses.machine import Machine, NativeSid, boot_cycle
 
 from asm import IRQ_RETURN, place, timer_irq
 from backends import BACKENDS
+from driveroms import counter
 
 ORG, IRQ, TABLE, SLICES = 0x1000, 0x1200, 0x1300, 10
 SOURCE = f"""
@@ -110,18 +111,10 @@ class Counted:
         self.count += len(self.dev.drain_writes())
 
 
-def drive_rom() -> bytes:
-    """A 1541 ROM whose reset loops ``INC $0400``, ``JMP $C000``."""
-    rom = bytearray([0xEA] * 0x4000)
-    rom[:6] = bytes([0xEE, 0x00, 0x04, 0x4C, 0x00, 0xC0])
-    rom[-4:] = bytes([0x00, 0xC0, 0x00, 0xC0])
-    return bytes(rom)
-
-
 def attach(machine, drives, unmet):
     """Attach ``drives`` 1541s from unit 8, each with stops that never stop it if ``unmet``."""
     for unit in range(8, 8 + drives):
-        machine.attach_drive(unit, "1541", None, rom=drive_rom())
+        machine.attach_drive(unit, "1541", None, rom=counter(0x0400))
         if unmet:
             machine.drive_breakpoint(unit, 0x1234)
             machine.drive_watchpoint(unit, 0x0700, 0x07FF)

@@ -2,27 +2,61 @@
 
 from __future__ import annotations
 
+import io
+import zipfile
+
 import numpy as np
 
 from vagrant_moses.images import D64, D71, D81, gcr
-from vagrant_moses.images.sector import format_track
+from vagrant_moses.images.sector import SectorError, format_track
 
 BAM = 357
 NIB_BITS = 0x2000 * 8
 
 
-def random_d64(sectors=683, seed=0, disk_id=b"XY"):
-    """A D64 of random sectors with ``disk_id`` in its BAM."""
-    image = D64(np.random.default_rng(seed).integers(0, 256, (sectors, 256), np.uint8))
+def _random(kind, sectors, seed, disk_id):
+    image = kind(np.random.default_rng(seed).integers(0, 256, (sectors, 256), np.uint8))
     image.data[BAM, 0xA2:0xA4] = list(disk_id)
     return image
+
+
+def random_d64(sectors=683, seed=0, disk_id=b"XY"):
+    """A D64 of random sectors with ``disk_id`` in its BAM."""
+    return _random(D64, sectors, seed, disk_id)
 
 
 def random_d71(seed=0, disk_id=b"QZ"):
     """A D71 of random sectors with ``disk_id`` in its BAM."""
-    image = D71(np.random.default_rng(seed).integers(0, 256, (1366, 256), np.uint8))
-    image.data[BAM, 0xA2:0xA4] = list(disk_id)
-    return image
+    return _random(D71, 1366, seed, disk_id)
+
+
+def errored_d81():
+    """A random D81 with each kind of sector error on a pair of rows, and the errors its
+    tracks read back as."""
+    image = D81(np.random.default_rng(5).integers(0, 256, (3200, 256), np.uint8))
+    pairs = {
+        100: SectorError.HEADER_NOT_FOUND,
+        202: SectorError.HEADER_CHECKSUM,
+        304: SectorError.DATA_NOT_FOUND,
+        406: SectorError.DATA_CHECKSUM,
+    }
+    for row, err in pairs.items():
+        image.errors[row : row + 2] = err
+        if err != SectorError.DATA_CHECKSUM:
+            image.data[row : row + 2] = 0
+    image.errors[500], image.errors[501] = SectorError.OK, SectorError.DATA_CHECKSUM
+    expect = image.errors.copy()
+    expect[500] = SectorError.DATA_CHECKSUM
+    return image, expect
+
+
+def zipped(members):
+    """The bytes of a zip archive of ``members`` (name: data)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buf.getvalue()
 
 
 def formatted_d81(name=b"NYBULAH", disk_id=b"QZ"):
