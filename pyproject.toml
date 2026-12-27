@@ -50,7 +50,7 @@ dev = [
     "zstandard",
     "black>=24",
     "pylint>=3",
-    "pysayme>=0.4",
+    "pysayme>=0.15",
     "pytest>=7",
     "pytest-cov>=4",
     "pytest-timeout>=2",
@@ -117,8 +117,11 @@ python-packages = ["vagrant_moses"]
 features = ["pyo3/extension-module"]
 
 [tool.pysayme]
-roots = ["src"]
+roots = ["src", "tests", "tools", "scripts"]
+strict-roots = true
+strict-reasons = true
 behaviour = true
+vectorize = true
 
 [tool.pysayme.allow]
 "src/vagrant_moses/machine.py:Machine.dma_read -> src/vagrant_moses/program.py:_peek" = "bus read versus driver-program memory peek"
