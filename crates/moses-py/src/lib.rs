@@ -1616,6 +1616,47 @@ impl Machine {
         Ok(out)
     }
 
+    /// Record the first fetch of each opcode at each PC from now, dropping any recorded.
+    fn coverage_arm(&self) -> PyResult<()> {
+        self.core()?.coverage = Some(Box::default());
+        Ok(())
+    }
+
+    /// Stop recording opcode coverage and drop it.
+    fn coverage_disarm(&self) -> PyResult<()> {
+        self.core()?.coverage = None;
+        Ok(())
+    }
+
+    #[getter]
+    fn coverage_armed(&self) -> PyResult<bool> {
+        Ok(self.core()?.coverage.is_some())
+    }
+
+    /// The first fetch of each opcode at each PC, in execution order. With take=True, each
+    /// is recorded again when it next runs.
+    #[pyo3(signature = (take=true))]
+    fn coverage_array<'py>(&self, py: Python<'py>, take: bool) -> PyResult<Bound<'py, PyAny>> {
+        const SIZE: usize = 11;
+        let numpy = py.import("numpy")?;
+        let dtype = machine_tuple(py, "COVERAGE_DTYPE")?;
+        let mut coverage = self.core()?.coverage.as_deref_mut();
+        let rows = coverage.as_deref().map_or(&[][..], |c| c.rows());
+        let data = PyBytes::new_with(py, rows.len() * SIZE, |buf| {
+            for (row, chunk) in rows.iter().zip(buf.as_chunks_mut::<SIZE>().0) {
+                chunk[..8].copy_from_slice(&row.cycle.to_ne_bytes());
+                chunk[8..10].copy_from_slice(&row.pc.to_ne_bytes());
+                chunk[10] = row.op;
+            }
+            Ok(())
+        })?;
+        let out = numpy.call_method1("frombuffer", (data, dtype))?;
+        if let (true, Some(c)) = (take, coverage.as_mut()) {
+            c.clear();
+        }
+        Ok(out)
+    }
+
     /// C64 or attached drive instruction starts in host and local cycles.
     #[pyo3(signature = (unit=None, take=true))]
     fn execution_array<'py>(

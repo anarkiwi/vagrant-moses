@@ -193,6 +193,11 @@ HISTORY_DTYPE = np.dtype(
 )
 """Fetch records returned by ``Machine.history_array``."""
 
+COVERAGE_DTYPE = np.dtype(
+    [("cycle", np.uint64), ("pc", np.uint16), ("opcode", np.uint8)]
+)
+"""First fetches returned by ``Machine.coverage_array``."""
+
 
 EXECUTION_DTYPE = np.dtype(
     [("cycle", np.uint64), ("local", np.uint64)]
@@ -1180,6 +1185,23 @@ class Machine(Bus, Inputs):
         """The Python machine has no recorded instructions."""
         del take
         return np.frombuffer(b"", dtype=HISTORY_DTYPE)
+
+    def coverage_arm(self, *_args, **_kwargs):
+        """Opcode coverage is native only (``docs/native.md``, Opcode coverage)."""
+        raise NotImplementedError("opcode coverage is native only")
+
+    def coverage_disarm(self) -> None:
+        """Nothing to disarm: opcode coverage is native only."""
+
+    @property
+    def coverage_armed(self) -> bool:
+        """Never armed: opcode coverage is native only."""
+        return False
+
+    def coverage_array(self, take: bool = True) -> np.ndarray:
+        """None recorded: opcode coverage is native only."""
+        del take
+        return np.frombuffer(b"", dtype=COVERAGE_DTYPE)
 
     def execution_array(
         self, unit: Optional[int] = None, take: bool = True

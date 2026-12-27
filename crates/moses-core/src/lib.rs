@@ -6,6 +6,7 @@ pub mod calls;
 pub mod cart;
 pub mod cia;
 pub mod copies;
+pub mod coverage;
 pub mod device;
 pub mod digest;
 pub mod drive;
