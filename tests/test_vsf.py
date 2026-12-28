@@ -15,6 +15,7 @@ from vagrant_moses.machine import Machine, boot_cycle
 
 from asm import place
 from backends import BACKENDS
+from vsf_progs import module
 
 pytest.importorskip("jennings")
 
@@ -23,11 +24,6 @@ import vsfgen  # pylint: disable=wrong-import-position
 DATA = Path(__file__).parent / "data"
 FIXTURE = json.loads((DATA / "vsf_vice.json").read_text())
 ORG = 0x1000
-
-
-def _module(name: str, major: int, minor: int, body: bytes) -> bytes:
-    head = name.encode().ljust(16, b"\0") + bytes((major, minor))
-    return head + struct.pack("<I", len(body) + 22) + body
 
 
 def _snapshot(*modules, machine=b"C64SC", version=True) -> bytes:
@@ -61,7 +57,7 @@ def _fixture(name: str) -> bytes:
 def test_modules_walk_the_container_with_or_without_a_version_block():
     for version in (False, True):
         data = _snapshot(
-            _module("ONE", 1, 2, b"abc"), _module("TWO", 0, 0, b""), version=version
+            module("ONE", 1, 2, b"abc"), module("TWO", 0, 0, b""), version=version
         )
         found = vsf.modules(data)
         assert list(found) == ["ONE", "TWO"]
@@ -75,8 +71,8 @@ def test_modules_walk_the_container_with_or_without_a_version_block():
         (vsf.MAGIC, "not a VICE"),
         (_snapshot(machine=b"C64"), "'C64'"),
         (_snapshot(machine=b"VIC20"), "VIC20"),
-        (_snapshot(_module("CIA1", 2, 5, b"x"))[:-5], "truncated module header"),
-        (_snapshot(_module("CIA1", 2, 5, b"xyz"))[:-1], "runs past"),
+        (_snapshot(module("CIA1", 2, 5, b"x"))[:-5], "truncated module header"),
+        (_snapshot(module("CIA1", 2, 5, b"xyz"))[:-1], "runs past"),
     ],
 )
 def test_foreign_or_damaged_snapshots_are_refused(data, match):
@@ -177,9 +173,9 @@ def test_sid_and_reu_fields_come_from_their_offsets():
 
 def test_chips_holds_what_the_snapshot_has():
     data = _snapshot(
-        _module("SID", 1, 5, bytes(36)),
-        _module("SID3", 1, 5, b"\x40\xde" + bytes(32)),
-        _module("CIA2", 2, 5, bytes(77)),
+        module("SID", 1, 5, bytes(36)),
+        module("SID3", 1, 5, b"\x40\xde" + bytes(32)),
+        module("CIA2", 2, 5, bytes(77)),
     )
     state = vsf.chips(data)
     assert state.cia1 is None and state.vic is None and state.reu is None
