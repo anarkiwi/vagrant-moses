@@ -9,6 +9,7 @@
 mod drive;
 mod lift;
 mod tape;
+mod watch;
 
 use std::cell::UnsafeCell;
 use std::ffi::{c_int, c_void};
@@ -4379,6 +4380,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeSid>()?;
     m.add_class::<Code>()?;
     m.add_class::<WatchAll>()?;
+    m.add_class::<watch::PyWatch>()?;
+    m.add_class::<watch::PyCopies>()?;
     m.add("WATCH_ALL", watch_all(m.py())?.clone_ref(m.py()))?;
     m.add("ACCESS_CHIPS", PyTuple::new(m.py(), CHIPS)?)?;
     m.add("NAMES", PyTuple::new(m.py(), NAMES)?)?;

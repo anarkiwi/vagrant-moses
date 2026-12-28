@@ -27,6 +27,7 @@ pub mod sys;
 pub mod tape;
 pub mod trace;
 pub mod vic;
+pub mod watch;
 pub mod wire;
 pub mod wp;
 

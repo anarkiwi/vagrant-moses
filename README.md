@@ -9,7 +9,8 @@ extraction of files from release media (zip/gzip, d64/d71/d81, t64, p00).
 
 Python with NumPy and vice-driver (wheels also carry a native Rust `Machine`); the CPU-driven parts (`Machine`, `flat_mpu`,
 `KernalHost`) run on jennings via the `cpu` extra; the media CLI's progress bar
-needs the `cli` extra and cassette recordings the `audio` extra. The native SID is libresidfp, built in from the pinned pylibresidfp
+needs the `cli` extra, cassette recordings the `audio` extra and `vagrant_moses.freerun`, the observed facts of a
+program, snapshot or tune running free, the `freerun` extra. The native SID is libresidfp, built in from the pinned pylibresidfp
 sources; the pure-Python twin uses pylibresidfp (the `sid` extra). The I/O chips are also a
 device for jennings’ proofs. The optional [SID host](docs/sidhost.md) runs decoded PSID and RSID payloads from pypsid.
 
@@ -75,6 +76,7 @@ vagrant-moses tape convert --repair side-a.wav          # and repair damaged pro
 - [VIC-II scanout, pixel provenance and VICE comparisons](docs/raster.md)
 - [Devices: the libresidfp SID, canonical device state, external inputs, the datasette and TAP images, cartridges, and the jennings device](docs/devices.md)
 - [The native machine: Rust port, hooks, clone, state digest, driver programs and batched forks, the segment profiler, the call-stack profiler, the SMC recorder, native call queue and interrupt frames with budgets, threading, verification](docs/native.md)
+- [Free-running facts: programs, snapshots, tunes, cartridges and tapes with inputs and drives, run states, stages, copies, who writes a range](docs/freerun.md)
 - [VICE binary monitor over TCP, the in-process monitor, its clock and run recorder, drive checkpoints and CPU history](docs/binmon.md)
 - [SID write order and hard restart: event patterns, the order cover, the settled hard restart](docs/sidorder.md)
 - [1541, 1571 and 1581 drives: Python and Rust API, GCR and MFM tracks, bus lines, run-until-lines, what is modelled, differences from nybulah](docs/drives.md)
