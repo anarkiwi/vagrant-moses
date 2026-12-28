@@ -102,3 +102,13 @@ jobs:
           pip install --force-reinstall native/*.whl
           cd "$RUNNER_TEMP"
           python -c "import vagrant_moses.machine as m; assert m.NATIVE"
+
+  ci:
+    if: always()
+    needs: [test, rust, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
