@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -32,8 +32,8 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "jennings-core"
-version = "0.51.1"
-source = "git+https://github.com/anarkiwi/jennings?tag=v0.51.1#bbbc2d6d5c34880ec19784816e59e31fa680c6d3"
+version = "0.58.0"
+source = "git+https://github.com/anarkiwi/jennings?tag=v0.58.0#21054535ea468caff209be2345346e18d5b5b754"
 
 [[package]]
 name = "libc"
