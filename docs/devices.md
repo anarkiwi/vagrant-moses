@@ -373,7 +373,7 @@ check that:
 
 `tools/device_proofs.py` checks, on real tunes, that a proof's device accesses are the
 machine's (needs pysidtracker and jennings with devices). It, `tools/canon_repeat.py` and
-`tools/orbit_sets.py` also need awhbitahl (the `freerun` extra).
+`tools/orbit_sets.py` also need deity-informant-evidence (the `freerun` extra).
 
 1. Each tune boots under pysidtracker's `InterruptHost` (sidplayfp's PSID driver,
    interrupts live) on the Python machine. The run logs every I/O access with its cycle and
@@ -382,7 +382,7 @@ machine's (needs pysidtracker and jennings with devices). It, `tools/canon_repea
    (`driver`): the CPU runs sidplayfp's driver between calls and schedules each entry,
    with its registers. `tools/schedule_check.py` checks both, call by call, against the
    reference run.
-3. awhbitahl's orbit (`awhbitahl.native.mpu_of(mpu).orbit`) runs the calls from play's first state. It does so twice:
+3. deity-informant-evidence's orbit (`deity_informant_evidence.native.mpu_of(mpu).orbit`) runs the calls from play's first state. It does so twice:
    with the device behind a logging Python wrapper, and with the capsule directly.
 4. Every access the proof makes to the device must equal play's on the machine, cycle and
    value, and the two proofs must agree.

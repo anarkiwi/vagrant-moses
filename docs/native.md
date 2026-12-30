@@ -1,7 +1,7 @@
 # Native machine
 
 `vagrant_moses._core.Machine` is the cycle-exact C64 of `vagrant_moses.machine.Machine`
-ported to Rust. The pure-Python `Machine`, stepping cloudchaymber's P-Code MPU on its own
+ported to Rust. The pure-Python `Machine`, stepping the deity-informant-6502 P-Code MPU on its own
 bus, stays as the reference; `Machine(...,
 backend="native"|"python")` picks one, native when `_core` imports and the class is
 `Machine` itself (a subclass that overrides `_decode` stays Python).
@@ -1013,7 +1013,7 @@ frame)`.
 
 ## Known difference
 
-The Python machine runs cloudchaymber's P-Code MPU (`cloudchaymber.vm.PcodeMPU`), which re-reads an instruction's bytes
+The Python machine runs the deity-informant-6502 P-Code MPU (`deity_informant_6502.vm.PcodeMPU`), which re-reads an instruction's bytes
 several times by its cache state. The native machine reads each byte once. The two agree
 for code in RAM and ROM, and for data accesses anywhere. They differ only for an
 instruction fetched from `$D000-$DFFF` with I/O mapped, where a re-read has an effect: the

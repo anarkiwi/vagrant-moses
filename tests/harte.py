@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 import pytest
-from cloudchaymber.isa import OPCODES
+from deity_informant_6502.isa import OPCODES
 from fixturecache import Cache, Entry
 
 from vagrant_moses.machine import Machine

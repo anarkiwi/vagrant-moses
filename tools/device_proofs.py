@@ -63,7 +63,7 @@ def _proofs(dev, capsule, run, play, got):
     calls are those the reference ran, at the entries the device schedules."""
     # pylint: disable=import-outside-toplevel
     from jennings.devices.mpu6502 import MPU
-    from awhbitahl.native import mpu_of
+    from deity_informant_evidence.native import mpu_of
     from jennings.machine import Machine as JMachine
     from jennings.memory import NativeMemory
 

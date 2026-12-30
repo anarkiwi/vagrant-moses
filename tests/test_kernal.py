@@ -365,7 +365,7 @@ def test_missing_cpu(monkeypatch, tmp_path):
     real = builtins.__import__
 
     def fake(name, *args, **kwargs):
-        if name.startswith("cloudchaymber"):
+        if name.startswith("deity_informant_6502"):
             raise ImportError(name)
         return real(name, *args, **kwargs)
 
@@ -375,7 +375,9 @@ def test_missing_cpu(monkeypatch, tmp_path):
 
 
 def test_injected_mpu_runs_on_the_host_bus(tmp_path):
-    from cloudchaymber.vm import PcodeMPU  # pylint: disable=import-outside-toplevel
+    from deity_informant_6502.vm import (
+        PcodeMPU,
+    )  # pylint: disable=import-outside-toplevel
 
     mpu = PcodeMPU()
     host = KernalHost(tmp_path, mpu=mpu)

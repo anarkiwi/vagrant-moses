@@ -122,8 +122,9 @@ class Event(NamedTuple):
 @lru_cache(maxsize=None)
 def opcode_table() -> bytes:
     """Per opcode: length (bits 0-1), pointer form (bits 2-3: ``ind``, ``indy``, ``indx``)
-    and return pull (bits 4-5: ``RTS``, ``RTI``), from cloudchaymber's opcode table."""
-    from cloudchaymber.isa import (  # pylint: disable=import-outside-toplevel
+    and return pull (bits 4-5: ``RTS``, ``RTI``), from deity_informant_6502's opcode table.
+    """
+    from deity_informant_6502.isa import (  # pylint: disable=import-outside-toplevel
         MODE_LEN,
         OPCODES,
     )
@@ -145,7 +146,7 @@ def trace_table() -> bytes:
     address, as the CPU does; ``JSR``, ``BRK``, ``PHA`` and ``PHP`` store only by their pushes,
     never at the form's address. ``JMP``'s and ``JSR``'s target is no data access.
     """
-    from cloudchaymber.isa import (  # pylint: disable=import-outside-toplevel
+    from deity_informant_6502.isa import (  # pylint: disable=import-outside-toplevel
         MEM_MODES,
         OPCODES,
         is_read,

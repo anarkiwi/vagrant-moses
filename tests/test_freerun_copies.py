@@ -3,7 +3,7 @@ one through ``TAX``/``TXA`` are runs of ``Facts.copies``; a block decrypted in p
 stack pointer as key, and one transformed with ``EOR``, are not."""
 
 import pytest
-from awhbitahl.trace import Facts
+from deity_informant_evidence.trace import Facts
 from progs import assemble
 
 from vagrant_moses import copies, freerun

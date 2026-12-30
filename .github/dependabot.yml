@@ -43,3 +43,9 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+
+  - package-ecosystem: docker
+    directory: "/tools/dev"
+    schedule:
+      interval: weekly
+      day: monday

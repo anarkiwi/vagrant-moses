@@ -168,7 +168,7 @@ class Watched:
         )
 
     def facts(self, handlers):
-        """The :class:`~awhbitahl.trace.Facts` fields observed, given the interrupt
+        """The :class:`~deity_informant_evidence.trace.Facts` fields observed, given the interrupt
         ``handlers`` entered."""
         kinds = "read", "write"
         rows = self.fold.rows()

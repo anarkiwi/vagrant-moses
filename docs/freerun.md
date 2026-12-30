@@ -1,8 +1,8 @@
 # Free-running facts
 
 `vagrant_moses.freerun` runs a program, a snapshot or a tune on the C64 with ROMs and interrupts
-and gives what the run was seen to do as [awhbitahl](https://github.com/anarkiwi/awhbitahl)'s
-`trace.Facts` ([fields](https://github.com/anarkiwi/awhbitahl/blob/main/docs/trace.md#facts)). It needs the native machine and the `freerun` extra:
+and gives what the run was seen to do as [deity-informant-evidence](https://github.com/anarkiwi/deity-informant-evidence)'s
+`trace.Facts` ([fields](https://github.com/anarkiwi/deity-informant-evidence/blob/main/docs/trace.md)). It needs the native machine and the `freerun` extra:
 
 ```bash
 pip install "vagrant-moses[freerun]"          # add images for disk images in drives
@@ -99,7 +99,7 @@ and one write. As in `entry_beams`, a site's list holds each beam position once,
 it is bounded by the positions of a frame. In JSON it is a list of `[pc, addr, kind, beams]`.
 `Facts.union` joins both per key.
 
-These beams, the [facts per mapping](https://github.com/anarkiwi/awhbitahl/blob/main/docs/trace.md#mappings) and the end state's SID registers are folded once
+These beams, the [facts per mapping](https://github.com/anarkiwi/deity-informant-evidence/blob/main/docs/trace.md) and the end state's SID registers are folded once
 a frame, [natively](#watching-a-free-run), from the instruction history and
 CPU access capture ([native.md](native.md)), so `observe` takes a machine with neither armed (`ValueError`).
 
@@ -224,7 +224,7 @@ value, unchanged, most recently loaded from the matching byte of `src..src+lengt
 The same runs grouped by store instruction are available as `Facts.copy_pcs[pc, mapping]`.
 Each group merges adjacent bytes independently. A byte copied by multiple instructions
 appears in every applicable group. The mapping is that of the storing instruction, as in
-[Mappings](https://github.com/anarkiwi/awhbitahl/blob/main/docs/trace.md#mappings). `for_bank(mapping)` selects
+[Mappings](https://github.com/anarkiwi/deity-informant-evidence/blob/main/docs/trace.md). `for_bank(mapping)` selects
 the matching groups and rebuilds `copies` from them. Earlier traces without store sites
 retain their aggregate copies and have an empty `copy_pcs`.
 

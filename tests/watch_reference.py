@@ -152,7 +152,7 @@ class Recorder:
                 self.carts[c.pc, c.src_bank].add(key)
 
     def close(self):
-        """The :class:`~awhbitahl.trace.Facts` fields of the copies kept, the recorder then
+        """The :class:`~deity_informant_evidence.trace.Facts` fields of the copies kept, the recorder then
         disarmed."""
         self.take()
         dropped = int(self.m.copies_dropped())

@@ -39,7 +39,7 @@ class Recorder(Scheduling, Proxy):
 def _orbit(psid: bytes, calls: int, mask: Optional[int]):
     """``(end, states, seen)`` of the closure with part ``mask``'s bytes held constant."""
     # pylint: disable=import-outside-toplevel
-    from awhbitahl.native import mpu_of
+    from deity_informant_evidence.native import mpu_of
     from jennings.machine import Machine
 
     from vagrant_moses.devices import Device

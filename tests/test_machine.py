@@ -119,7 +119,7 @@ def _vector(name, vec=mm.RAM_IRQ_VECTOR_LO):
 
 
 def test_every_opcode_takes_its_documented_cycles():
-    from cloudchaymber.isa import OPCODES
+    from deity_informant_6502.isa import OPCODES
     from jennings.devices.mpu6502 import MPU
 
     for op in range(256):
@@ -431,12 +431,12 @@ def test_events_reach_a_custom_sink():
 def test_the_cpu_extra_is_required(monkeypatch):
     real = builtins.__import__
 
-    def no_cloudchaymber(name, *args, **kwargs):
-        if name.startswith("cloudchaymber"):
+    def no_deity_informant_6502(name, *args, **kwargs):
+        if name.startswith("deity_informant_6502"):
             raise ImportError(name)
         return real(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", no_cloudchaymber)
+    monkeypatch.setattr(builtins, "__import__", no_deity_informant_6502)
     with pytest.raises(ImportError, match=r"vagrant-moses\[cpu\]"):
         Machine()
 

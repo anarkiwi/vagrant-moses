@@ -1,9 +1,9 @@
-"""The native core against cloudchaymber's P-Code MPU on the same banked bus and program."""
+"""The native core against deity_informant_6502's P-Code MPU on the same banked bus and program."""
 
 from __future__ import annotations
 
 import pytest
-from cloudchaymber.vm import PcodeMPU
+from deity_informant_6502.vm import PcodeMPU
 from jennings.memory import ObservableMemory
 
 from vagrant_moses import memmap as mm

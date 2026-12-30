@@ -1,6 +1,6 @@
 """Free-running cartridge code and data captured against an original reset ROM."""
 
-from awhbitahl.trace import Facts
+from deity_informant_evidence.trace import Facts
 from progs import assemble
 
 from vagrant_moses import cartridge as crt

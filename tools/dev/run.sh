@@ -5,7 +5,7 @@
 # DEV_MOUNTS="/abs/a /abs/b" mounts each read-only at its own path (checkouts a tool reads).
 set -e
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-tag="vagrant-moses-dev:$(sha256sum "$root/pyproject.toml" "$root/tools/dev/Dockerfile" | sha256sum | cut -c1-12)"
+tag="${VAGRANT_MOSES_DEV_IMAGE:-vagrant-moses-dev:$(sha256sum "$root/pyproject.toml" "$root/tools/dev/Dockerfile" | sha256sum | cut -c1-12)}"
 docker image inspect "$tag" >/dev/null 2>&1 || docker build -q -t "$tag" -f "$root/tools/dev/Dockerfile" "$root" >/dev/null
 case "$1" in build|cargo) ;; *) HOME=/tmp "$root/tools/dev/c1541" -version >/dev/null ;; esac
 if [ "$1" = build ]; then

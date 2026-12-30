@@ -9,7 +9,7 @@ from vagrant_moses.machine import Machine
 
 from driveroms import counter as _counter
 
-pytest.importorskip("cloudchaymber")
+pytest.importorskip("deity_informant_6502")
 pytestmark = pytest.mark.skipif(not smc.DRIVES, reason="no native drive trace")
 
 SETLFS, SETNAM, OPEN, CLOSE = 0xFFBA, 0xFFBD, 0xFFC0, 0xFFC3
