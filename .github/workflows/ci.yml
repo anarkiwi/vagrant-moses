@@ -12,6 +12,8 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      VAGRANT_MOSES_DEV_IMAGE: vagrant-moses-ci:${{ matrix.python-version }}
     strategy:
       matrix:
         python-version: ["3.12", "3.13"]
@@ -19,47 +21,45 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - name: Set up Python
-        uses: actions/setup-python@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
         with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install clang-format
-        run: sudo apt-get update && sudo apt-get install -y clang-format
-      - name: Install package + dev deps + native core
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          tools/build_native.sh
+          context: .
+          file: tools/dev/Dockerfile
+          build-args: PYTHON_VERSION=${{ matrix.python-version }}
+          tags: ${{ env.VAGRANT_MOSES_DEV_IMAGE }}
+          load: true
+          cache-from: type=gha,scope=dev-${{ matrix.python-version }}
+          cache-to: type=gha,scope=dev-${{ matrix.python-version }},mode=max
+      - name: Build native core
+        run: tools/dev/run.sh build
       - name: black --check
-        run: black --check src tests scripts tools
+        run: tools/dev/run.sh black --check src tests scripts tools
       - name: pylint
-        run: pylint src tests scripts tools
+        run: tools/dev/run.sh pylint src tests scripts tools
       - name: clang-format (LLVM) of the libresidfp shim
-        run: clang-format --style=LLVM --dry-run --Werror crates/moses-core/csrc/*.cpp
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/pysayme
-          key: pysayme-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('pyproject.toml') }}
-          restore-keys: pysayme-${{ runner.os }}-${{ matrix.python-version }}-
+        run: tools/dev/run.sh clang-format --style=LLVM --dry-run --Werror crates/moses-core/csrc/*.cpp
       - name: pysayme (behaviour mode)
-        run: pysayme check
+        run: tools/dev/run.sh pysayme check --behaviour
       - name: Cache SingleStepTests 6502 cases
         uses: actions/cache@v6
         with:
           path: .harte-cache
           key: harte-2f6980a2d957-v2
       - name: Populate SingleStepTests 6502 cache
-        run: python tools/harte_cycles.py --fetch-only
+        run: tools/dev/run.sh python tools/harte_cycles.py --fetch-only
       - name: pytest + coverage (> 85%)
         run: >-
-          pytest -p no:pysayme -m 'not (roms or corpus or timing)' --durations=15
+          tools/dev/run.sh pytest -p no:pysayme -m 'not (roms or corpus or timing)' --durations=15
           --cov=vagrant_moses --cov-report=term-missing --cov-fail-under=85
       - name: Exhaustive decimal, SingleStepTests and VICE REU comparisons
-        run: pytest -p no:pysayme -m 'corpus and not roms' --durations=15
+        run: tools/dev/run.sh pytest -p no:pysayme -m 'corpus and not roms' --durations=15
       - name: Isolated timing checks
-        run: pytest -p no:pysayme -n 0 -m 'timing and not roms' --durations=3
+        env:
+          AGENT_GUARDS_WORKSTEAL_EXEMPT: Timing tests need an idle runner
+        run: tools/dev/run.sh pytest -p no:pysayme -n 0 -m 'timing and not roms' --durations=3
       - name: Differential run, Python vs native machine
-        run: python tools/diff_machines.py --programs 100 --cycles 1000000
+        run: tools/dev/run.sh python tools/diff_machines.py --programs 100 --cycles 1000000
 
   rust:
     runs-on: ubuntu-latest

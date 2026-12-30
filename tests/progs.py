@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from cloudchaymber.vm import PcodeMPU as MPU
+from deity_informant_6502.vm import PcodeMPU as MPU
 from jennings.assembler import Assembler
 
 __all__ = ["IO", "assemble", "assemble_end", "lo", "hi"]

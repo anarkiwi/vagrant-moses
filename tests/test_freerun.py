@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from awhbitahl import trace
+from deity_informant_evidence import trace
 from progs import assemble
 
 from vagrant_moses import freerun, kernal

@@ -5,7 +5,7 @@ byte loaded unchanged from memory, from the copy recorder, kept as the distinct
 from __future__ import annotations
 
 import numpy as np
-from awhbitahl.copies import runs
+from deity_informant_evidence.copies import runs
 
 from . import memmap as mm
 from ._core import Copies
@@ -50,7 +50,7 @@ class Recorder:
         self.fold.keep(mapping)
 
     def close(self):
-        """The :class:`~awhbitahl.trace.Facts` fields of the copies kept, the recorder then
+        """The :class:`~deity_informant_evidence.trace.Facts` fields of the copies kept, the recorder then
         disarmed."""
         self.take()
         dropped = int(self.m.copies_dropped())

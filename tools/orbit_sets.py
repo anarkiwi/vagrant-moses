@@ -2,7 +2,7 @@
 """Each PSID's plain orbit on ``pysidtracker.psid``'s machine: its end and access/edge sets.
 
 ``orbit_sets.py LIST OUT [--limit N] [--jobs N]`` writes per path the end, the calls, and the
-SHA-256 of the access and edge bitmaps ``awhbitahl.native.MPU.orbit`` gives, so two builds' runs compare
+SHA-256 of the access and edge bitmaps ``deity_informant_evidence.native.MPU.orbit`` gives, so two builds' runs compare
 set for set (``--compare A B`` lists the paths whose sets differ).
 """
 
@@ -23,7 +23,7 @@ def sets(path: str, limit: int) -> dict:
     """One path's record."""
     # pylint: disable=import-outside-toplevel
     from pysidtracker.psid import psid_machine, psid_states
-    from awhbitahl.native import mpu_of
+    from deity_informant_evidence.native import mpu_of
 
     rec: dict = {"path": path}
     try:

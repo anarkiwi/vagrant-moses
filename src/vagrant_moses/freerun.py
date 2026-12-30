@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import NamedTuple, Optional
 
 import numpy as np
-from awhbitahl.trace import Facts
+from deity_informant_evidence.trace import Facts
 from tqdm import tqdm
 
 from . import kernal
@@ -160,7 +160,7 @@ def observe(
     tape_play=(),
     inputs=(),
 ):
-    """:class:`~awhbitahl.trace.Facts` of ``m`` (booted, with ``roms``) running ``cycles``
+    """:class:`~deity_informant_evidence.trace.Facts` of ``m`` (booted, with ``roms``) running ``cycles``
     cycles: leaving ``READY`` for ``regs`` (``pc`` and any of ``a x y sp p port_dir
     port_data``), or making ``calls`` (:class:`Call`) from an idle loop placed outside
     ``segments`` then ``repeat`` every ``every`` cycles; with neither, from where ``m`` is.
@@ -435,7 +435,7 @@ _PROBE = 128
 
 class Stage(NamedTuple):
     """A stage of a run (:func:`stages`): from its cut, the first execution of ``pc`` at
-    ``cycle``, to cycle ``end``; its :class:`~awhbitahl.trace.Facts` and its
+    ``cycle``, to cycle ``end``; its :class:`~deity_informant_evidence.trace.Facts` and its
     :class:`RunState` at the cut."""
 
     pc: int

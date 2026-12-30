@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import test_freerun as T
 import vsf_progs
-from cloudchaymber.isa import MEM_MODES, OPCODES
+from deity_informant_6502.isa import MEM_MODES, OPCODES
 from progs import assemble
 
 from vagrant_moses import freerun

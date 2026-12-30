@@ -1,7 +1,7 @@
 """A cycle-exact C64: a 6510 on the :class:`~vagrant_moses.bus.Bus` with the VIC-II and two CIAs.
 
 :class:`Machine` mirrors libsidplayfp's ``MOS6510`` cycle tables, RDY stalls and
-interrupt delay; its Python reference steps cloudchaymber's P-Code MPU on its own bus (the
+interrupt delay; its Python reference steps deity_informant_6502's P-Code MPU on its own bus (the
 ``cpu`` extra). SID chips are pluggable devices;
 every interrupt raise, entry and RTI is reported to ``on_event``.
 """
@@ -252,15 +252,15 @@ class Copy(NamedTuple):
 
 
 def _cpu():
-    """The Python machine's CPU, cloudchaymber's P-Code MPU on this machine's own bus, and
-    cloudchaymber's opcode tables."""
+    """The Python machine's CPU, deity_informant_6502's P-Code MPU on this machine's own bus, and
+    deity_informant_6502's opcode tables."""
     try:
         # pylint: disable=import-outside-toplevel
-        from cloudchaymber.isa import MEM_MODES, OPCODES
-        from cloudchaymber.vm import PcodeMPU
+        from deity_informant_6502.isa import MEM_MODES, OPCODES
+        from deity_informant_6502.vm import PcodeMPU
     except ImportError as exc:
         raise ImportError(
-            "the cycle-exact machine runs on cloudchaymber: pip install vagrant-moses[cpu]"
+            "the cycle-exact machine runs on deity_informant_6502: pip install vagrant-moses[cpu]"
         ) from exc
     return PcodeMPU, MEM_MODES, OPCODES
 

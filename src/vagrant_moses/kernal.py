@@ -343,7 +343,7 @@ class KernalHost:
         if mpu is None:
             try:
                 # pylint: disable-next=import-outside-toplevel
-                from cloudchaymber.vm import PcodeMPU as MPU
+                from deity_informant_6502.vm import PcodeMPU as MPU
             except ImportError as exc:
                 raise ImportError(
                     "KernalHost needs a 6510 core: pip install vagrant-moses[cpu]"

@@ -5,7 +5,7 @@ the drive's RAM and registers are part of each run state."""
 
 import numpy as np
 import pytest
-from awhbitahl.trace import Facts
+from deity_informant_evidence.trace import Facts
 from progs import assemble
 
 from vagrant_moses import freerun, peripherals

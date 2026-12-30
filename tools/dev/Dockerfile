@@ -1,8 +1,8 @@
-# Dev and test environment: Rust, Python 3.12 and the dev extra's dependencies.
-FROM ubuntu:24.04 AS base
+ARG PYTHON_VERSION=3.12
+FROM python:${PYTHON_VERSION}-slim-trixie AS base
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential ca-certificates clang-format curl git python3 python3-dev python3-venv \
+        build-essential ca-certificates clang-format curl git \
     && rm -rf /var/lib/apt/lists/*
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -c rustfmt,clippy
 ENV PATH=/root/.cargo/bin:/venv/bin:$PATH \

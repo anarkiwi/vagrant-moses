@@ -6,9 +6,16 @@ named from the hardware vectors."""
 from collections import defaultdict
 
 import numpy as np
-from awhbitahl.trace import Facts
-from cloudchaymber.isa import MEM_MODES, MODE_LEN, OPCODES, is_read, is_rmw, is_store
-from cloudchaymber.opcodes import addresses
+from deity_informant_evidence.trace import Facts
+from deity_informant_6502.isa import (
+    MEM_MODES,
+    MODE_LEN,
+    OPCODES,
+    is_read,
+    is_rmw,
+    is_store,
+)
+from deity_informant_6502.opcodes import addresses
 
 from vagrant_moses import freerun
 from vagrant_moses import memmap as mm

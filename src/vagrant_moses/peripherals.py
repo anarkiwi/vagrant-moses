@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import NamedTuple
 
 import numpy as np
-from awhbitahl.trace import Facts
+from deity_informant_evidence.trace import Facts
 
 from . import memmap as mm
 from . import smc
@@ -97,7 +97,7 @@ def _kind(kinds):
 
 
 def lift(f, **more):
-    """The :class:`~awhbitahl.trace.Facts` of the ``smc.Facts`` ``f``: its starts, edges,
+    """The :class:`~deity_informant_evidence.trace.Facts` of the ``smc.Facts`` ``f``: its starts, edges,
     writes, page1, heights, banks, fetches, accesses and entries, with the fields ``more``.
     """
     return Facts(
