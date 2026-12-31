@@ -69,6 +69,13 @@ class ValuePart(NamedTuple):
     mask: int
 
 
+class BitField(NamedTuple):
+    """A named subset of bits in a register byte, in bus position."""
+
+    name: str
+    mask: int
+
+
 def _entries(base: int, names: str, width: int = 1) -> tuple[Entry, ...]:
     return tuple(Entry(base + i, n, width) for i, n in enumerate(names.split()))
 
@@ -93,6 +100,27 @@ _VALUE_PARTS = {
         ("SID_FC", 11, 3),
     )
     for part, shift, bits in (("LO", 0, low), ("HI", low, width - low))
+}
+
+_BIT_FIELDS = {
+    "SID_V_CTRL": (
+        BitField("SID_V_GATE", 0x01),
+        BitField("SID_V_SYNC", 0x02),
+        BitField("SID_V_RING_MOD", 0x04),
+        BitField("SID_V_TEST", 0x08),
+        BitField("SID_V_WAVEFORM", 0xF0),
+    ),
+    "SID_V_AD": (BitField("SID_V_ATTACK", 0xF0), BitField("SID_V_DECAY", 0x0F)),
+    "SID_V_SR": (BitField("SID_V_SUSTAIN", 0xF0), BitField("SID_V_RELEASE", 0x0F)),
+    "SID_RES_FILT": (
+        BitField("SID_RESONANCE", 0xF0),
+        BitField("SID_FILTER_ROUTING", 0x0F),
+    ),
+    "SID_MODE_VOL": (
+        BitField("SID_VOICE3_OFF", 0x80),
+        BitField("SID_FILTER_MODE", 0x70),
+        BitField("SID_VOLUME", 0x0F),
+    ),
 }
 
 VIC_NAMES = (
@@ -221,6 +249,12 @@ def value_part(addr: int) -> ValuePart | None:
     """
     reg = lookup(addr)
     return _VALUE_PARTS.get(reg.name) if reg else None
+
+
+def bit_fields(addr: int) -> tuple[BitField, ...]:
+    """Disjoint fields of a packed SID register or mirror, empty for other bytes."""
+    reg = lookup(addr)
+    return _BIT_FIELDS.get(reg.name, ()) if reg else ()
 
 
 def symbols(drive: str | None = None) -> dict[str, int]:

@@ -347,3 +347,36 @@ def test_ram_cells_hold_the_library_s_pointers():
         assert memmap.RAM_CELLS[name][0] == getattr(kernal, name)
     spans = sorted(memmap.RAM_CELLS.values())
     assert all(a + n <= b for (a, n), (b, _) in zip(spans, spans[1:]))
+
+
+@pytest.mark.parametrize(
+    "addr,byte,expected",
+    [
+        (0xD417, 0xA5, {"SID_RESONANCE": 0xA0, "SID_FILTER_ROUTING": 5}),
+        (0xD418, 0xC9, {"SID_VOICE3_OFF": 128, "SID_FILTER_MODE": 64, "SID_VOLUME": 9}),
+        (0xD405, 0x43, {"SID_V_ATTACK": 64, "SID_V_DECAY": 3}),
+        (0xD40D, 0x35, {"SID_V_SUSTAIN": 48, "SID_V_RELEASE": 5}),
+        (
+            0xD412,
+            0x29,
+            {
+                "SID_V_GATE": 1,
+                "SID_V_SYNC": 0,
+                "SID_V_RING_MOD": 0,
+                "SID_V_TEST": 8,
+                "SID_V_WAVEFORM": 32,
+            },
+        ),
+    ],
+)
+def test_packed_register_bits(addr, byte, expected):
+    for mirror in range(addr, 0xD800, 32):
+        fields = regnames.bit_fields(mirror)
+        assert {f.name: byte & f.mask for f in fields} == expected
+        assert sum(f.mask.bit_count() for f in fields) == 8
+        assert sum(f.mask for f in fields) == 255
+
+
+def test_unpacked_registers():
+    for addr in (0xD400, 0xD416, 0xD419, 0xDC00, 0xFFFF):
+        assert regnames.bit_fields(addr) == ()

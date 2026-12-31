@@ -72,6 +72,15 @@ defines the bit positions. Byte significance is independent of bus order.
 Keep each physical write in its observed order, including the original bits
 outside the mask. A write to one byte alone leaves the other byte unchanged.
 
+## Packed register bits
+
+`bit_fields(addr)` returns a tuple of `BitField(name, mask)` for packed SID
+control, envelope, resonance/routing and mode/volume registers. Each mask
+uses the original bit positions. For example, the fields of `$D417` are
+`SID_RESONANCE` (mask `$F0`) and `SID_FILTER_ROUTING` (mask `$0F`).
+The high bit of `$D418` has its own `SID_VOICE3_OFF` field.
+Mirrors resolve to the same fields. Other bytes return an empty tuple.
+
 ## Disk drives
 
 `DRIVES` maps `"1541"`, `"1571"`, `"1581"` to each drive's devices, in the drive's own
