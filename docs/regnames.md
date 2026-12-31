@@ -54,6 +54,24 @@ describe(0xD5E4, 0x21)   # 'SAW GATE'
 describe(0xD020, 0)      # None
 ```
 
+## Composite SID values
+
+`value_part(addr)` resolves a physical SID byte, including mirrors, to
+`ValuePart(name, width, shift, mask)`. Other addresses return `None`.
+`width` counts bits in the logical value. Each byte contributes
+`(byte & mask) << shift`. Use `lookup(addr).index` to distinguish voices.
+
+| Logical field | Width | Low register bits | High register bits |
+| --- | ---: | --- | --- |
+| `SID_V_FREQ` | 16 | `$FF` at bit 0 | `$FF` at bit 8 |
+| `SID_V_PW` | 12 | `$FF` at bit 0 | `$0F` at bit 8 |
+| `SID_FC` | 11 | `$07` at bit 0 | `$FF` at bit 3 |
+
+The [MOS 6581 register map, table 1](https://www.cpcwiki.eu/imgs/9/9d/Mos_6581_sid.pdf#page=3)
+defines the bit positions. Byte significance is independent of bus order.
+Keep each physical write in its observed order, including the original bits
+outside the mask. A write to one byte alone leaves the other byte unchanged.
+
 ## Disk drives
 
 `DRIVES` maps `"1541"`, `"1571"`, `"1581"` to each drive's devices, in the drive's own
