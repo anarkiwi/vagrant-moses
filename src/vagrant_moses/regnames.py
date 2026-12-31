@@ -60,6 +60,15 @@ class Register(NamedTuple):
     canonical: int
 
 
+class ValuePart(NamedTuple):
+    """One byte of a logical value, contributing ``(byte & mask) << shift``."""
+
+    name: str
+    width: int
+    shift: int
+    mask: int
+
+
 def _entries(base: int, names: str, width: int = 1) -> tuple[Entry, ...]:
     return tuple(Entry(base + i, n, width) for i, n in enumerate(names.split()))
 
@@ -75,6 +84,16 @@ SID = Device(
     (Group(mm.SID_BASE, 7, 3, SID_VOICE_FIELDS),),
     (Mirror(mm.SID_BASE, mm.SID_LAST, mm.SID_BASE, mm.SID_STRIDE),),
 )
+
+_VALUE_PARTS = {
+    f"{name}_{part}": ValuePart(name, width, shift, (1 << bits) - 1)
+    for name, width, low in (
+        ("SID_V_FREQ", 16, 8),
+        ("SID_V_PW", 12, 8),
+        ("SID_FC", 11, 3),
+    )
+    for part, shift, bits in (("LO", 0, low), ("HI", low, width - low))
+}
 
 VIC_NAMES = (
     " ".join(f"VIC_SP{i}{a}" for i in range(8) for a in "XY")
@@ -192,6 +211,16 @@ def lookup(addr: int, drive: str | None = None) -> Register | None:
         if canon is not None:
             return _resolve(device, canon)
     return None
+
+
+def value_part(addr: int) -> ValuePart | None:
+    """Resolve a SID byte or mirror to its logical field and bit width.
+
+    The shift gives bit significance, independent of bus order. Other bytes
+    return None. Use :func:`lookup` for the voice index and canonical address.
+    """
+    reg = lookup(addr)
+    return _VALUE_PARTS.get(reg.name) if reg else None
 
 
 def symbols(drive: str | None = None) -> dict[str, int]:

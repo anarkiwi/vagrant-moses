@@ -48,6 +48,43 @@ def test_sid_group_expansion():
     assert lookup(0xD414).name == "SID_V_SR"
 
 
+def test_sid_value_parts_across_voices_and_mirrors():
+    expected = {
+        0x15: ("SID_FC", 11, 0, 0x07),
+        0x16: ("SID_FC", 11, 3, 0xFF),
+    }
+    for base in (0, 7, 14):
+        expected[base] = ("SID_V_FREQ", 16, 0, 0xFF)
+        expected[base + 1] = ("SID_V_FREQ", 16, 8, 0xFF)
+        expected[base + 2] = ("SID_V_PW", 12, 0, 0xFF)
+        expected[base + 3] = ("SID_V_PW", 12, 8, 0x0F)
+    for addr in range(0xD400, 0xD800):
+        assert regnames.value_part(addr) == expected.get(addr % 32)
+
+
+@pytest.mark.parametrize(
+    "base,low,high,expected",
+    [
+        (0xD400, 0x23, 0xF1, 0xF123),
+        (0xD409, 0x23, 0xF1, 0x123),
+        (0xD415, 0xFA, 0x81, 0x40A),
+    ],
+)
+def test_sid_value_packing(base, low, high, expected):
+    lo = regnames.value_part(base)
+    hi = regnames.value_part(base + 1)
+    assert isinstance(lo, regnames.ValuePart)
+    assert lo.name == hi.name and lo.width == hi.width
+    bits = (lo.mask << lo.shift) | (hi.mask << hi.shift)
+    assert bits == (1 << lo.width) - 1
+    assert ((high & hi.mask) << hi.shift) | ((low & lo.mask) << lo.shift) == expected
+
+
+def test_unrelated_bytes_have_no_sid_value_part():
+    for addr in (-1, 0x0000, 0xD000, 0xD3FF, 0xD800, 0xDC04, 0xDD05, 0x1D400):
+        assert regnames.value_part(addr) is None
+
+
 def test_sid_singles():
     assert lookup(0xD415).name == "SID_FC_LO"
     assert lookup(0xD418).name == "SID_MODE_VOL"
