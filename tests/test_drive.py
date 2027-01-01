@@ -122,7 +122,9 @@ def test_memory_map_registers_and_peek_poke():
     d.p = 0xC3
     assert d.p & 0xC3 == 0xC3
     f = Drive("1571", rom=nop_rom("1571"))
-    assert f.peek(0x6234) == 0x62 and f.peek(0x8000) == 0xEA and f.peek(0x4100) == 0
+    assert f.peek(0x6234) == f.peek(0x4004) and f.peek(0x8000) == 0xEA
+    assert f.peek(0x1000) == 0
+    assert Drive("1581", rom=nop_rom("1581")).peek(0x2345) == 0x23
 
 
 def test_unit_jumpers_read_on_via1_pb5_6():

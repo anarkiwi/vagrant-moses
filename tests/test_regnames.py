@@ -168,7 +168,7 @@ DRIVE_CHIPS = {
         ("VIA2_", 0x1C00, regnames.VIA_NAMES, 0x1FFF),
         ("WD_", 0x2000, "STATUS TRACK SECTOR DATA", 0x3FFF),
     ]
-    + [("CIA_", 0x4000, regnames.CIA_NAMES, 0x400F)],
+    + [("CIA_", 0x4000, regnames.CIA_NAMES, 0x7FFF)],
     "1581": [("CIA_", 0x4000, regnames.CIA_NAMES, 0x5FFF)]
     + [("WD_", 0x6000, "STATUS TRACK SECTOR DATA", 0x7FFF)],
 }
