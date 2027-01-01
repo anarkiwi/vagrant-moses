@@ -3,27 +3,17 @@
 from dataclasses import dataclass, field
 
 import numpy as np
+from retrochipformat import g64 as _g64
+from retrochipformat import layout
 
-G64_SIGNATURE = b"GCR-1541"
-G71_SIGNATURE = b"GCR-1571"
-G64_HALFTRACKS = 84
+from .gcr import as_bytes
+
+_LAYOUT = layout("g64")
+G64_SIGNATURE, G71_SIGNATURE = _LAYOUT.root.fields["magic"].allowed
+G64_HALFTRACKS, FIRST_HALFTRACK = _g64.SIDE, _g64.FIRST
 SIDE1 = 0x80
-EXT_TAG = b"EXT\x01"
-EXT_DTYPE = np.dtype(
-    [
-        ("splice", "<u4"),
-        ("write_area", "<u4"),
-        ("bitcell_ns", "<u4"),
-        ("fill", "u1"),
-        ("reserved", "u1"),
-        ("format", "u1"),
-        ("extension", "u1"),
-    ]
-)
-G64_MAX_TRACK = 7928
-FIRST_HALFTRACK = 2
-_HEADER = 12
-_SHIFT2 = np.array([6, 4, 2, 0], np.uint8)
+EXT_DTYPE = _LAYOUT.records["ext"].dtype()
+G64_MAX_TRACK = _LAYOUT.constant("usual_track_size")
 
 
 @dataclass
@@ -48,60 +38,22 @@ class G64:
     ext: np.ndarray = None
 
 
-def halftrack_key(entry):
-    """Track key of a G64/G71 table entry."""
-    side, index = divmod(int(entry), G64_HALFTRACKS)
-    return (index + FIRST_HALFTRACK) | (SIDE1 if side else 0)
-
-
 def table_entry(key):
     """G64/G71 table entry of a track key."""
     return (key & ~SIDE1) - FIRST_HALFTRACK + (G64_HALFTRACKS if key & SIDE1 else 0)
 
 
-def _speed_block(zones, size):
-    pad = np.zeros(4 * ((size + 3) // 4), np.uint8)
-    pad[: len(zones)] = zones
-    return (pad.reshape(-1, 4) << _SHIFT2).sum(axis=1, dtype=np.uint8)
-
-
 def read_g64(buf):
     """Parse a G64 image from bytes."""
-    buf = bytes(buf)
-    if buf[:8] not in (G64_SIGNATURE, G71_SIGNATURE):
-        raise ValueError("not a G64/G71 image")
-    if len(buf) < _HEADER:
-        raise ValueError("truncated G64 header")
-    count = buf[9]
-    max_size = int.from_bytes(buf[10:12], "little")
-    table = _HEADER + 8 * count
-    if len(buf) < table:
-        raise ValueError("truncated G64 header")
-    offsets = np.frombuffer(buf, "<u4", count, _HEADER)
-    speeds = np.frombuffer(buf, "<u4", count, _HEADER + 4 * count)
-    raw = np.frombuffer(buf, np.uint8)
-    image = G64({}, max_size, count)
-    if buf[table : table + 4] == EXT_TAG and len(buf) >= table + 4 + 16 * count:
-        image.ext = np.frombuffer(buf, EXT_DTYPE, count, table + 4).copy()
-    for entry in np.flatnonzero(offsets):
-        pos = int(offsets[entry])
-        length = int.from_bytes(buf[pos : pos + 2], "little")
-        speed = int(speeds[entry])
-        if pos + 2 + length > len(buf) or speed + (length + 3) // 4 > len(buf):
-            raise ValueError(f"G64 entry {entry} lies outside the image")
-        if speed > 3:
-            packed = raw[speed : speed + (length + 3) // 4]
-            speed = ((packed[:, None] >> _SHIFT2) & 3).ravel()[:length]
-        image.tracks[halftrack_key(entry)] = G64Track(
-            raw[pos + 2 : pos + 2 + length].copy(), speed
-        )
-    return image
-
-
-def _ext_block(ext, count):
-    out = np.zeros(count, EXT_DTYPE)
-    out[: min(count, len(ext))] = ext[:count]
-    return np.frombuffer(EXT_TAG + out.tobytes(), np.uint8)
+    image, tracks = _g64.read(buf), {}
+    for (side, halftrack), (data, speed) in image.tracks.items():
+        if not isinstance(speed, int):
+            speed = as_bytes(speed).copy()
+        tracks[halftrack | side * SIDE1] = G64Track(as_bytes(data).copy(), speed)
+    ext = image.ext
+    if ext is not None:
+        ext = np.array([tuple(row.values()) for row in ext], EXT_DTYPE)
+    return G64(tracks, image.track_size, image.halftracks, ext)
 
 
 def write_g64(image):
@@ -109,33 +61,12 @@ def write_g64(image):
 
     Tracks are padded to the maximum track size.
     """
-    size = max([image.max_track_size] + [len(t.data) for t in image.tracks.values()])
-    double = any(key & SIDE1 for key in image.tracks)
-    count = max(image.halftracks, 2 * G64_HALFTRACKS if double else 0)
-    offsets = np.zeros(count, "<u4")
-    speeds = np.zeros(count, "<u4")
-    blocks = [] if image.ext is None else [_ext_block(image.ext, count)]
-    pos = _HEADER + 8 * count + sum(len(b) for b in blocks)
-    maps = []
-    for halftrack in sorted(image.tracks, key=table_entry):
-        track = image.tracks[halftrack]
-        entry = table_entry(halftrack)
-        block = np.zeros(size + 2, np.uint8)
-        block[:2] = np.frombuffer(len(track.data).to_bytes(2, "little"), np.uint8)
-        block[2 : 2 + len(track.data)] = track.data
-        offsets[entry] = pos
-        pos += len(block)
-        blocks.append(block)
-        if np.ndim(track.speed):
-            maps.append((entry, _speed_block(track.speed, size)))
-        else:
-            speeds[entry] = track.speed
-    for entry, block in maps:
-        speeds[entry] = pos
-        pos += len(block)
-        blocks.append(block)
-    signature = G71_SIGNATURE if count > G64_HALFTRACKS else G64_SIGNATURE
-    header = signature + bytes([0, count]) + size.to_bytes(2, "little")
-    return b"".join(
-        [header, offsets.tobytes(), speeds.tobytes()] + [b.tobytes() for b in blocks]
-    )
+    tracks = {}
+    for key, track in image.tracks.items():
+        zones = np.ndim(track.speed)
+        speed = as_bytes(track.speed).tobytes() if zones else int(track.speed)
+        tracks[divmod(key, SIDE1)] = _g64.Track(as_bytes(track.data).tobytes(), speed)
+    ext = image.ext
+    if ext is not None:
+        ext = tuple(dict(zip(EXT_DTYPE.names, row)) for row in ext.tolist())
+    return _g64.write(_g64.G64(tracks, image.max_track_size, image.halftracks, ext))

@@ -168,6 +168,18 @@ def test_g71_ext_roundtrip():
         read_g64(raw[:-1000])
 
 
+def test_g64_refuses_what_its_layout_cannot_hold():
+    raw = write_g64(G64({2: G64Track(np.arange(9, dtype=np.uint8), 1)}))
+    for at, value in ((8, 1), (9, 169)):
+        bad = bytearray(raw)
+        bad[at] = value
+        with pytest.raises(ValueError):
+            read_g64(bytes(bad) + bytes(4096))
+    for track, key in ((([1, 2], 4), 2), (([1, 2, 3], [0, 1]), 2), (([1], 0), 86)):
+        with pytest.raises(ValueError):
+            write_g64(G64({key: G64Track(*map(np.array, track))}))
+
+
 def test_d64_g64_d64_with_errors():
     image = random_d64(768)
     image.data[700:] = 0
@@ -270,8 +282,17 @@ def test_nib_invalid():
     with pytest.raises(ValueError):
         read_nib(b"NOTNIB" + bytes(0x200))
     raw = write_nib(Nib([NibEntry(2, 3, np.zeros(NIB_TRACK, np.uint8))]))
-    with pytest.raises(ValueError):
-        read_nib(raw[:-1])
+    for bad in ({"buf": raw[:-1]}, {"buf": raw, "nb2": True}):
+        with pytest.raises(ValueError):
+            read_nib(**bad)
+
+
+def test_an_nb2_read_as_a_nib_gives_its_first_captures():
+    passes = np.random.default_rng(5).integers(0, 256, (4, 4, NIB_TRACK), np.uint8)
+    raw = write_nib(Nib([NibEntry(2, 3, passes), NibEntry(4, 3, passes)], passes=4))
+    first, second = read_nib(raw).entries
+    assert np.array_equal(first.data, passes[0, 0])
+    assert np.array_equal(second.data, passes[0, 1]) and second.halftrack == 4
 
 
 def test_revolution_bytes_completes_partial_byte():

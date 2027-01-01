@@ -74,6 +74,44 @@ def test_bad_images(raw):
         imd.read_imd(raw)
 
 
+def _imd_track(size, count=2, head=0):
+    data = [np.arange(size, dtype=np.uint32).astype(np.uint8) + i for i in range(count)]
+    ids = np.arange(1, count + 1, dtype=np.uint8), np.full(count, 7, np.uint8)
+    flags = np.zeros(count, bool)
+    heads, sizes = np.full(count, head, np.uint8), np.full(count, size)
+    return imd.ImdTrack(5, 7, head, *ids, heads, sizes, data, flags, flags)
+
+
+@pytest.mark.parametrize("size,code", [(128, 0), (16384, 7), (300, 0xFF), (64, 0xFF)])
+def test_a_size_without_a_code_is_written_in_the_size_table(size, code):
+    track = _imd_track(size)
+    raw = imd.write_imd(imd.Imd(HEADER, [track, track]))
+    assert raw[len(HEADER) + 5] == track.size_code == code
+    table = size.to_bytes(2, "little") * 2 if code == 0xFF else b""
+    assert raw[len(HEADER) + 8 :].startswith(table + b"\x01\x00\x01")
+    back = imd.read_imd(raw).tracks
+    assert len(back) == 2
+    for got in back:
+        assert got.sizes.tolist() == [size] * 2
+        assert all(np.array_equal(a, b) for a, b in zip(got.data, track.data))
+
+
+@pytest.mark.parametrize("code", [8, 25, 254])
+def test_a_size_code_without_a_size_is_refused(code):
+    """The compressed sector would fill as much memory as the code asks for."""
+    raw = HEADER + b"\x1a" + bytes([5, 0, 0, 1, code, 1, 2, 0xE5])
+    with pytest.raises(ValueError, match=f"sector size of {code}"):
+        imd.read_imd(raw)
+
+
+def test_a_head_is_one_bit_and_an_id_any_byte():
+    start = HEADER + b"\x1a"
+    (track,) = imd.read_imd(start + bytes([5, 0, 3, 1, 0, 1, 0])).tracks
+    assert track.head == 1 and track.h.tolist() == [1]
+    (track,) = imd.read_imd(start + bytes([5, 0, 0x41, 1, 0, 1, 9, 0])).tracks
+    assert track.head == 1 and track.h.tolist() == [9]
+
+
 def test_media_roundtrip():
     image = imd.read_imd(handmade())
     media = imd.to_tracks(image)

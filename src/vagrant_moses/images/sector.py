@@ -4,6 +4,7 @@ from dataclasses import dataclass, fields
 from enum import IntEnum
 
 import numpy as np
+from retrochipformat import layout
 
 from .capture import segments
 from .gcr import (
@@ -15,8 +16,9 @@ from .gcr import (
     track_capacity,
 )
 
-HEADER_ID = 0x08
-DATA_ID = 0x07
+(HEADER_ID,), (DATA_ID,) = (
+    layout("gcr").records[k].fields["block"].allowed for k in ("header", "data")
+)
 SYNC_BYTES = 5
 HEADER_GAP_BYTES = 9
 GAP_BYTE = 0x55

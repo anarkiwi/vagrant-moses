@@ -1,36 +1,18 @@
 """Commodore 4-to-5 GCR codec, bit-stream helpers, sync detection and zones."""
 
 import numpy as np
+from retrochipformat import layout
 
-GCR_ENCODE = np.array(
-    [
-        0x0A,
-        0x0B,
-        0x12,
-        0x13,
-        0x0E,
-        0x0F,
-        0x16,
-        0x17,
-        0x09,
-        0x19,
-        0x1A,
-        0x1B,
-        0x0D,
-        0x1D,
-        0x1E,
-        0x15,
-    ],
-    dtype=np.uint8,
-)
+_LAYOUT = layout("gcr")
+GCR_ENCODE = np.array(_LAYOUT.constant("codes"), np.uint8)
 GCR_DECODE = np.full(32, -1, dtype=np.int16)
 GCR_DECODE[GCR_ENCODE] = np.arange(16)
 
-SYNC_MIN_BITS = 10
-CLOCK_HZ = 16_000_000
+SYNC_MIN_BITS, CLOCK_HZ = _LAYOUT.constant("sync_bits"), _LAYOUT.constant("clock_hz")
 NOMINAL_RPM = 300.0
-SECTORS_PER_ZONE = (17, 18, 19, 21)
-ZONE_BOUNDARIES = (18, 25, 31)
+SECTORS_PER_ZONE = _LAYOUT.constant("zone_sectors")
+#: The first track of zones 2, 1 and 0.
+ZONE_BOUNDARIES = _LAYOUT.constant("zone_first_track")[-2::-1]
 
 _SHIFT5 = np.arange(4, -1, -1, dtype=np.uint8)
 _WEIGHT5 = (1 << _SHIFT5).astype(np.int16)

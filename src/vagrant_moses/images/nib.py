@@ -5,23 +5,25 @@ A 0x100 byte header holds the signature, version and halftrack flag, then
 entry, NB2 sixteen (four passes at each of the four densities).
 """
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
+from retrochipformat import layout
+from retrochipformat import nib as _nib
+from retrochipformat.layout import FormatError
 
-NIB_SIGNATURE = b"MNIB-1541-RAW"
-NIB_HEADER = 0x100
-NIB_TABLE = 0x10
-NIB_TRACK = 0x2000
+from .gcr import as_bytes
+
+_LAYOUT = layout("nib")
+(NIB_SIGNATURE,) = _LAYOUT.root.fields["magic"].allowed
+NIB_HEADER, NIB_TABLE = _LAYOUT.root.size, _LAYOUT.root.parts["entries"]["at"]
+NIB_TRACK = _nib.CAPTURE
 NIB_VERSION = 3
-NB2_VERSION = 2
-NB2_PASSES = 4
-DENSITIES = 4
-DENSITY_MASK = 0x03
-BM_MATCH = 0x10
-BM_NO_CYCLE = 0x20
-BM_NO_SYNC = 0x40
-BM_FF_TRACK = 0x80
+DENSITIES, NB2_PASSES = _LAYOUT.constant("densities"), _LAYOUT.constant("passes")
+DENSITY_MASK, BM_MATCH, BM_NO_CYCLE, BM_NO_SYNC, BM_FF_TRACK = (
+    _nib.FLAGS[k] for k in ("zone", "match", "no_cycle", "no_sync", "killer")
+)
 
 
 @dataclass
@@ -60,36 +62,24 @@ class Nib:
 
 def read_nib(buf, nb2=False):
     """Parse a NIB (or with ``nb2`` an NB2) image from bytes."""
-    buf = bytes(buf)
-    if buf[: len(NIB_SIGNATURE)] != NIB_SIGNATURE:
-        raise ValueError("not an MNIB-1541-RAW image")
-    image = Nib([], buf[13], bool(buf[15]), NB2_PASSES if nb2 else None)
-    table = np.frombuffer(buf, np.uint8, NIB_HEADER - NIB_TABLE, NIB_TABLE)
-    table = table.reshape(-1, 2)
-    table = table[: np.argmin(np.append(table[:, 0], 0) != 0)]
-    size = int(np.prod(image.shape))
-    if len(buf) < NIB_HEADER + len(table) * size:
-        raise ValueError("truncated MNIB-1541-RAW image")
-    data = np.frombuffer(buf, np.uint8, len(table) * size, NIB_HEADER)
-    data = data.reshape(len(table), *image.shape)
+    found = _nib.read(buf)
+    image = Nib([], found.version, found.halftracks, NB2_PASSES if nb2 else None)
+    data = as_bytes(b"".join(entry.data for entry in found.entries))
+    shape = (len(found.entries), *image.shape)
+    size = math.prod(shape)
+    if data.size < size:
+        raise FormatError("truncated MNIB-1541-RAW image")
     image.entries = [
-        NibEntry(int(h), int(d), data[i].copy()) for i, (h, d) in enumerate(table)
+        NibEntry(entry.halftrack, entry.density, capture.copy())
+        for entry, capture in zip(found.entries, data[:size].reshape(shape))
     ]
     return image
 
 
 def write_nib(image):
     """Serialise a NIB/NB2 image."""
-    header = np.zeros(NIB_HEADER, np.uint8)
-    header[: len(NIB_SIGNATURE)] = np.frombuffer(NIB_SIGNATURE, np.uint8)
-    header[13] = image.version
-    header[15] = image.halftracks
-    table = [(e.halftrack, e.density) for e in image.entries]
-    header[NIB_TABLE : NIB_TABLE + 2 * len(table)] = np.ravel(table)
-    return b"".join(
-        [header.tobytes()]
-        + [
-            np.asarray(e.data, np.uint8).reshape(image.shape).tobytes()
-            for e in image.entries
-        ]
-    )
+    entries = []
+    for entry in image.entries:
+        data = as_bytes(entry.data).reshape(image.shape).tobytes()
+        entries.append(_nib.Entry(entry.halftrack, entry.density, data))
+    return _nib.write(_nib.Nib(tuple(entries), image.version, image.halftracks))

@@ -3,9 +3,11 @@ preset to ones, over everything from the first A1 of an address mark to the CRC.
 
 import numpy as np
 from numba import njit
+from retrochipformat import layout
 
-POLY = 0x1021
-PRESET = 0xFFFF
+POLY, PRESET, SYNC3 = (
+    layout("mfm").constant(k) for k in ("crc_polynomial", "crc_start", "crc_sync")
+)
 
 
 def _table():
@@ -24,6 +26,3 @@ def crc16(data, crc=PRESET):
     for b in data:
         crc = ((crc << 8) & 0xFFFF) ^ TABLE[((crc >> 8) ^ b) & 0xFF]
     return crc
-
-
-SYNC3 = crc16(np.full(3, 0xA1, np.uint8))

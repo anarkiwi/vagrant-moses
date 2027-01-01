@@ -23,8 +23,8 @@ from .convert import d64_to_g64, d71_to_g64, g64_to_d64, g64_to_d71, nib_to_g64
 from .d64 import D64_SIZES, read_d64, write_d64
 from .d71 import D71_SIZES, read_d71, write_d71
 from .d81 import D81, D81_SIZES, read_d81, write_d81
-from .g64 import FIRST_HALFTRACK, G64, G64_HALFTRACKS, SIDE1, G64Track, read_g64
-from .g64 import write_g64
+from .g64 import FIRST_HALFTRACK, G64, G64_HALFTRACKS, G64_SIGNATURE, G71_SIGNATURE
+from .g64 import SIDE1, G64Track, read_g64, write_g64
 from .gcr import density, to_bits, to_bytes
 from .nbz import lz_decompress, read_nbz, write_nbz
 from .nib import NB2_PASSES, NIB_HEADER, NIB_SIGNATURE, NIB_TABLE, NIB_TRACK, Nib
@@ -66,8 +66,8 @@ def signature_kind(buf):
     """The kind an image's signature names (G64/G71, P64, NIB/NB2, SCP, IMD, a zip of
     KryoFlux streams), or None."""
     for signature, kind in (
-        (b"GCR-1541", "g64"),
-        (b"GCR-1571", "g71"),
+        (G64_SIGNATURE, "g64"),
+        (G71_SIGNATURE, "g71"),
         (P64_SIGNATURE, "p64"),
         (imd.MAGIC, "imd"),
     ):

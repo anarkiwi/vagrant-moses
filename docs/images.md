@@ -45,6 +45,19 @@ SCP header whose track table points inside the file, a zip holding KryoFlux stre
 (`disks.signature_kind`), then the D64/D71/D81 sizes (from `media.GEOMETRY_BY_SIZE`),
 then an LZ77 stream that unpacks to a NIB. Anything else raises `ValueError`.
 
+The G64, NIB, SCP, IMD and P64 layouts, the KryoFlux codes and blocks, the GCR codes and
+zones and the MFM marks are
+[retrochipformat](https://github.com/anarkiwi/retrochipformat)'s, which also parses and
+writes those containers. Range coding P64 pulses, LZ77, decoding KryoFlux streams and
+everything from cells or flux upwards is done here. An image that breaks its layout raises
+`retrochipformat.layout.FormatError`, a `ValueError`: among them SCP images with the
+extended flag or flux past the end of the file, IMD size codes above 7, and G64s with a
+cut `EXT` block or a speed map of another length than its track.
+
+`write_scp` resamples to 40 MHz, cuts each track at its index pulses and gives every track
+as many revolutions as the one with the fewest. `write_imd` lists the sizes of a track's
+sectors unless they are all one power of two from 128 to 16384.
+
 A KryoFlux dump is a set of files, so `sniff`/`parse`/`load` take it as a directory
 path, the path of one stream file (the streams sharing its name prefix in that
 directory), a zip (bytes or path), or a `{name: bytes}` mapping
