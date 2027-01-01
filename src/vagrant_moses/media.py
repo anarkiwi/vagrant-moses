@@ -167,9 +167,16 @@ def _entry(row) -> DirectoryEntry:
     )
 
 
+def _geometry(data, geom):
+    geom = geom or GEOMETRY_BY_SIZE.get(len(data))
+    if geom is None or len(data) < geom.blocks * SECTOR_SIZE:
+        raise MediaError(f"not a disk image: {len(data)} bytes")
+    return geom
+
+
 def read_directory(data: bytes, geom: Optional[Geometry] = None) -> Directory:
     """Read metadata without following file links. Include named scratched slots."""
-    found = _disk.read_directory(data, geom)
+    found = _disk.read_directory(data, _geometry(data, geom))
     return Directory(
         *(raw.decode("latin-1") for raw in found[:3]),
         found.blocks_free,
@@ -180,7 +187,7 @@ def read_directory(data: bytes, geom: Optional[Geometry] = None) -> Directory:
 def read_disk(data: bytes, geom: Optional[Geometry] = None) -> List[MediaFile]:
     """Closed files in directory order. A broken chain sets MediaFile.error."""
     files = []
-    for row, body, error in _disk.read_files(data, geom):
+    for row, body, error in _disk.read_files(data, _geometry(data, geom)):
         entry = _entry(row)
         files.append(MediaFile(entry.name, body, entry.ftype, entry.locked, error))
     return files

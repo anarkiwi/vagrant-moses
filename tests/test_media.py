@@ -132,6 +132,8 @@ def test_broken_chains_truncate():
 def test_not_a_disk():
     with pytest.raises(MediaError, match="not a disk image"):
         read_disk(bytes(1000))
+    with pytest.raises(MediaError, match="not a disk image"):
+        read_disk(bytes(1000), GEOM["d64"])
     errors = []
     assert not list(iter_prgs("short.d64", bytes(1000), lambda *a: errors.append(a)))
     assert errors[0][0] == "short.d64"
