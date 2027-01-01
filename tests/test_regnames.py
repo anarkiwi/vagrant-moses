@@ -169,8 +169,8 @@ DRIVE_CHIPS = {
         ("WD_", 0x2000, "STATUS TRACK SECTOR DATA", 0x3FFF),
     ]
     + [("CIA_", 0x4000, regnames.CIA_NAMES, 0x400F)],
-    "1581": [("CIA_", 0x4000, regnames.CIA_NAMES, 0x400F)]
-    + [("WD_", 0x6000, "STATUS TRACK SECTOR DATA", 0x6003)],
+    "1581": [("CIA_", 0x4000, regnames.CIA_NAMES, 0x5FFF)]
+    + [("WD_", 0x6000, "STATUS TRACK SECTOR DATA", 0x7FFF)],
 }
 
 
@@ -197,6 +197,9 @@ def test_drive_via_register_order():
     assert lookup(0x180F, "1571").name == "VIA1_PANH"
     assert lookup(0x400D, "1581").name == "CIA_ICR"
     assert lookup(0x1800, "1581") is None and lookup(0x2000, "1541") is None
+    assert lookup(0x5FFD, "1581") == regnames.Register("CIA_ICR", None, 0x400D)
+    assert lookup(0x7FFF, "1581") == regnames.Register("WD_DATA", None, 0x6003)
+    assert lookup(0x3FFF, "1581") is None and lookup(0x8000, "1581") is None
     assert lookup(0x7C01, "1541") == regnames.Register("VIA2_PA", None, 0x1C01)
     assert (
         lookup(0x3805, "1541").name == "VIA1_T1CH"

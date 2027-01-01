@@ -5,6 +5,7 @@
 //! page, which it observes without answering. Its state is fixed-size bitsets and tables
 //! except for distinct edges and cartridge mappings.
 
+use crate::machine::IRQ_VECTOR;
 use crate::smc::{ind_ptr, peek, view, zp_ptr, V_IO};
 use crate::sys::Sys;
 use std::collections::{HashMap, HashSet};
@@ -206,7 +207,10 @@ impl Scan {
         if self.t0 < 0 {
             let ram = &s.ram;
             let word = |a: usize| ram[a] as u16 | (ram[a + 1] as u16) << 8;
-            (self.t0, self.vector) = (t, Some((s.bits as u8, word(0x314), word(0xFFFE))));
+            (self.t0, self.vector) = (
+                t,
+                Some((s.bits as u8, word(0x314), word(IRQ_VECTOR.into()))),
+            );
         }
         if !main || pc == self.sentinel {
             return;

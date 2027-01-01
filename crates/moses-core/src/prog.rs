@@ -7,9 +7,14 @@
 
 use std::sync::Arc;
 
+use retrochipmap::c64;
+
 use crate::machine::{Core, Watch};
 use crate::seg::Batch;
-use crate::sys::{Host, Sys, IO};
+use crate::sys::{Host, Sys, CIA1_PAGE, CIA2_PAGE, COLOUR_PAGE, IO, PORT_PAGE, SID_PAGE};
+
+const VIC_PAGE: u16 = (c64::VIC_BASE >> 8) as u16;
+const IO_END_PAGE: u16 = (c64::IO_END >> 8) as u16;
 
 /// An operand: a register or an immediate.
 #[derive(Clone, Copy, Debug)]
@@ -171,18 +176,18 @@ impl Prog {
 pub fn peek_io(s: &Sys, addr: u16) -> Option<u8> {
     let copies = || (s.sched.clone(), s.ln.clone());
     Some(match addr >> 8 {
-        0xD0..=0xD3 => {
+        VIC_PAGE..SID_PAGE => {
             let (mut sched, mut ln) = copies();
             s.vic.clone().read(addr, &mut sched, &mut ln)
         }
-        0xD8..=0xDB => s.colour[(addr & 0x3FF) as usize],
-        0xDE | 0xDF => s.cart.as_deref()?.io_read(addr)?,
-        0xDC | 0xDD => {
+        COLOUR_PAGE..CIA1_PAGE => s.colour[(addr & 0x3FF) as usize],
+        PORT_PAGE..IO_END_PAGE => s.cart.as_deref()?.io_read(addr)?,
+        CIA1_PAGE..PORT_PAGE => {
             let (mut sched, mut ln) = copies();
-            let v = s.cia[(addr >> 8 != 0xDC) as usize]
+            let v = s.cia[(addr >> 8 != CIA1_PAGE) as usize]
                 .clone()
                 .read(addr, &mut sched, &mut ln);
-            if addr >> 8 == 0xDD && addr & 0x0F == 0 {
+            if addr >> 8 == CIA2_PAGE && addr & 0x0F == 0 {
                 v & 0x3F | s.serial_in()
             } else {
                 v

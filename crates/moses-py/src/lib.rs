@@ -43,6 +43,7 @@ use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::sync::PyOnceLock;
 use pyo3::types::slice::PySliceIndices;
 use pyo3::types::{PyBytes, PyCapsule, PyDict, PyFrozenSet, PyList, PySlice, PyTuple};
+use retrochipmap::c64::{NTSC, PAL};
 
 /// `vagrant_moses.inputs`: the input checks and the vectorised beam.
 fn inputs_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
@@ -2517,11 +2518,8 @@ impl Machine {
             None => moses_core::drive::Drive::new(drive::model_of(model)?, rom, unit, None)
                 .map_err(PyValueError::new_err)?,
         };
-        let (hz, quantum) = if self.ntsc {
-            (1_022_727, 263 * 65)
-        } else {
-            (985_248, 312 * 63)
-        };
+        let video = if self.ntsc { NTSC } else { PAL };
+        let (hz, quantum) = (video.clock_hz.into(), video.cycles_per_frame().into());
         let rise = f64::from_bits(self.bus_rise.load(std::sync::atomic::Ordering::Relaxed));
         let next = match bus.take() {
             Some(b) => b.with(Box::new(d)),

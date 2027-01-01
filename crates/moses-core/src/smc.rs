@@ -7,10 +7,12 @@
 //! reads as control (opcode, operands, indirect pointers with the `JMP ($xxFF)` page wrap,
 //! `RTS`/`RTI` return bytes) under the live bank view.
 
+use retrochipmap::c64::{self, region, Region};
+
 use crate::calls::Calls;
 use crate::frames::Frames;
 use crate::machine::{IRQ_VECTOR, NMI_VECTOR};
-use crate::sys::{banking, Sys, IO, RAM};
+use crate::sys::{Sys, IO, RAM};
 use crate::trace::{Scan, Tracer};
 
 /// Writer kinds; [`W_HOST`] marks a byte the host wrote and is never reported.
@@ -111,7 +113,7 @@ const V_RAM: u8 = 0;
 const V_ROM: u8 = 1;
 pub(crate) const V_IO: u8 = 2;
 const KVEC: std::ops::Range<u16> = 0x0314..0x031A;
-const IO_WINDOW: std::ops::RangeInclusive<u16> = 0xD000..=0xDFFF;
+const IO_WINDOW: std::ops::RangeInclusive<u16> = c64::IO_BASE as u16..=(c64::IO_END - 1) as u16;
 /// A decode window holds an instruction's stores and one interrupt entry's pushes.
 const WINDOW: usize = 8;
 const KEYS: usize = 1 << 19;
@@ -260,18 +262,10 @@ pub(crate) fn view(bits: i32, addr: u16) -> u8 {
     if addr < 2 {
         return V_IO;
     }
-    let (basic, kernal, chargen, io) = banking(bits as u8);
-    let rom = match addr >> 12 {
-        0xA | 0xB => basic,
-        0xD if io => return V_IO,
-        0xD => chargen,
-        0xE | 0xF => kernal,
-        _ => false,
-    };
-    if rom {
-        V_ROM
-    } else {
-        V_RAM
+    match region(bits as u8, addr) {
+        Region::Ram => V_RAM,
+        Region::Io => V_IO,
+        Region::Basic | Region::Chargen | Region::Kernal => V_ROM,
     }
 }
 

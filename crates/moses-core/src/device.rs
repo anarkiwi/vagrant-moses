@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use jennings_core::device::{export, Exported, Mem, Model, PartSpec, DUMMY, NEVER};
+use retrochipmap::c64;
 
 use crate::lines::{EV_ENTRY, NMI};
 use crate::machine::Watch;
@@ -27,9 +28,9 @@ pub const CONTROLS: [u16; 11] = [
 
 /// The CIA answering `addr`, if one does.
 fn cia_at(addr: u16) -> Option<usize> {
-    match addr >> 8 {
-        0xDC => Some(0),
-        0xDD => Some(1),
+    match addr {
+        _ if c64::CIA1_WINDOW.contains(addr) => Some(0),
+        _ if c64::CIA2_WINDOW.contains(addr) => Some(1),
         _ => None,
     }
 }
@@ -40,7 +41,7 @@ fn steady_bit(cia: usize, r: u16) -> u8 {
 }
 
 fn is_control(addr: u16) -> bool {
-    (0xD000..0xD400).contains(&addr) && CONTROLS.contains(&(addr & 0x3F))
+    c64::VIC_WINDOW.contains(addr) && CONTROLS.contains(&c64::VIC_WINDOW.register(addr))
 }
 
 /// BA over four frames from a cycle with no access: the first low cycle, the longest run of
@@ -239,30 +240,35 @@ pub fn specs(sids: &[(u32, SidDev)]) -> Vec<Spec> {
     let mut out = vec![
         Spec {
             kind: Kind::Vic,
-            ranges: vec![0xD000, 0xD400],
-            inputs: mirrors(0xD000, 0xD400, 0x40, &[(0x13, 0x15)]),
+            ranges: vec![c64::VIC_BASE, c64::VIC_END],
+            inputs: mirrors(c64::VIC_BASE, c64::VIC_END, c64::VIC_SIZE, &[(0x13, 0x15)]),
             canon_len: 0,
         },
         Spec {
             kind: Kind::Cia(0),
-            ranges: vec![0xDC00, 0xDD00],
-            inputs: mirrors(0xDC00, 0xDD00, 0x10, &[(0, 2), (8, 12)]),
+            ranges: vec![c64::CIA1_BASE, c64::CIA1_END],
+            inputs: mirrors(
+                c64::CIA1_BASE,
+                c64::CIA1_END,
+                c64::CIA1_SIZE,
+                &[(0, 2), (8, 12)],
+            ),
             canon_len: 0,
         },
         Spec {
             kind: Kind::Cia(1),
-            ranges: vec![0xDD00, 0xDE00],
-            inputs: mirrors(0xDD00, 0xDE00, 0x10, &[(8, 12)]),
+            ranges: vec![c64::CIA2_BASE, c64::CIA2_END],
+            inputs: mirrors(c64::CIA2_BASE, c64::CIA2_END, c64::CIA2_SIZE, &[(8, 12)]),
             canon_len: 0,
         },
         Spec {
             kind: Kind::Colour,
-            ranges: vec![0xD800, 0xDC00],
+            ranges: vec![c64::COLOUR_RAM_BASE, c64::COLOUR_RAM_END],
             inputs: vec![],
             canon_len: 0,
         },
     ];
-    let space = || (0xD400u32..0xD800).chain(0xDE00..0xE000);
+    let space = || (c64::SID_BASE..c64::SID_END).chain(c64::CIA2_END..c64::IO_END);
     let owner = |a: u32| {
         let dev = Sys::sid(sids, a as u16)?;
         sids.iter().position(|(_, d)| std::ptr::eq(d, dev))
@@ -417,8 +423,9 @@ impl<const EXT: bool> Host for Stop<'_, EXT> {
             let at = lo | byte(self, core, 0x100 | sp.wrapping_add(3) as u16) << 8;
             let target =
                 byte(self, core, at.wrapping_add(1)) | byte(self, core, at.wrapping_add(2)) << 8;
-            let idle =
-                !(0xD000..0xE000).contains(&at) && byte(self, core, at) == 0x4C && target == at;
+            let idle = !(c64::IO_BASE..c64::IO_END).contains(&at.into())
+                && byte(self, core, at) == 0x4C
+                && target == at;
             self.timed = !idle || self.interrupts > 1;
         }
         self.pc = core.cpu.pc;
@@ -1150,7 +1157,7 @@ fn pairs(v: &[u32]) -> Vec<(u32, u32)> {
 pub fn device(mut c64: C64) -> Box<Exported> {
     let save_len = c64.save_len() as u32;
     let driven = c64.driver.is_some();
-    let controls: Vec<(u32, u32)> = (0xD000u32..0xD400)
+    let controls: Vec<(u32, u32)> = (c64::VIC_BASE..c64::VIC_END)
         .filter(|&a| is_control(a as u16))
         .map(|a| (a, a + 1))
         .collect();

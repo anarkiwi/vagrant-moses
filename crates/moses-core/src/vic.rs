@@ -4,6 +4,8 @@
 //! steals from the CPU land on the same cycles as in the sidtrace oracle. The light pen
 //! is not modelled.
 
+use retrochipmap::c64;
+
 use crate::lines::{Lines, VIDEO};
 use crate::sched::{Sched, E_BADLINE, E_EDGE, E_VIC, PHI1, PHI2};
 use crate::wire::Wire;
@@ -14,6 +16,15 @@ const FETCH_CYCLE: i32 = 11;
 const TEXT_COLS: i32 = 40;
 const BA_END: i32 = 54;
 const IRQ_RASTER: u8 = 1;
+/// The bits that always read 1 of `$D019`, `$D01A`, the colours and the unused registers.
+const IRQ_ONES: u8 = ones(c64::VIC_VICIRQ);
+const MASK_ONES: u8 = ones(c64::VIC_IRQMSK);
+const COLOUR_ONES: u8 = ones(c64::VIC_EXTCOL);
+const UNUSED_ONES: u8 = ones(c64::VIC_SP7COL + 1);
+
+const fn ones(addr: u16) -> u8 {
+    c64::VIC_READS[c64::VIC_WINDOW.register(addr) as usize].ones
+}
 
 /// Sprite DMA state (`sprites.h`): which sprites fetch data this line.
 #[derive(Clone, Default)]
@@ -552,12 +563,12 @@ impl Vic {
         match addr {
             0x11 => (self.regs[0x11] & 0x7F) | ((self.raster_y & 0x100) >> 1) as u8,
             0x12 => self.raster_y as u8,
-            0x19 => self.irq_flags | 0x70,
-            0x1A => self.irq_mask | 0xF0,
+            0x19 => self.irq_flags | IRQ_ONES,
+            0x1A => self.irq_mask | MASK_ONES,
             0x13 | 0x14 => 0,
             0..=0x1F => self.regs[addr],
-            0x20..=0x2E => self.regs[addr] | 0xF0,
-            _ => 0xFF,
+            0x20..=0x2E => self.regs[addr] | COLOUR_ONES,
+            _ => UNUSED_ONES,
         }
     }
 

@@ -53,20 +53,22 @@ dependencies = [
 
 [[package]]
 name = "moses-core"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "cc",
  "jennings-core",
+ "retrochipmap",
 ]
 
 [[package]]
 name = "moses-py"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "jennings-core",
  "libloading",
  "moses-core",
  "pyo3",
+ "retrochipmap",
 ]
 
 [[package]]
@@ -155,6 +157,11 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "retrochipmap"
+version = "0.1.0"
+source = "git+https://github.com/anarkiwi/retrochipmap?tag=v0.1.0#f413731596a1948cea7305e22f38c55753eebcc2"
 
 [[package]]
 name = "shlex"

@@ -16,6 +16,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 from fixturecache import Cache, Entry
 from fixturecache.fetch import acquire
+from retrochipmap import labels
 
 from . import memmap as mm
 
@@ -135,118 +136,12 @@ KERNAL_VECTORS = (
 #: source: each jump-table entry's body (``kernal.JUMP_TABLE`` names the entries, and a body
 #: may share its entry's name), the bodies the RAM vectors start at, and the reset and
 #: interrupt entries; then the other routines a ``JSR`` or ``JMP`` in the ROM names.
-KERNAL_ROUTINES = {
-    0xE500: "IOBASE",
-    0xE505: "SCRORG",
-    0xE50A: "PLOT",
-    0xEA31: "KEY",
-    0xEA87: "SCNKEY",
-    0xED09: "TALK",
-    0xED0C: "LISTN",
-    0xEDB9: "SECND",
-    0xEDC7: "TKSA",
-    0xEDDD: "CIOUT",
-    0xEDEF: "UNTLK",
-    0xEDFE: "UNLSN",
-    0xEE13: "ACPTR",
-    0xF13E: "NGETIN",
-    0xF157: "NBASIN",
-    0xF1CA: "NBSOUT",
-    0xF20E: "NCHKIN",
-    0xF250: "NCKOUT",
-    0xF291: "NCLOSE",
-    0xF32F: "NCLALL",
-    0xF333: "NCLRCH",
-    0xF34A: "NOPEN",
-    0xF49E: "LOADSP",
-    0xF4A5: "NLOAD",
-    0xF5DD: "SAVESP",
-    0xF5ED: "NSAVE",
-    0xF69B: "UDTIM",
-    0xF6DD: "RDTIM",
-    0xF6E4: "SETTIM",
-    0xF6ED: "NSTOP",
-    0xFCE2: "START",
-    0xFD15: "RESTOR",
-    0xFD1A: "VECTOR",
-    0xFD50: "RAMTAS",
-    0xFDA3: "IOINIT",
-    0xFDF9: "SETNAM",
-    0xFE00: "SETLFS",
-    0xFE07: "READSS",
-    0xFE18: "SETMSG",
-    0xFE21: "SETTMO",
-    0xFE25: "MEMTOP",
-    0xFE34: "MEMBOT",
-    0xFE43: "NMI",
-    0xFE47: "NNMI",
-    0xFE66: "TIMB",
-    0xFF48: "PULS",
-    0xFF5B: "PCINT",
-} | {
-    int(entry[:4], 16): entry[5:] for entry in """
-    E518=CINT  E544=CLSR  E566=NXTD  E56C=STUPT  E5A0=PANIC  E5B4=LP2  E684=QTSWC
-    E6B6=WLOGIC  E6DA=WLOG30  E6ED=FINDST  E701=BKLN  E716=PRT  E87C=NXLN
-    E8A1=CHKBAK  E8B3=CHKDWN  E8CB=CHKCOL  E8EA=SCROL  E965=NEWLIN  E9C8=SCRLIN
-    E9E0=TOFROM  E9F0=SETPNT  E9FF=CLRLN  EA13=DSPP  EA1C=DSPP2  EA24=SCOLOR
-    ED11=LIST1  ED36=ISOURA  ED40=ISOUR  EDBE=SCATN  EDCC=TKATN  EE06=DLADLH
-    EE85=CLKHI  EE8E=CLKLO  EE97=DATAHI  EEA0=DATALO  EEA9=DEBPIA  EEB3=W1MS
-    EEBB=RSTRAB  EF06=RSTBGN  EF3B=OENABL  EF4A=BITCNT  F00D=CKDSRX  F017=BSO232
-    F028=BSO100  F086=BSI232  F0A4=RSP232  F12F=MSG  F14E=GN232  F199=JTGET
-    F1DD=CASOUT  F2F2=JXRMV  F30F=LOOKUP  F314=JLTLK  F31F=JZ100  F3D5=OPENI
-    F483=CLN232  F5AF=LUKING  F5D2=LODING  F642=CLSEI  F68F=SAVING  F6BC=UD60
-    F72C=FAH  F76A=TAPEH  F7D0=ZZZ  F7D7=LDAD1  F7EA=FAF  F80D=JTP20  F817=CSTE1
-    F82E=CS10  F838=CSTE2  F841=RBLK  F84A=TRD  F864=WBLK  F867=TWRT  F86B=TWRT2
-    F8D0=TSTOP  F8E2=STT1  FB8E=RD300  FB97=NEWCH  FBA6=WRITE  FBAD=WRTW  FBAF=WRT1
-    FBB1=WRTX  FC93=TNIF  FCBD=BSIV  FCCA=TNOF  FCD1=CMPSTE  FCDB=INCSAL  FD02=A0INT
-    FDDD=IOKEYS  FE1C=UDST  FE27=GETTOP  FE2D=SETTOP  FED6=T2NMI  FF07=FLNMI
-    FF2E=POPEN
-    """.split()
-}
+KERNAL_ROUTINES = {addr: name for name, (addr, _) in labels("c64", "kernal").items()}
 
 #: ``{address: name}`` of documented BASIC ROM routines (``$A000-$BFFF`` and the BASIC code
 #: at ``$E000-$E4D2``), by the labels of Commodore's source. Names may repeat those of
 #: :data:`KERNAL_ROUTINES`; a consumer needing unique labels qualifies them by ROM.
-BASIC_ROUTINES = {
-    0xA437: "ERROR",
-    0xA474: "READY",
-    0xA480: "MAIN",
-    0xA483: "NMAIN",
-    0xA533: "LNKPRG",
-    0xA560: "INLIN",
-    0xA579: "CRUNCH",
-    0xA57C: "NCRNCH",
-    0xA613: "FNDLIN",
-    0xA68E: "STXPT",
-    0xA71A: "NQPLOP",
-    0xA7AE: "NEWSTT",
-    0xA7E4: "NGONE",
-    0xAB1E: "STROUT",
-    0xAD8A: "FRMNUM",
-    0xAD9E: "FRMEVL",
-    0xAE86: "NEVAL",
-    0xAEFD: "CHKCOM",
-    0xAF08: "SNERR",
-    0xB1BF: "AYINT",
-    0xB391: "GIVAYF",
-    0xB79E: "GETBYT",
-    0xB7EB: "GETNUM",
-    0xB7F7: "GETADR",
-    0xB850: "FSUB",
-    0xB867: "FADD",
-    0xBA28: "FMULT",
-    0xBB0F: "FDIVT",
-    0xBBA2: "MOVFM",
-    0xBBD4: "MOVMF",
-    0xBC9B: "QINT",
-    0xBCF3: "FIN",
-    0xBDCD: "LINPRT",
-    0xBDDD: "FOUT",
-    0xE38B: "NERROX",
-    0xE394: "INIT",
-    0xE3BF: "INITCZ",
-    0xE453: "INITV",
-}
+BASIC_ROUTINES = {addr: name for name, (addr, _) in labels("c64", "basic").items()}
 
 #: ``{keyword: address}`` of the BASIC statement and function handlers the ROM's dispatch
 #: tables (``$A00C``, ``$A052``) give; ``USR`` jumps through RAM (``memmap.RAM_VECTORS``).
