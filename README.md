@@ -7,7 +7,7 @@ machine matching libsidplayfp, an optional 17xx REU matching VICE, a datasette r
 installed-interrupt-vector discovery, the ROM-free IRQ dispatch path, and native
 extraction of files from release media (zip/gzip, d64/d71/d81, t64, p00).
 
-Python with NumPy, retrochipmap and vice-driver (wheels also carry a native Rust `Machine`); the CPU-driven parts (`Machine`, `flat_mpu`,
+Python with NumPy, retrochipmap, retrochipformat and vice-driver (wheels also carry a native Rust `Machine`); the CPU-driven parts (`Machine`, `flat_mpu`,
 `KernalHost`) run on jennings via the `cpu` extra; the media CLI's progress bar
 needs the `cli` extra, cassette recordings the `audio` extra and `vagrant_moses.freerun`, the observed facts of a
 program, snapshot or tune running free, the `freerun` extra. The native SID is libresidfp, built in from the pinned pylibresidfp

@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from vagrant_moses import tape
+from vagrant_moses import media, tape
 from vagrant_moses.machine import NATIVE, Machine
 
 from asm import place
@@ -53,6 +53,16 @@ def test_other_clocks_are_rescaled_to_the_c64s():
         round(pal * pal / tape.CLOCKS[tape.C64][1])
     ]
     assert tape.read_tap(ntsc).tolist() == [pal]
+
+
+def test_either_signature_is_read_and_the_c16s_marks_its_own():
+    c16 = tape.write_tap([100, 120], version=2, platform=tape.C16)
+    c64 = tape.write_tap([100, 120], version=2)
+    assert (c16[:3], c64[:3]) == (b"C16", b"C64")
+    old = tape.SIGNATURE + c16[12:]
+    assert tape.parse_tap(old).durations.tolist() == [100, 120]
+    assert tape.parse_tap(old).platform == tape.C16
+    assert [*media.iter_leaves("x", c16)] == [("x", c16, "tap")]
 
 
 def test_the_header_length_is_trusted_up_to_the_end():

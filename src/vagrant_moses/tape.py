@@ -7,23 +7,28 @@ sees them. :func:`read_tap` reads a TAP image as pulses, :func:`write_tap` makes
 
 from __future__ import annotations
 
-from typing import NamedTuple, Optional, Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
+from retrochipformat import tap as _tap_format
+from retrochipformat.layout import FormatError
+from retrochipformat.tap import full_waves
 
-SIGNATURE = b"C64-TAPE-RAW"
-HEADER_LEN = 20
+from .memmap import NTSC, PAL
+
+#: The signature of every platform but the C16, and the C16's.
+SIGNATURES = _tap_format.MAGICS
+SIGNATURE = SIGNATURES[0]
 #: Platforms of the TAP header's byte ``$0D``.
-C64, VIC20, C16 = 0, 1, 2
+C64, VIC20, C16 = (_tap_format.PLATFORMS[k] for k in ("c64", "vic20", "c16"))
 #: Clock rates in Hz by platform, then video standard (PAL 0, NTSC 1).
 CLOCKS = {
-    C64: (985_248, 1_022_727),
+    C64: (PAL.clock_hz, NTSC.clock_hz),
     VIC20: (1_108_405, 1_022_727),
     C16: (886_724, 894_886),
 }
 #: The cycles a version 0 overflow byte (``0``) stands for: one more than a byte can hold.
-V0_OVERFLOW = 256 * 8
-_MAX_LONG = 1 << 24
+V0_OVERFLOW = _tap_format.OVERFLOW
 
 #: The KERNAL's short, medium and long pulses in PAL cycles (TAP ``$30``, ``$42``, ``$56``).
 SHORT, MEDIUM, LONG = 0x30 * 8, 0x42 * 8, 0x56 * 8
@@ -34,13 +39,10 @@ HEADER_BYTES = 192
 LEADER, DATA_LEADER, GAP, TRAILER = 0x6A00, 0x1A00, 79, 78
 
 
-class Tap(NamedTuple):
+class Tap(_tap_format.Tap):
     """A TAP image as stored: ``durations`` in the platform's cycles, half waves in v2."""
 
-    version: int
-    platform: int
-    video: int
-    durations: np.ndarray
+    __slots__ = ()
 
     @property
     def half(self) -> bool:
@@ -49,50 +51,14 @@ class Tap(NamedTuple):
 
 
 def parse_tap(data) -> Tap:
-    """The header and durations of TAP image ``data``.
-
-    A byte ``n`` is ``8n`` cycles; a zero byte is an overflow (:data:`V0_OVERFLOW`) in
-    version 0, else a little-endian 24-bit cycle count follows it. The header's data
-    length is trusted up to the image's end.
-    """
+    """The header and durations of TAP image ``data``."""
     data = bytes(data)
-    if len(data) < HEADER_LEN or not data.startswith(SIGNATURE):
-        raise ValueError("not a TAP image")
-    version, platform, video = data[12], data[13], data[14]
-    if version > 2:
-        raise ValueError(f"TAP version {version} is unknown")
-    if platform not in CLOCKS or video > 1:
-        raise ValueError(f"TAP platform {platform}, video {video} is unknown")
-    length = int.from_bytes(data[16:20], "little")
-    count = min(length, len(data) - HEADER_LEN)
-    body = np.frombuffer(data, np.uint8, count, HEADER_LEN)
-    durations = body.astype(np.int64) * 8
-    zeros = np.flatnonzero(body == 0)
-    if version == 0:
-        durations[zeros] = V0_OVERFLOW
-    elif zeros.size:
-        keep = np.ones(body.size, bool)
-        end = 0
-        for z in zeros.tolist():
-            if z < end:
-                continue
-            if z + 4 > body.size:
-                raise ValueError(f"TAP data ends inside the long pulse at {z}")
-            durations[z] = int.from_bytes(body[z + 1 : z + 4].tobytes(), "little")
-            keep[z + 1 : z + 4] = False
-            end = z + 4
-        durations = durations[keep]
-    return Tap(version, platform, video, durations)
-
-
-def full_waves(tap: Tap) -> np.ndarray:
-    """``tap``'s durations as full waves: v2's half waves summed in pairs (a lone last
-    half wave alone), others as they are."""
-    d = tap.durations
-    if not tap.half:
-        return d
-    n = d.size - d.size % 2
-    return np.concatenate([d[0:n:2] + d[1:n:2], d[n:]])
+    if not data.startswith(SIGNATURES):
+        raise FormatError("not a TAP image")
+    tap = Tap(*_tap_format.read(data))
+    if tap.platform not in CLOCKS or tap.video >= len(CLOCKS[tap.platform]):
+        raise FormatError(f"TAP platform {tap.platform}, video {tap.video} is unknown")
+    return tap
 
 
 def read_tap(data, ntsc: Optional[bool] = None) -> np.ndarray:
@@ -118,25 +84,7 @@ def write_tap(
     Versions 1 and 2 keep each exactly: a multiple of 8 up to ``8 * 255`` as one byte, else
     a zero byte and a 24-bit count. Version 0 rounds to 8 and overflows past ``8 * 255``.
     """
-    d = np.asarray(durations, np.int64).reshape(-1)
-    if version not in (0, 1, 2):
-        raise ValueError(f"TAP version {version} is unknown")
-    if d.size and (d.min() < 1 or d.max() >= _MAX_LONG):
-        raise ValueError(f"durations must be in [1, {_MAX_LONG})")
-    if version == 0:
-        units = np.clip(np.rint(d / 8), 1, 255)
-        body = np.where(d > 255 * 8, 0, units).astype(np.uint8)
-    else:
-        short = (d % 8 == 0) & (d <= 255 * 8)
-        sizes = np.where(short, 1, 4)
-        starts = np.cumsum(sizes) - sizes
-        body = np.zeros(int(sizes.sum()), np.uint8)
-        body[starts[short]] = d[short] // 8
-        at, long = starts[~short], d[~short]
-        for k in range(3):
-            body[at + 1 + k] = (long >> (8 * k)) & 0xFF
-    head = bytes([version, platform, video, 0]) + body.size.to_bytes(4, "little")
-    return SIGNATURE + head + body.tobytes()
+    return _tap_format.write(Tap(version, platform, video, durations))
 
 
 def as_pulses(tape, ntsc: bool = False) -> np.ndarray:
@@ -236,6 +184,7 @@ __all__ = [
     "RELOCATABLE",
     "SHORT",
     "SIGNATURE",
+    "SIGNATURES",
     "Tap",
     "V0_OVERFLOW",
     "VIC20",

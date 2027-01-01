@@ -266,8 +266,8 @@ logged as `(cycle, level)`; `tape_written(take=False)` lists them and
 `tape.written_pulses(edges)` gives the cycles between rising edges, where the KERNAL starts
 each pulse, as pulses `insert_tape` takes back. The log does not change the tape.
 
-**TAP images.** `tape.parse_tap` reads versions 0, 1 and 2 (`C64-TAPE-RAW`, the version at
-`$0C`, platform at `$0D` (C64, VIC-20, C16), video at `$0E`, the data length at `$10`, data
+**TAP images.** `tape.parse_tap` reads versions 0, 1 and 2 (`C64-TAPE-RAW`, or
+`C16-TAPE-RAW` for the C16, the version at `$0C`, platform at `$0D` (C64, VIC-20, C16), video at `$0E`, the data length at `$10`, data
 from `$14`; a length past the image's end is cut to it). A byte `n` is `8n` cycles. A zero
 byte is, in version 0, an overflow of unspecified length, read as `tape.V0_OVERFLOW` (2048
 cycles); in versions 1 and 2 the three bytes after it are a little-endian cycle count.
@@ -276,7 +276,8 @@ whose falling edges FLAG sees (a lone last half wave stands alone). Durations ar
 platform's clock and are rescaled to the C64's (PAL, or NTSC with `ntsc=True`; `None`
 follows the header) when the two differ; a C64 image read for its own video standard is
 taken exactly. `tape.write_tap(durations, version)` writes an image; versions 1 and 2 keep
-every duration exactly.
+every duration exactly. The TAP and CRT layouts are
+[retrochipformat](https://github.com/anarkiwi/retrochipformat)'s.
 
 **KERNAL format.** `tape.kernal_tape(prg, name, kind, leader=..., data_leader=..., gap=...,
 trailer=...)` lays out a header block and a data block, each as a leader of short pulses,
