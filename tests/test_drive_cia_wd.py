@@ -97,6 +97,18 @@ def test_the_delay_is_settable_kept_by_save_and_reset_and_bounded():
     assert drive(cia_delay=2).cia_delay == 2
 
 
+@pytest.mark.parametrize("expansion", [(), [(0x6000, 0x8000)]])
+def test_the_1571_cia_repeats_except_under_expansion_ram(expansion):
+    d = drive("1571", expansion=expansion)
+    mirrors = [0x4012, 0x5FF2] + ([] if expansion else [0x6002, 0x7FF2])
+    for value, addr in enumerate(mirrors, 0x51):
+        d.poke(addr, value)
+        assert {d.peek(a) for a in (0x4002, *mirrors)} == {value}
+    if expansion:
+        d.poke(0x6002, 0xA5)
+        assert d.peek(0x6002) == 0xA5 and d.peek(0x4002) != 0xA5
+
+
 WD = """
   LDA #$09
   STA $2003

@@ -393,7 +393,6 @@ impl State {
                 _ if cbm1571::CIA_WINDOW.contains(a) => {
                     Region::Cia(cbm1571::CIA_WINDOW.register(a) as u8)
                 }
-                0x6000..=0x7FFF => Region::Open,
                 _ => Region::Unmapped,
             },
             DriveModel::D1581 => match a {

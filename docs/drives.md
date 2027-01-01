@@ -569,8 +569,11 @@ cleared by a step pulse with a disk in.
 - The 6502 (jennings), RAM and ROM per the drive's decoding: the 1541's 2 KiB RAM
   (mirrored where `a & $1800` is 0 below `$8000`), VIAs at `a & $1C00` = `$1800`/`$1C00`
   below `$8000`, 16 KiB ROM mirrored from `$8000`; the 1571's 2 KiB RAM, VIAs at
-  `$1800-$1FFF`, WD1770 every 4 bytes over `$2000-$3FFF`, 6526 at `$4000-$400F`, open bus
-  (the address's high byte) at `$6000-$7FFF`, 32 KiB ROM.
+  `$1800-$1FFF`, WD1770 every 4 bytes over `$2000-$3FFF`, 6526 every 16 bytes over
+  `$4000-$7FFF`, 32 KiB ROM. The 6526's range is VICE's
+  ([memiec.c](https://github.com/VICE-Team/svn-mirror/blob/main/vice/src/drive/iec/memiec.c))
+  and the service manual's (PN-314002-04). `expansion` RAM at `$6000-$7FFF` takes its
+  place there, so without one a write meant for that RAM reaches the 6526.
 - Both 6522s: timers 1 and 2 (one-shot and free-run; T2 counting PB6 pulses holds, as
   nothing pulses PB6 in a drive), IFR/IER and the IRQ, ports with DDRs and pull-ups,
   CA1/CB1 latching, CA2/CB2 outputs. The shift register does not shift.

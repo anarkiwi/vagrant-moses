@@ -99,9 +99,11 @@ fn memory_map_and_reset_vector() {
     assert_eq!(e.peek(0xA000), 0xEA);
     assert_eq!(e.peek(0x1800) & 0x60, 0x20);
     assert!(Drive::with_expansion(DriveModel::D1541, &r, 9, None, &[(0x8800, 0xA000)]).is_err());
-    let f = drive(DriveModel::D1571, &[], &[], None);
-    assert_eq!(f.peek(0x6123), 0x61);
-    assert_eq!(f.peek(0x4567), 0);
+    let mut f = drive(DriveModel::D1571, &[], &[], None);
+    assert_eq!(f.peek(0x4567), f.peek(0x4007));
+    assert_eq!(f.peek(0x1000), 0);
+    f.poke(0x7FF2, 0x5A);
+    assert_eq!((f.peek(0x4002), f.peek(0x6122)), (0x5A, 0x5A));
     assert_eq!(f.peek(0x2000) & 1, 0);
     assert_eq!(f.peek(0x8000), 0xEA);
 }
