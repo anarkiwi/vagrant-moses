@@ -21,7 +21,7 @@ recurses through any nesting of:
 | `.t64` tape | `C64` signature | every normal tape file, load address prepended |
 | PC64 `.p00` | `C64File\0` signature | the wrapped file |
 
-The CRT, TAP, T64, P00 and CBM DOS layouts and the PETSCII tables are
+The CRT, TAP, T64, P00, CBM DOS, G64, NIB, SCP, IMD and P64 layouts and the PETSCII tables are
 [retrochipformat](https://github.com/anarkiwi/retrochipformat)'s.
 
 Anything else is a leaf and is yielded as-is. Paths join container names with

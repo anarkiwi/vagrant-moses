@@ -10,27 +10,29 @@ from enum import IntFlag
 
 import numpy as np
 from numba import njit
+from retrochipformat import layout
 
 from .crc import SYNC3, crc16
 from .sector import SectorError
 
-A1, C2 = 0xA1, 0xC2
+_LAYOUT = layout("mfm")
+A1, C2 = _LAYOUT.constant("sync"), _LAYOUT.constant("index_sync")
 WRITE_A1, WRITE_C2, WRITE_CRC = 0xF5, 0xF6, 0xF7
 WRITE_CODES = (WRITE_A1, WRITE_C2, WRITE_CRC)
-IDAM, INDEX_AM = 0xFE, 0xFC
-DAM, DELETED_DAM = 0xFB, 0xF8
-GAP_BYTE = 0x4E
+IDAM, INDEX_AM, DAM, DELETED_DAM = (
+    _LAYOUT.values["mark"][k] for k in ("id", "index", "data", "deleted_data")
+)
+GAP_BYTE = _LAYOUT.constant("gap_byte")
 LOGIC_ONES = 0xFF
-SYNC_ZEROS = 12
-SYNC_MARKS = 3
+SYNC_ZEROS, SYNC_MARKS = _LAYOUT.constant("sync_zeros"), _LAYOUT.constant("sync_count")
 READ_SYNC = SYNC_MARKS - 1
-ID_BYTES = 7
+ID_BYTES = _LAYOUT.records["id"].size
 DAM_WINDOW = 43
 SPLICE_SLIP = 1
 
 
 LEAD = 32
-GAP2 = 22
+GAP2 = _LAYOUT.constant("gap2")
 GAP3 = 35
 SECTORS = 10
 FIRST_SECTOR = 1
@@ -132,7 +134,8 @@ def _run(sync, depth, circular):
     return run
 
 
-SYNC_CELLS = (0x4489, 0x5224)  # A1 and C2 with their missing clock
+#: A1 and C2 with their missing clock.
+SYNC_CELLS = _LAYOUT.constant("sync_cells"), _LAYOUT.constant("index_sync_cells")
 MISSING_CLOCK = (10, 8)  # cell of A1*, C2* left without its clock
 SYNC_BYTE_CELLS = 7  # cells since the last byte or sync from which a sync delivers one
 #: The bit weights of a 16-cell MFM word, first cell highest.

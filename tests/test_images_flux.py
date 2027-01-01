@@ -193,17 +193,44 @@ def test_scp_rejects_bad_images():
     table = bytearray(good)
     table[0x10:0x14] = (len(good) + 5).to_bytes(4, "little")
     assert not is_scp(bytes(table))
-    with pytest.raises(ValueError, match="not an SCP"):
+    with pytest.raises(ValueError, match="outside the data"):
         read_scp(b"SCP")
     wide = bytearray(good)
     wide[9] = 12
-    with pytest.raises(ValueError, match="width 12"):
+    with pytest.raises(ValueError, match="words of 12 bits"):
         read_scp(bytes(wide))
     corrupt = bytearray(good)
     start = int.from_bytes(good[0x10:0x14], "little")
     corrupt[start : start + 3] = b"XXX"
-    with pytest.raises(ValueError, match="corrupt"):
+    with pytest.raises(ValueError, match="track.magic"):
         read_scp(bytes(corrupt))
+
+
+def test_scp_refuses_an_extended_image():
+    """Its track table is not where the header's is."""
+    raw = bytearray(write_scp(SCP({0: _flux_track(_track_bits(1), 3, revs=1)})))
+    assert sorted(read_scp(bytes(raw)).tracks) == [0]
+    raw[8] |= 0x40
+    with pytest.raises(ValueError, match="SCP flags 0x41"):
+        read_scp(bytes(raw))
+    with pytest.raises(ValueError, match="SCP flags 0x41"):
+        disks.load(bytes(raw))
+
+
+def test_scp_writes_the_revolutions_every_track_has():
+    turns = np.full(40, 1000)
+    flux = [FluxTrack(turns, np.arange(n + 1) * 10000.0, 40e6) for n in (4, 2)]
+    back = read_scp(write_scp(SCP({0: flux[0], 5: flux[1]}))).tracks
+    assert [back[k].index.tolist() for k in (0, 5)] == [[0, 10000, 20000]] * 2
+    zero = FluxTrack(np.array([10, 0, 5]), np.array([0.0, 15]), 40e6)
+    assert read_scp(write_scp(SCP({0: zero}))).tracks[0].intervals.tolist() == [
+        10,
+        1,
+        5,
+    ]
+    unindexed = FluxTrack(turns, np.zeros(0), 40e6)
+    with pytest.raises(ValueError, match="index pulse"):
+        write_scp(SCP({0: unindexed, 1: flux[0]}))
 
 
 def test_scp_eight_bit_cells_carry_overflow():

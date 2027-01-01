@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from retrochipformat import layout
 
 from vagrant_moses.images import gcr
 from vagrant_moses.images.sector import (
@@ -88,6 +89,8 @@ def test_zones():
     assert sum(gcr.sectors_per_track(t) for t in range(1, 41)) == 768
     assert [gcr.track_capacity(z) for z in range(4)] == [6250, 6666, 7142, 7692]
     assert gcr.bit_rate(0) == 250000
+    clocks = layout("gcr").constant("zone_bit_clocks")
+    assert [gcr.CLOCK_HZ / c for c in clocks] == [gcr.bit_rate(z) for z in range(4)]
     assert gcr.bits_per_revolution(3) == pytest.approx(61538.46, abs=0.01)
 
 

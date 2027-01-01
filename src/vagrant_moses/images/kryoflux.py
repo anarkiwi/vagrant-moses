@@ -10,14 +10,23 @@ from collections.abc import Mapping
 
 import numba
 import numpy as np
+from retrochipformat import layout
 
 from .scp import FluxTrack
 
-MCK_HZ = 18_432_000 * 73 / 14 / 2
-SCK_HZ = MCK_HZ / 2
+_LAYOUT = layout("kryoflux")
+_BLOCK, _INDEX = _LAYOUT.records["block"], _LAYOUT.records["index"]
+_STREAM_END = _LAYOUT.records["stream_end"]
+SCK_HZ = float(np.divide(*_LAYOUT.constant("sample_clock")))
 STREAM_NAME = re.compile(r"(\d{2})\.([01])\.raw$", re.IGNORECASE)
-OP_NOP1, OP_NOP2, OP_NOP3, OP_OVL16, OP_FLUX3, OP_OOB = 8, 9, 10, 11, 12, 13
-OOB_STREAM_INFO, OOB_INDEX, OOB_STREAM_END, OOB_KFINFO, OOB_EOF = 1, 2, 3, 4, 13
+FLUX2_LAST, OP_NOP1, OP_NOP2, OP_NOP3, OP_OVL16, OP_FLUX3, FLUX1_FIRST = (
+    _LAYOUT.constant(k)
+    for k in ("flux2_last", "nop1", "nop2", "nop3", "ovl16", "flux3", "flux1_first")
+)
+(OP_OOB,) = _BLOCK.fields["op"].allowed
+OOB_INDEX, OOB_STREAM_END, OOB_KFINFO, OOB_EOF = (
+    _LAYOUT.values["kind"][k] for k in ("index", "stream_end", "info", "eof")
+)
 _SCK = re.compile(rb"sck=([0-9.eE+]+)")
 
 
@@ -40,7 +49,7 @@ def _oob_blocks(buf):
             pos += 4 + size
         elif op in (OP_FLUX3, OP_NOP3):
             pos += 3
-        elif op <= 7 or op == OP_NOP2:
+        elif op <= FLUX2_LAST or op == OP_NOP2:
             pos += 2
         else:
             pos += 1
@@ -59,14 +68,15 @@ def _flux(buf, index_pos, index_counter):
             k += 1
         op = buf[pos]
         step, emit = 1, False
-        need = 2 if op <= 7 else 3 if op == OP_FLUX3 else 4 if op == OP_OOB else 1
+        need = 2 if op <= FLUX2_LAST else 3 if op == OP_FLUX3 else 1
+        need = 4 if op == OP_OOB else need
         if pos + need > len(buf):
             break
-        if op <= 7:
+        if op <= FLUX2_LAST:
             value += (np.int64(op) << 8) + buf[pos + 1]
             step, emit = 2, True
         elif op in (OP_NOP1, OP_NOP2, OP_NOP3):
-            step = op - 7
+            step = op - FLUX2_LAST
         elif op == OP_OVL16:
             value += 0x10000
         elif op == OP_FLUX3:
@@ -103,15 +113,16 @@ def read_stream(buf):
         found = _SCK.search(raw[offset : offset + size].tobytes())
         sample_hz = float(found.group(1)) if found else sample_hz
     offsets = blocks[blocks[:, 0] == OOB_INDEX, 1]
-    fields = np.zeros((len(offsets), 2), np.int64)
-    for row, offset in enumerate(offsets):
-        fields[row] = np.frombuffer(raw, "<u4", 2, int(offset))
-    intervals, times = _flux(wide, fields[:, 0], fields[:, 1])
+    position, counter = (
+        np.array([_INDEX.field(raw, name, at) for at in offsets.tolist()], np.int64)
+        for name in ("position", "sample_counter")
+    )
+    intervals, times = _flux(wide, position, counter)
     return FluxTrack(intervals, times.astype(np.float64), sample_hz)
 
 
 def _oob(kind, payload):
-    return bytes([OP_OOB, kind]) + len(payload).to_bytes(2, "little") + payload
+    return _BLOCK.pack(kind=kind, length=len(payload)) + payload
 
 
 def write_stream(track):
@@ -122,26 +133,26 @@ def write_stream(track):
     for value in np.asarray(track.intervals, np.int64).tolist():
         while k < len(index_times) and index_times[k] < elapsed + value:
             counter = int(index_times[k] - elapsed)
-            fields = np.array([stream, counter, 0], "<u4").tobytes()
-            out += _oob(OOB_INDEX, fields)
+            out += _oob(OOB_INDEX, _INDEX.pack(position=stream, sample_counter=counter))
             k += 1
         elapsed += value
         code = bytes([OP_OVL16]) * (value >> 16)
         value &= 0xFFFF
-        if 0x0E <= value <= 0xFF:
+        if FLUX1_FIRST <= value <= 0xFF:
             code += bytes([value])
-        elif value < 0x800:
+        elif value >> 8 <= FLUX2_LAST:
             code += bytes([value >> 8, value & 0xFF])
         else:
             code += bytes([OP_FLUX3, value >> 8, value & 0xFF])
         out += code
         stream += len(code)
     for when in index_times[k:]:
-        out += _oob(OOB_INDEX, np.array([stream, when - elapsed, 0], "<u4").tobytes())
+        counter = int(when - elapsed)
+        out += _oob(OOB_INDEX, _INDEX.pack(position=stream, sample_counter=counter))
     info = f"sck={track.sample_hz}, ick={track.sample_hz / 8}".encode() + b"\0"
-    end = _oob(OOB_STREAM_END, np.array([stream, 0], "<u4").tobytes())
+    out += _oob(OOB_STREAM_END, _STREAM_END.pack(position=stream))
     return (
-        _oob(OOB_KFINFO, info) + bytes(out) + end + bytes([OP_OOB, OOB_EOF, 0x0D, 0x0D])
+        _oob(OOB_KFINFO, info) + bytes(out) + _BLOCK.pack(kind=OOB_EOF, length=0x0D0D)
     )
 
 

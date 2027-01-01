@@ -6,17 +6,18 @@ import datetime
 from dataclasses import dataclass
 
 import numpy as np
+from retrochipformat import imd as _imd
+from retrochipformat import layout
 
 from . import mfm
+from .gcr import as_bytes
 from .mfm import size_code
 from .sector import SectorError
 
-MAGIC = b"IMD "
-EOF = 0x1A
-MODE_MFM_250 = 5
-CYLINDER_MAP, HEAD_MAP = 0x80, 0x40
-SIZE_TABLE = 0xFF
-UNAVAILABLE = 0
+_LAYOUT = layout("imd")
+(MAGIC,) = _LAYOUT.root.fields["magic"].allowed
+MODE_MFM_250 = _imd.MODES["mfm_250k"]
+SIZE_TABLE = _LAYOUT.constant("size_table")
 MIN_GAP = 2
 
 
@@ -40,7 +41,9 @@ class ImdTrack:
     def size_code(self):
         """Header size value: the common code, or 0xFF for the size table."""
         sizes = set(self.sizes.tolist())
-        return int(self.sizes[0]).bit_length() - 8 if len(sizes) == 1 else SIZE_TABLE
+        if len(sizes) == 1 and sizes <= {*_imd.SIZES}:
+            return _imd.SIZES.index(*sizes)
+        return SIZE_TABLE
 
 
 @dataclass
@@ -57,99 +60,40 @@ def default_header(comment="", when=None):
     return f"IMD 1.18: {when:%d/%m/%Y %H:%M:%S}\r\n{comment}".encode("ascii")
 
 
-def _take(buf, pos, count):
-    if pos + count > len(buf):
-        raise ValueError("IMD image truncated")
-    return np.frombuffer(buf, np.uint8, count, pos).copy(), pos + count
-
-
-def _record(buf, pos, size):
-    """``(data, deleted, error, pos)`` of one sector data record."""
-    (kind,), pos = _take(buf, pos, 1)
-    if kind == UNAVAILABLE:
-        return None, False, False, pos
-    if kind > 8:
-        raise ValueError(f"IMD sector record type {kind}")
-    code = int(kind) - 1
-    if code & 1:
-        (fill,), pos = _take(buf, pos, 1)
-        data = np.full(size, fill, np.uint8)
-    else:
-        data, pos = _take(buf, pos, size)
-    return data, bool(code & 2), bool(code & 4), pos
-
-
-def _track(buf, pos):
-    fields, pos = _take(buf, pos, 5)
-    mode, cyl, head, count, size = (int(v) for v in fields)
-    r, pos = _take(buf, pos, count)
-    c, h = np.full(count, cyl, np.uint8), np.full(count, head & 1, np.uint8)
-    if head & CYLINDER_MAP:
-        c, pos = _take(buf, pos, count)
-    if head & HEAD_MAP:
-        h, pos = _take(buf, pos, count)
-    if size == SIZE_TABLE:
-        table, pos = _take(buf, pos, 2 * count)
-        sizes = table.view("<u2").astype(np.int64)
-    else:
-        sizes = np.full(count, 128 << size, np.int64)
-    records = []
-    for s in sizes:
-        *rec, pos = _record(buf, pos, int(s))
-        records.append(rec)
-    data, deleted, error = (list(x) for x in zip(*records)) if records else ([],) * 3
-    track = ImdTrack(
-        mode,
-        cyl,
-        head & 1,
-        r,
-        c,
-        h,
-        sizes,
-        data,
-        np.array(deleted, bool),
-        np.array(error, bool),
+def _columns(track):
+    """The :class:`ImdTrack` of a track's sectors, its head only bit 0 of the number."""
+    head = track.head & 1
+    rows = zip(*track.sectors) if track.sectors else ((),) * 7
+    r, c, h, sizes, data, deleted, error = rows
+    h = [head if value == track.head else value for value in h]
+    return ImdTrack(
+        track.mode,
+        track.cylinder,
+        head,
+        *(np.array(ids, np.uint8) for ids in (r, c, h)),
+        np.array(sizes, np.int64),
+        [None if d is None else as_bytes(d).copy() for d in data],
+        *(np.array(marks, bool) for marks in (deleted, error)),
     )
-    return track, pos
 
 
 def read_imd(buf):
     """Parse an IMD image from bytes."""
-    buf = bytes(buf)
-    if not buf.startswith(MAGIC) or EOF not in buf:
-        raise ValueError("not an IMD image")
-    pos = buf.index(EOF) + 1
-    tracks = []
-    while pos < len(buf):
-        track, pos = _track(buf, pos)
-        tracks.append(track)
-    return Imd(buf[: buf.index(EOF)], tracks)
+    image = _imd.read(buf)
+    return Imd(image.header, [_columns(track) for track in image.tracks])
 
 
-def _data_record(track, i):
-    data = track.data[i]
-    if data is None:
-        return bytes([UNAVAILABLE])
-    data = np.asarray(data, np.uint8)
-    compressed = bool(len(data)) and bool((data == data[0]).all())
-    kind = 1 + compressed + 2 * bool(track.deleted[i]) + 4 * bool(track.error[i])
-    return bytes([kind]) + (data[:1] if compressed else data).tobytes()
+def _sectors(track):
+    data = (None if d is None else as_bytes(d).tobytes() for d in track.data)
+    ids = (v.tolist() for v in (track.r, track.c, track.h, track.sizes))
+    marks = (v.tolist() for v in (track.deleted, track.error))
+    return tuple(map(_imd.Sector, *ids, data, *marks))
 
 
 def write_imd(image):
     """Serialise an IMD; sectors of one repeated byte are written compressed."""
-    out = [image.header, bytes([EOF])]
-    for t in image.tracks:
-        cmap = (t.c != t.cylinder).any()
-        hmap = (t.h != t.head).any()
-        flags = t.head | (CYLINDER_MAP if cmap else 0) | (HEAD_MAP if hmap else 0)
-        out.append(bytes([t.mode, t.cylinder, flags, len(t.r), t.size_code]))
-        out.append(t.r.tobytes())
-        out += [t.c.tobytes()] * bool(cmap) + [t.h.tobytes()] * bool(hmap)
-        if t.size_code == SIZE_TABLE:
-            out.append(t.sizes.astype("<u2").tobytes())
-        out += [_data_record(t, i) for i in range(len(t.r))]
-    return b"".join(out)
+    tracks = (_imd.Track(t.mode, t.cylinder, t.head, _sectors(t)) for t in image.tracks)
+    return _imd.write(_imd.Imd(image.header, tuple(tracks)))
 
 
 def _best(tracks):

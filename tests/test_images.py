@@ -362,7 +362,7 @@ def test_dos_reads_a_file_from_a_d64(dos1541):
 @pytest.mark.parametrize("extra", [0, 1, 3])
 @pytest.mark.parametrize("sig", [b"GCR-1541", b"GCR-1571"])
 def test_a_truncated_g64_header_is_a_value_error(sig, extra):
-    with pytest.raises(ValueError, match="truncated G64 header"):
+    with pytest.raises(ValueError, match="header at 0 is outside"):
         disks.load(sig + bytes(extra))
 
 

@@ -5,27 +5,29 @@ Each halftrack holds pulse positions within one revolution (16 MHz clocks at
 an adaptive binary range coder (FPAQ0-style, 12-bit probabilities).
 """
 
-import zlib
 from dataclasses import dataclass, field
 
 import numba
 import numpy as np
+from retrochipformat import layout
+from retrochipformat import p64 as _p64
+from retrochipformat.layout import FormatError
 
 from .g64 import FIRST_HALFTRACK, SIDE1
-from .gcr import CLOCK_HZ, NOMINAL_RPM, speed_zone
+from .gcr import as_bytes, speed_zone
 
-P64_SIGNATURE = b"P64-1541"
+_LAYOUT = layout("p64")
+(P64_SIGNATURE,) = _LAYOUT.root.fields["magic"].allowed
 LAST_HALFTRACK = 85
 STRONG = 0xFFFFFFFF
-FLAG_WRITE_PROTECT = 1
-FLAG_DOUBLE_SIDED = 2
-_HEADER = 24
+FLAG_WRITE_PROTECT = _p64.FLAGS["write_protected"]
+FLAG_DOUBLE_SIDED = _p64.FLAGS["double_sided"]
 _MASK = 0xFFFFFFFF
 _TOP = 0xFF000000
 _POSITION, _STRENGTH = 0, 4
 _POSITION_FLAG, _STRENGTH_FLAG = 8 * 65536, 8 * 65536 + 4
 _PROBS = 8 * 65536 + 8
-ROTATION_TICKS = int(CLOCK_HZ * 60.0 / NOMINAL_RPM)
+ROTATION_TICKS = _LAYOUT.constant("revolution_clocks")
 P64_WEAK_REVOLUTIONS = 5
 ZONES = np.arange(4)
 
@@ -270,48 +272,19 @@ def _encode_stream(positions, strengths):
     return out[:pos]
 
 
-def _chunk(signature, data):
-    head = (
-        signature
-        + np.array([len(data), zlib.crc32(data) if data else 0], "<u4").tobytes()
-    )
-    return head + data
-
-
-def _chunks(body):
-    pos = 0
-    while pos + 12 <= len(body):
-        signature = body[pos : pos + 4]
-        size, crc = np.frombuffer(body, "<u4", 2, pos + 4)
-        data = body[pos + 12 : pos + 12 + int(size)]
-        if len(data) != size or (size and zlib.crc32(data) != crc):
-            raise ValueError(f"P64 chunk {signature!r} is corrupt")
-        yield signature, data
-        pos += 12 + int(size)
-
-
 def read_p64(buf):
     """Parse a P64 image, checking every CRC."""
-    buf = bytes(buf)
-    if buf[:8] != P64_SIGNATURE or len(buf) < _HEADER:
-        raise ValueError("not a P64 image")
-    version, flags, size, crc = np.frombuffer(buf, "<u4", 4, 8)
-    body = buf[_HEADER : _HEADER + int(size)]
-    if version != 0 or len(body) != size or zlib.crc32(body) != crc:
-        raise ValueError("unsupported or corrupt P64 image")
+    found = _p64.read(buf)
+    flags = found.flags
     image = P64(
         {}, bool(flags & FLAG_WRITE_PROTECT), 2 if flags & FLAG_DOUBLE_SIDED else 1
     )
-    for signature, data in _chunks(body):
-        if signature[:3] != b"HTP" or len(data) < 8:
-            continue
-        count, coded = np.frombuffer(data, "<u4", 2)
-        payload = np.frombuffer(data, np.uint8, int(coded), 8).astype(np.int64)
-        positions, strengths = _decode_stream(payload, int(count))
+    for (side, halftrack), (count, coded) in found.tracks.items():
+        positions, strengths = _decode_stream(as_bytes(coded).astype(np.int64), count)
         if len(positions) != count:
-            raise ValueError(f"P64 chunk {signature!r} ends early")
+            raise FormatError(f"P64 halftrack {halftrack} of side {side} ends early")
         if count:
-            image.tracks[signature[3]] = P64Track(positions, strengths)
+            image.tracks[halftrack | side * SIDE1] = P64Track(positions, strengths)
     return image
 
 
@@ -319,20 +292,17 @@ def write_p64(image):
     """Serialise a P64 image with a chunk for every halftrack of every side."""
     sides = 2 if image.sides == 2 or any(k & SIDE1 for k in image.tracks) else 1
     empty = P64Track(np.zeros(0, np.uint32))
-    chunks = []
+    tracks = {}
     for side in range(sides):
         for halftrack in range(FIRST_HALFTRACK, LAST_HALFTRACK + 1):
-            key = halftrack | (SIDE1 if side else 0)
-            track = image.tracks.get(key, empty)
+            track = image.tracks.get(halftrack | side * SIDE1, empty)
             coded = _encode_stream(
                 track.positions.astype(np.int64), track.strengths.astype(np.int64)
             )
-            head = np.array([len(track.positions), len(coded)], "<u4").tobytes()
-            chunks.append(_chunk(b"HTP" + bytes([key]), head + coded.tobytes()))
-    body = b"".join(chunks) + _chunk(b"DONE", b"")
+            pulses = _p64.Pulses(len(track.positions), coded.tobytes())
+            tracks[side, halftrack] = pulses
     flags = FLAG_WRITE_PROTECT * image.write_protect + FLAG_DOUBLE_SIDED * (sides == 2)
-    header = np.array([0, flags, len(body), zlib.crc32(body)], "<u4").tobytes()
-    return P64_SIGNATURE + header + body
+    return _p64.write(_p64.P64(tracks, flags))
 
 
 def track_from_bits(bits, weak=(), strength=1 << 31, zones=None):
