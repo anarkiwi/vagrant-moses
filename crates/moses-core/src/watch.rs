@@ -6,6 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
+use retrochipmap::c64;
+
 /// A packed record: its size and each field's name, numpy type string and offset.
 pub struct Layout {
     pub size: usize,
@@ -54,10 +56,10 @@ const POINTERS: [u16; 2] = [7, 8];
 /// An access's ``op`` is an opcode below this, else an interrupt entry's; an entry's vector
 /// read has a multiple of it, 0 for ``BRK``.
 const ENTRY: u16 = 256;
-const VECTORS: [u16; 2] = [0xFFFA, 0xFFFE];
-const IO: std::ops::RangeInclusive<u16> = 0xD000..=0xDFFF;
+const VECTORS: [u16; 2] = [c64::CPU_NMI_VECTOR, c64::CPU_IRQ_VECTOR];
+const IO: std::ops::RangeInclusive<u16> = c64::IO_BASE as u16..=(c64::IO_END - 1) as u16;
 /// The SID's registers, mirrored through its page.
-pub const SID: usize = 0x20;
+pub const SID: usize = c64::SID_SIZE as usize;
 
 /// A hasher of one integer: the halves of its product with an odd constant, folded.
 #[derive(Default)]

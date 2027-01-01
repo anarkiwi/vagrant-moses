@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use jennings_core::Bus;
+use retrochipmap::c64::{self, region, Region};
 
 use crate::cart::{self, Cart, CART};
 use crate::cia::Cia;
@@ -28,11 +29,12 @@ pub const CHARGEN: usize = 2;
 pub const KERNAL: usize = 3;
 /// The images of [`Sys::rom`] past the ROMs: the cartridge's windows and the open bus.
 const CART_IMAGE: usize = CART as usize - 1;
-const SID_BASE: u16 = 0xD400;
-const SID_LAST: u16 = 0xD7FF;
-const LORAM: u8 = 1;
-const HIRAM: u8 = 2;
-const CHAREN: u8 = 4;
+/// The first I/O page of each chip after the VIC-II, and of the expansion port.
+pub(crate) const SID_PAGE: u16 = (c64::SID_BASE >> 8) as u16;
+pub(crate) const COLOUR_PAGE: u16 = (c64::COLOUR_RAM_BASE >> 8) as u16;
+pub(crate) const CIA1_PAGE: u16 = (c64::CIA1_BASE >> 8) as u16;
+pub(crate) const CIA2_PAGE: u16 = (c64::CIA2_BASE >> 8) as u16;
+pub(crate) const PORT_PAGE: u16 = (c64::CIA2_END >> 8) as u16;
 
 /// What answers at a SID base: a host device, or a logging device that asks the host
 /// (with the host index) only for the registers a chip drives.
@@ -93,13 +95,13 @@ pub fn port_read(ddr: u8, data: u8) -> u8 {
 }
 
 /// `(basic, kernal, chargen, io)` mapped for the port's effective low bits.
-pub fn banking(bits: u8) -> (bool, bool, bool, bool) {
-    let (loram, hiram, charen) = (bits & LORAM != 0, bits & HIRAM != 0, bits & CHAREN != 0);
+pub const fn banking(bits: u8) -> (bool, bool, bool, bool) {
+    let io = region(bits, c64::IO_BASE as u16);
     (
-        loram && hiram,
-        hiram,
-        !charen && (loram || hiram),
-        charen && (loram || hiram),
+        matches!(region(bits, c64::BASIC_BASE as u16), Region::Basic),
+        matches!(region(bits, c64::KERNAL_BASE as u16), Region::Kernal),
+        matches!(io, Region::Chargen),
+        matches!(io, Region::Io),
     )
 }
 
@@ -450,8 +452,8 @@ impl Sys {
     pub fn sid(sids: &[(u32, SidDev)], addr: u16) -> Option<&SidDev> {
         let find = |base: u32| sids.iter().find(|s| s.0 == base).map(|s| &s.1);
         find((addr & 0xFFE0) as u32).or_else(|| {
-            if (SID_BASE..=SID_LAST).contains(&addr) {
-                find(SID_BASE as u32)
+            if c64::SID_WINDOW.contains(addr) {
+                find(c64::SID_BASE)
             } else {
                 None
             }
@@ -517,14 +519,14 @@ impl Sys {
         let page = addr >> 8;
         let value = if let Some(v) = self.reu_read(addr) {
             v
-        } else if page < 0xD4 {
+        } else if page < SID_PAGE {
             self.vic.read(addr, &mut self.sched, &mut self.ln)
-        } else if let Some(v) = (page >= 0xDE && self.cart.is_some())
+        } else if let Some(v) = (page >= PORT_PAGE && self.cart.is_some())
             .then(|| self.cart_io_read(addr))
             .flatten()
         {
             v
-        } else if !(0xD8..0xDE).contains(&page) {
+        } else if !(COLOUR_PAGE..PORT_PAGE).contains(&page) {
             let (cycle, reg) = (self.sched.time(PHI1), (addr & 0x1F) as u8);
             match Self::sid(&self.sids, addr) {
                 None => {
@@ -551,9 +553,9 @@ impl Sys {
                     }
                 }
             }
-        } else if page < 0xDC {
+        } else if page < CIA1_PAGE {
             self.colour[(addr & 0x3FF) as usize]
-        } else if page == 0xDC {
+        } else if page == CIA1_PAGE {
             if addr & 0x0F == 0x0D {
                 self.srq_poll();
             }
@@ -581,10 +583,10 @@ impl Sys {
                 self.dma |= r.write(addr, value);
                 self.reu_line();
             }
-        } else if page < 0xD4 {
+        } else if page < SID_PAGE {
             self.vic.write(addr, value, &mut self.sched, &mut self.ln);
-        } else if page >= 0xDE && self.cart.is_some() && self.cart_io_write(addr, value) {
-        } else if !(0xD8..0xDE).contains(&page) {
+        } else if page >= PORT_PAGE && self.cart.is_some() && self.cart_io_write(addr, value) {
+        } else if !(COLOUR_PAGE..PORT_PAGE).contains(&page) {
             let (cycle, reg) = (self.sched.time(PHI1), (addr & 0x1F) as u8);
             match Self::sid(&self.sids, addr) {
                 None => {}
@@ -601,12 +603,12 @@ impl Sys {
                     if pc < 0 { -1 } else { self.last_load },
                 ),
             }
-        } else if page < 0xDC {
+        } else if page < CIA1_PAGE {
             self.colour[(addr & 0x3FF) as usize] = value & 0x0F;
         } else {
-            let cia = &mut self.cia[(page != 0xDC) as usize];
+            let cia = &mut self.cia[(page != CIA1_PAGE) as usize];
             cia.write(addr, value, &mut self.sched, &mut self.ln);
-            if page == 0xDD && addr & 0x0D == 0 {
+            if page == CIA2_PAGE && addr & 0x0D == 0 {
                 let (out, t) = (self.cia[1].pa_pins(), self.sched.now >> 1);
                 if let Some(iec) = self.iec.as_mut() {
                     iec.drive(out, t);

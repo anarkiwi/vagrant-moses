@@ -12,6 +12,8 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, Dict, NamedTuple, Optional, Tuple
 
+from retrochipmap import labels
+
 from . import memmap as mm
 from .bus import Bus
 from .inputs import key_events, petscii
@@ -38,45 +40,7 @@ READY = 0xE5CD
 
 #: ``{name: address}`` of all 39 KERNAL jump-table entries, ``$FF81-$FFF3``.
 JUMP_TABLE: Dict[str, int] = {
-    "CINT": 0xFF81,
-    "IOINIT": 0xFF84,
-    "RAMTAS": 0xFF87,
-    "RESTOR": 0xFF8A,
-    "VECTOR": 0xFF8D,
-    "SETMSG": 0xFF90,
-    "SECOND": 0xFF93,
-    "TKSA": 0xFF96,
-    "MEMTOP": 0xFF99,
-    "MEMBOT": 0xFF9C,
-    "SCNKEY": 0xFF9F,
-    "SETTMO": 0xFFA2,
-    "ACPTR": 0xFFA5,
-    "CIOUT": 0xFFA8,
-    "UNTLK": 0xFFAB,
-    "UNLSN": 0xFFAE,
-    "LISTEN": 0xFFB1,
-    "TALK": 0xFFB4,
-    "READST": 0xFFB7,
-    "SETLFS": 0xFFBA,
-    "SETNAM": 0xFFBD,
-    "OPEN": 0xFFC0,
-    "CLOSE": 0xFFC3,
-    "CHKIN": 0xFFC6,
-    "CHKOUT": 0xFFC9,
-    "CLRCHN": 0xFFCC,
-    "CHRIN": 0xFFCF,
-    "CHROUT": 0xFFD2,
-    "LOAD": 0xFFD5,
-    "SAVE": 0xFFD8,
-    "SETTIM": 0xFFDB,
-    "RDTIM": 0xFFDE,
-    "STOP": 0xFFE1,
-    "GETIN": 0xFFE4,
-    "CLALL": 0xFFE7,
-    "UDTIM": 0xFFEA,
-    "SCREEN": 0xFFED,
-    "PLOT": 0xFFF0,
-    "IOBASE": 0xFFF3,
+    name: addr for name, (addr, _) in labels("c64", "jumps").items()
 }
 
 

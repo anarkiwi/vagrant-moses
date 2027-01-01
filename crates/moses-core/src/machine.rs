@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use jennings_core::{AddrSet, Cpu};
+use retrochipmap::c64;
+pub use retrochipmap::c64::{CPU_IRQ_VECTOR as IRQ_VECTOR, CPU_NMI_VECTOR as NMI_VECTOR};
 
 use crate::cia::Cia;
 use crate::copies;
@@ -63,8 +65,6 @@ const ANE_MAGIC: u8 = 0xEF;
 const CLI_BASE: i32 = 0x58 << 3;
 const SEI_BASE: i32 = 0x78 << 3;
 const IRQ_I: u8 = 0x04;
-pub const NMI_VECTOR: u16 = 0xFFFA;
-pub const IRQ_VECTOR: u16 = 0xFFFE;
 
 /// One opcode's cycles after its fetch (`Machine.LAYOUTS`).
 #[derive(Clone, Default)]
@@ -400,14 +400,14 @@ impl Core {
             self.s.ln.nmi_cart = false;
             self.s.cart_changed();
         }
-        self.poke(0, 0x2F);
-        self.poke(1, 0x37);
+        self.poke(c64::CPU_DDR, c64::DDR_RESET);
+        self.poke(c64::CPU_PORT, c64::PORT_RESET);
         let cpu = &mut self.cpu;
         (cpu.sp, cpu.a, cpu.x, cpu.y) = (0xFF, 0, 0, 0);
         cpu.set_p(0);
         self.forget_regs();
         let pc = entry.into().unwrap_or_else(|| {
-            u16::from_le_bytes([self.s.look(h, 0xFFFC), self.s.look(h, 0xFFFD)])
+            u16::from_le_bytes([0, 1].map(|i| self.s.look(h, c64::CPU_RESET_VECTOR + i)))
         });
         self.cpu.pc = pc;
         self.target = pc;

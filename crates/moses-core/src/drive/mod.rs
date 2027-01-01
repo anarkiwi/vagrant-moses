@@ -25,6 +25,7 @@ use jennings_core::{
     Core, Cpu, DevBus, FlatMemory, Machine, NoHooks, Wire as Line, Wires, CPU_STATE, LINES_STATE,
     LINE_IRQ, LINE_SO,
 };
+use retrochipmap::{cbm1541, cbm1571, cbm1581};
 
 use crate::bus::Peer;
 use crate::frames::K_BRK;
@@ -94,8 +95,9 @@ impl DriveModel {
     /// The top of the RAM the CPU reaches directly, below the chips.
     fn ram_top(self) -> u32 {
         match self {
-            DriveModel::D1581 => 0x2000,
-            _ => 0x800,
+            DriveModel::D1541 => cbm1541::RAM_END,
+            DriveModel::D1571 => cbm1571::RAM_END,
+            DriveModel::D1581 => cbm1581::RAM_END,
         }
     }
 
@@ -367,26 +369,42 @@ impl State {
 
     fn decode(&self, a: u16) -> Region {
         match self.model {
-            DriveModel::D1541 => match a & 0x1C00 {
+            DriveModel::D1541 => match a {
                 _ if a & 0x1800 == 0 => Region::Ram(a & 0x7FF),
-                0x1800 => Region::Via1(a as u8 & 15),
-                0x1C00 => Region::Via2(a as u8 & 15),
+                _ if cbm1541::VIA1_WINDOW.contains(a) => {
+                    Region::Via1(cbm1541::VIA1_WINDOW.register(a) as u8)
+                }
+                _ if cbm1541::VIA2_WINDOW.contains(a) => {
+                    Region::Via2(cbm1541::VIA2_WINDOW.register(a) as u8)
+                }
                 _ => Region::Unmapped,
             },
             DriveModel::D1571 => match a {
-                0..=0x07FF => Region::Ram(a),
-                0x1800..=0x1BFF => Region::Via1(a as u8 & 15),
-                0x1C00..=0x1FFF => Region::Via2(a as u8 & 15),
-                0x2000..=0x3FFF => Region::Wd(a as u8 & 3),
-                0x4000..=0x400F => Region::Cia(a as u8 & 15),
+                _ if u32::from(a) < cbm1571::RAM_END => Region::Ram(a),
+                _ if cbm1571::VIA1_WINDOW.contains(a) => {
+                    Region::Via1(cbm1571::VIA1_WINDOW.register(a) as u8)
+                }
+                _ if cbm1571::VIA2_WINDOW.contains(a) => {
+                    Region::Via2(cbm1571::VIA2_WINDOW.register(a) as u8)
+                }
+                _ if cbm1571::WD_WINDOW.contains(a) => {
+                    Region::Wd(cbm1571::WD_WINDOW.register(a) as u8)
+                }
+                _ if cbm1571::CIA_WINDOW.contains(a) => {
+                    Region::Cia(cbm1571::CIA_WINDOW.register(a) as u8)
+                }
                 0x6000..=0x7FFF => Region::Open,
                 _ => Region::Unmapped,
             },
             DriveModel::D1581 => match a {
-                0..=0x1FFF => Region::Ram(a),
+                _ if u32::from(a) < cbm1581::RAM_END => Region::Ram(a),
                 0x2000..=0x3FFF => Region::Open,
-                0x4000..=0x5FFF => Region::Cia(a as u8 & 15),
-                0x6000..=0x7FFF => Region::Fdc(a as u8 & 3),
+                _ if cbm1581::CIA_WINDOW.contains(a) => {
+                    Region::Cia(cbm1581::CIA_WINDOW.register(a) as u8)
+                }
+                _ if cbm1581::WD_WINDOW.contains(a) => {
+                    Region::Fdc(cbm1581::WD_WINDOW.register(a) as u8)
+                }
                 _ => Region::Unmapped,
             },
         }
