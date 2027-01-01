@@ -24,6 +24,7 @@ import vsfgen  # pylint: disable=wrong-import-position
 DATA = Path(__file__).parent / "data"
 FIXTURE = json.loads((DATA / "vsf_vice.json").read_text())
 ORG = 0x1000
+VIC_TAIL = "<40s40sBi520sIBBBBiiiiiiBBiiiQBiIBBBBBBBBB1024s"
 
 
 def _snapshot(*modules, machine=b"C64SC", version=True) -> bytes:
@@ -47,7 +48,7 @@ def _vic_body(model=0, regs=bytes(range(0x40)), status=0x05, compare=0x123):
     sprites = b"".join(
         struct.pack("<IBBBBi", 0, i, 2 * i, 0, i & 1, 0) for i in range(8)
     )
-    return head + struct.pack(vsf._VIC_TAIL.format, *tail) + sprites
+    return head + struct.pack(VIC_TAIL, *tail) + sprites
 
 
 def _fixture(name: str) -> bytes:
@@ -71,7 +72,7 @@ def test_modules_walk_the_container_with_or_without_a_version_block():
         (vsf.MAGIC, "not a VICE"),
         (_snapshot(machine=b"C64"), "'C64'"),
         (_snapshot(machine=b"VIC20"), "VIC20"),
-        (_snapshot(module("CIA1", 2, 5, b"x"))[:-5], "truncated module header"),
+        (_snapshot(module("CIA1", 2, 5, b"x"))[:-5], "outside the data"),
         (_snapshot(module("CIA1", 2, 5, b"xyz"))[:-1], "runs past"),
     ],
 )
@@ -135,7 +136,7 @@ def test_cia_fields_come_from_their_offsets():
 def test_unparsed_versions_and_short_bodies_are_refused():
     with pytest.raises(ValueError, match="version 2.1"):
         vsf.cia(vsf.Module("CIA1", 2, 1, bytes(77)))
-    with pytest.raises(ValueError, match="truncated"):
+    with pytest.raises(ValueError, match="outside the data"):
         vsf.cia(vsf.Module("CIA2", 2, 5, bytes(47)))
     with pytest.raises(ValueError, match="version 1.2"):
         vsf.vic(vsf.Module("VIC-II", 1, 2, _vic_body()))
@@ -143,7 +144,7 @@ def test_unparsed_versions_and_short_bodies_are_refused():
         vsf.vic(vsf.Module("VIC-II", 1, 3, _vic_body(model=9)))
     with pytest.raises(ValueError, match="truncated"):
         vsf.reu(vsf.Module("REU1764", 0, 0, struct.pack("<I", 128) + bytes(16)))
-    with pytest.raises(ValueError, match="truncated"):
+    with pytest.raises(ValueError, match="outside the data"):
         vsf.sid(vsf.Module("SID2", 1, 5, bytes(33)))
 
 

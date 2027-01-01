@@ -6,22 +6,24 @@
 
 from __future__ import annotations
 
-import struct
 from functools import cache
-from typing import NamedTuple, Tuple, Union
+from typing import NamedTuple, Union
 
 import numpy as np
+from retrochipformat import crt as _crt
+from retrochipformat.crt import Cartridge, Chip
+from retrochipformat.layout import FormatError as CrtError
 
 from . import memmap
 
-SIGNATURE = b"C64 CARTRIDGE   "
-CHIP_SIGNATURE = b"CHIP"
-HEADER_LEN = 0x40
-CHIP_HEADER_LEN = 0x10
-ROM, RAM, FLASH, EEPROM = range(4)
+SIGNATURE = _crt.MAGICS[0]
+ROM, RAM, FLASH, EEPROM = (_crt.KINDS[k] for k in ("rom", "ram", "flash", "eeprom"))
 """CHIP packet types."""
 
-NORMAL, ACTION_REPLAY, OCEAN, MAGIC_DESK, EASYFLASH = 0, 1, 5, 19, 32
+NORMAL, ACTION_REPLAY, OCEAN, MAGIC_DESK, EASYFLASH = (
+    _crt.HW_TYPES[k]
+    for k in ("generic", "action_replay", "ocean", "magic_desk", "easyflash")
+)
 HW_TYPES = {
     NORMAL: "normal",
     ACTION_REPLAY: "action_replay",
@@ -30,9 +32,6 @@ HW_TYPES = {
     EASYFLASH: "easyflash",
 }
 """The hardware types the native machine runs, by CRT number."""
-
-_HEADER = struct.Struct(">16sIHHBBB5x32s")
-_CHIP = struct.Struct(">4sIHHHH")
 
 
 class Mapping(NamedTuple):
@@ -124,78 +123,18 @@ def chips_at(addr, mapping) -> np.ndarray:
     return np.where(addr < 2, port, table[mapping & 0x7F, addr >> 8]).astype(np.uint8)
 
 
-class CrtError(ValueError):
-    """A damaged or unsupported CRT image."""
-
-
-class Chip(NamedTuple):
-    """A CHIP packet: ``kind`` (:data:`ROM`, :data:`RAM`, :data:`FLASH` or :data:`EEPROM`),
-    its ``bank``, load ``addr`` and bytes (empty for RAM)."""
-
-    kind: int
-    bank: int
-    addr: int
-    data: bytes
-
-
-class Cartridge(NamedTuple):
-    """A CRT image: hardware type, the EXROM and GAME lines as its header sets them
-    (``0`` active, low), name and chips."""
-
-    hw_type: int
-    exrom: int
-    game: int
-    name: str
-    chips: Tuple[Chip, ...]
-    version: int = 0x0100
-    subtype: int = 0
-
-
 def read_crt(data) -> Cartridge:
-    """The :class:`Cartridge` CRT image ``data`` holds; :class:`CrtError` if damaged."""
+    """The C64 :class:`Cartridge` CRT image ``data`` holds, RAM chips without bytes;
+    :class:`CrtError` if damaged."""
     data = bytes(data)
-    if len(data) < HEADER_LEN or not data.startswith(SIGNATURE):
+    if not data.startswith(SIGNATURE):
         raise CrtError("not a CRT image")
-    _, hlen, version, hw, exrom, game, subtype, name = _HEADER.unpack_from(data)
-    if hlen < HEADER_LEN or hlen > len(data):
-        raise CrtError(f"a header of {hlen} bytes")
-    chips, at = [], hlen
-    while at < len(data):
-        if len(data) - at < CHIP_HEADER_LEN:
-            raise CrtError(f"a truncated CHIP header at {at}")
-        sig, plen, kind, bank, addr, size = _CHIP.unpack_from(data, at)
-        if sig != CHIP_SIGNATURE:
-            raise CrtError(f"no CHIP packet at {at}")
-        if plen < CHIP_HEADER_LEN or at + CHIP_HEADER_LEN + size > len(data):
-            raise CrtError(f"a truncated CHIP packet at {at}")
-        body = data[at + CHIP_HEADER_LEN : at + CHIP_HEADER_LEN + size]
-        chips.append(Chip(kind, bank, addr, b"" if kind == RAM else body))
-        at += max(plen, CHIP_HEADER_LEN + size)
-    text = name.split(b"\0", 1)[0].decode("latin-1")
-    return Cartridge(hw, exrom, game, text, tuple(chips), version, subtype)
+    cart = _crt.read(data)
+    chips = (c._replace(data=b"") if c.kind == RAM else c for c in cart.chips)
+    return cart._replace(chips=tuple(chips))
 
 
-def write_crt(cart: Cartridge) -> bytes:
-    """``cart`` as a CRT image."""
-    name = cart.name.encode("latin-1")[:32]
-    out = bytearray(
-        _HEADER.pack(
-            SIGNATURE,
-            HEADER_LEN,
-            cart.version,
-            cart.hw_type,
-            cart.exrom,
-            cart.game,
-            cart.subtype,
-            name,
-        )
-    )
-    for chip in cart.chips:
-        size = len(chip.data)
-        plen = CHIP_HEADER_LEN + size
-        out += _CHIP.pack(CHIP_SIGNATURE, plen, chip.kind, chip.bank, chip.addr, size)
-        out += chip.data
-    return bytes(out)
+write_crt = _crt.write
 
 
 def cartridge_of(crt: Union[Cartridge, bytes, bytearray, memoryview]) -> Cartridge:

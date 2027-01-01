@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import gzip
 import io
 import os
@@ -124,17 +123,17 @@ def test_broken_chains_truncate():
     got = dict(iter_prgs("r.d64", bytes(img), lambda *e: errors.append(e)))
     assert got == {"r.d64/A": a[:508], "r.d64/B": b}
     assert [e[0] for e in errors] == ["r.d64/A", "r.d64/C"]
-    assert "track out of range: 36" in str(errors[0][1])
+    assert "no sector T36S0" in str(errors[0][1])
     assert list(iter_prgs("r.d64", bytes(img))) == list(got.items())
     img[entry - 64 - 2 : entry - 64] = b"\x12\x01"
     assert len(read_disk(bytes(img))) == 3
-    with pytest.raises(MediaError, match="no directory"):
-        read_disk(bytes(img), dataclasses.replace(geom, dir_ts=(40, 0)))
 
 
 def test_not_a_disk():
     with pytest.raises(MediaError, match="not a disk image"):
         read_disk(bytes(1000))
+    with pytest.raises(MediaError, match="not a disk image"):
+        read_disk(bytes(1000), GEOM["d64"])
     errors = []
     assert not list(iter_prgs("short.d64", bytes(1000), lambda *a: errors.append(a)))
     assert errors[0][0] == "short.d64"
@@ -475,7 +474,7 @@ def test_format_validation():
         media.format("bad", "NAME", "ID")
     with pytest.raises(MediaError, match="disk ID"):
         media.format("d64", "NAME", "ABC")
-    with pytest.raises(MediaError, match="file type"):
+    with pytest.raises(MediaError, match="file of type"):
         media.write_file(media.format("d64", "NAME", "ID"), "FILE", b"X", "REL")
 
 

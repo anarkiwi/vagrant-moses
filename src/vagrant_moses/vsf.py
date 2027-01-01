@@ -7,22 +7,16 @@ from a snapshot plus the RAM and CPU registers the caller read from it.
 
 from __future__ import annotations
 
-import struct
 from typing import Dict, NamedTuple, Optional, Tuple
 
-MAGIC = b"VICE Snapshot File\x1a"
-VERSION_MAGIC = b"VICE Version\x1a"
+from retrochipformat import layout
+from retrochipformat import vsf as _vsf
+from retrochipformat.vsf import Module
+
+_RECORDS = layout("vsf").records
+(MAGIC,) = _RECORDS["header"].fields["magic"].allowed
+(VERSION_MAGIC,) = _RECORDS["release"].fields["release_magic"].allowed
 MACHINES = ("C64SC",)
-_HEADER = 22
-
-
-class Module(NamedTuple):
-    """One snapshot module: its name, version and body (the bytes after its header)."""
-
-    name: str
-    major: int
-    minor: int
-    body: bytes
 
 
 class Cia(NamedTuple):
@@ -107,126 +101,63 @@ class Chips(NamedTuple):
     reu: Optional[Reu]
 
 
-PAL_MODELS, NTSC_MODELS = (0, 1, 2), (3, 4)
-_CIA = struct.Struct("<4B2H4BB3B2HBB")
+PAL_MODELS, NTSC_MODELS = (
+    tuple(model for name, model in _vsf.MODELS.items() if name.startswith(standard))
+    for standard in ("pal", "ntsc")
+)
 _CIAT_START = 0x01
-_VIC_HEAD = struct.Struct("<B64sIIIBBIB")
-_VIC_TAIL = struct.Struct("<40s40sBi520sIBBBBiiiiiiBBiiiQBiIBBBBBBBBB1024s")
-_SPRITE = struct.Struct("<IBBBBi")
 
 
 def modules(data: bytes) -> Dict[str, Module]:
     """The modules of snapshot ``data`` by name (refusing non-C64 snapshots)."""
     data = bytes(data)
-    if not data.startswith(MAGIC) or len(data) < len(MAGIC) + 18:
+    if not data.startswith(MAGIC) or len(data) < _RECORDS["header"].size:
         raise ValueError("not a VICE snapshot")
-    at = len(MAGIC) + 2
-    name = data[at : at + 16].split(b"\0")[0].decode("latin-1")
-    if name not in MACHINES:
-        raise ValueError(f"a {name!r} snapshot, not a C64's")
-    at += 16
-    if data[at : at + len(VERSION_MAGIC)] == VERSION_MAGIC:
-        at += len(VERSION_MAGIC) + 8
-    out = {}
-    while at < len(data):
-        if at + _HEADER > len(data):
-            raise ValueError(f"truncated module header at {at}")
-        name = data[at : at + 16].split(b"\0")[0].decode("latin-1")
-        major, minor = data[at + 16], data[at + 17]
-        size = int.from_bytes(data[at + 18 : at + 22], "little")
-        if size < _HEADER or at + size > len(data):
-            raise ValueError(f"module {name!r} at {at} runs past the snapshot")
-        out[name] = Module(name, major, minor, data[at + _HEADER : at + size])
-        at += size
-    return out
-
-
-def _need(module: Module, versions, size: int) -> bytes:
-    if (module.major, module.minor) not in versions:
-        raise ValueError(
-            f"{module.name} module version {module.major}.{module.minor} is not parsed"
-        )
-    if len(module.body) < size:
-        raise ValueError(f"{module.name} module is truncated")
-    return module.body
+    snapshot = _vsf.read(data)
+    if snapshot.machine not in MACHINES:
+        raise ValueError(f"a {snapshot.machine!r} snapshot, not a C64's")
+    return snapshot.modules
 
 
 def cia(module: Module) -> Cia:
     """A ``CIA1``/``CIA2`` module (version 2.2-2.5)."""
-    body = _need(module, {(2, m) for m in range(2, 6)}, 48)
-    pra, prb, ddra, ddrb, ta, tb, ten, sec, mins, hr, sdr, mask, cra, crb = (
-        _CIA.unpack_from(body)[:14]
-    )
-    ta_latch, tb_latch, icr = _CIA.unpack_from(body)[14:17]
-    ta_state, tb_state = struct.unpack_from("<HH", body, 41)
-    cra = cra & 0xEE | ta_state & _CIAT_START
-    crb = crb & 0xEE | tb_state & _CIAT_START
-    return Cia(
-        pra,
-        prb,
-        ddra,
-        ddrb,
-        ta,
-        tb,
-        ta_latch,
-        tb_latch,
-        cra,
-        crb,
-        mask & 0x7F,
-        icr,
-        bool(body[47]),
-        sdr,
-        (ten, sec, mins, hr),
-        tuple(body[23:27]),
-    )
+    row = _vsf.chip(module)
+    for reg, state in (("cra", "ta_state"), ("crb", "tb_state")):
+        row[reg] = row[reg] & 0xEE | row[state] & _CIAT_START
+    row["icr_mask"] &= 0x7F
+    row["irq"] = bool(row["irq"])
+    return Cia(**{name: row[name] for name in Cia._fields})
 
 
 def vic(module: Module) -> VicII:
     """x64sc's ``VIC-II`` module (version 1.3)."""
-    size = _VIC_HEAD.size + _VIC_TAIL.size + 8 * _SPRITE.size
-    body = _need(module, {(1, 3)}, size)
-    model, regs, cycle, _, line, _, status, compare, _ = _VIC_HEAD.unpack_from(body)
-    if model not in PAL_MODELS + NTSC_MODELS:
-        raise ValueError(f"VIC-II model {model} is not a 6569, 8565, 6567R8 or 8562")
-    tail = _VIC_TAIL.unpack_from(body, _VIC_HEAD.size)
-    at = _VIC_HEAD.size + _VIC_TAIL.size
-    sprites = tuple(
-        Sprite(mc, base, bool(flop))
-        for _, mc, base, _, flop, _ in (
-            _SPRITE.unpack_from(body, at + i * _SPRITE.size) for i in range(8)
+    row = _vsf.chip(module)
+    if row["model"] not in PAL_MODELS + NTSC_MODELS:
+        raise ValueError(
+            f"VIC-II model {row['model']} is not a 6569, 8565, 6567R8 or 8562"
         )
+    row["irq_mask"] = row["regs"][0x1A] & 0x0F
+    row["regs"] = row["regs"][:0x2F]
+    row["allow_bad_lines"] = bool(row["allow_bad_lines"])
+    row["sprites"] = tuple(
+        Sprite(s["mc"], s["mcbase"], bool(s["exp_flop"])) for s in row["sprites"]
     )
-    return VicII(
-        model,
-        regs[:0x2F],
-        status,
-        regs[0x1A] & 0x0F,
-        compare,
-        line,
-        cycle,
-        bool(tail[6]),
-        tail[25],
-        sprites,
-        tail[-1],
-    )
+    return VicII(**{name: row[name] for name in VicII._fields})
 
 
 def sid(module: Module) -> Sid:
     """A ``SID``-``SID8`` module (version 1.5): the first at ``$D400``."""
-    if module.name == "SID":
-        body = _need(module, {(1, 5)}, 36)
-        return Sid(0xD400, body[4:36])
-    body = _need(module, {(1, 5)}, 34)
-    return Sid(int.from_bytes(body[:2], "little"), body[2:34])
+    row = _vsf.chip(module)
+    return Sid(row.get("base", 0xD400), row["sid_regs"])
 
 
 def reu(module: Module) -> Reu:
     """The ``REU1764`` module (version 0.0)."""
-    body = _need(module, {(0, 0)}, 20)
-    size_kb = int.from_bytes(body[:4], "little")
-    if len(body) < 20 + (size_kb << 10):
+    row = _vsf.chip(module)
+    size = row["size_kb"] << 10
+    if len(row["ram"]) < size:
         raise ValueError("REU1764 module is truncated")
-    return Reu(size_kb, body[4:15], body[20 : 20 + (size_kb << 10)])
+    return Reu(row["size_kb"], row["reu_regs"], row["ram"][:size])
 
 
 def chips(data: bytes) -> Chips:
